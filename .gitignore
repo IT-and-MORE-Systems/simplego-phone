@@ -1,0 +1,11 @@
+# Local design files, not published (Sascha decides what goes public)
+cad/
+hardware/
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+*.Zone.Identifier
+.DS_Store
