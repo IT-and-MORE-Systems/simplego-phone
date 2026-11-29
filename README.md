@@ -16,7 +16,7 @@
 
 ## What it is
 
-SimpleGo Phone runs the SimpleGo messenger protocol on dedicated hardware, like the SimpleGo hardware client. It adds a touchscreen and the GO button, so private messaging works on a device of its own: no smartphone, no app store, no phone number.
+SimpleGo Phone runs the SimpleGo messenger protocol on dedicated hardware, like SimpleGo Hardware. It adds a touchscreen and the GO button, so private messaging works on a device of its own: no smartphone, no app store, no phone number.
 
 ---
 

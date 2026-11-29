@@ -24,7 +24,7 @@ The firmware is published here with its first release. Every third-party compone
 
 ### SimpleX Protocol (AGPL-3.0)
 
-SimpleGo Phone speaks the SimpleX Messaging Protocol, like the SimpleGo hardware client.
+SimpleGo Phone speaks the SimpleX Messaging Protocol, like SimpleGo Hardware.
 Protocol reference: https://github.com/simplex-chat/simplexmq
 
 ---
