@@ -43,7 +43,7 @@ Third-party names are used under nominative fair use, only to describe compatibi
 
 ## What This Project IS
 
-- An independent phone by IT and More Systems
+- An independent phone by IT & MORE Systems
 - Open-source under AGPL-3.0
 - Compatible with the SimpleX protocol
 - Developed with respect for intellectual property rights
