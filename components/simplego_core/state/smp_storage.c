@@ -548,6 +548,12 @@ esp_err_t smp_storage_load_blob(const char *key, void *buf, size_t buf_len, size
     return on_internal_stack(j_load, &a);
 }
 
+esp_err_t smp_storage_delete_blob(const char *key)
+{
+    esp_err_t ret = smp_storage_delete(key);
+    return ret == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : ret;
+}
+
 esp_err_t smp_storage_delete(const char *key)
 {
     nvs_args_t a = { .key = key };

@@ -899,6 +899,9 @@ void storage_set_tz_offset(int8_t offset);
  *  key: max 15 chars. load: ESP_ERR_NVS_NOT_FOUND if the key is absent. */
 esp_err_t smp_storage_save_blob(const char *key, const void *data, size_t len);
 esp_err_t smp_storage_load_blob(const char *key, void *buf, size_t buf_len, size_t *out_len);
+/** A record saved with smp_storage_save_blob goes; ESP_OK also when there
+ *  was none. */
+esp_err_t smp_storage_delete_blob(const char *key);
 
 #ifdef __cplusplus
 }
