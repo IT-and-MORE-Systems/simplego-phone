@@ -723,6 +723,8 @@ typedef enum {
     S_US_LIES_PIC_N, S_US_LIES_FILE_N, S_US_LIES_VOICE_N,
     /* Phone 29: and the rest of that warning in the plural */
     S_US_TITLE_N, S_US_SEES_N, S_US_CANNOT_PIC_N, S_US_CANNOT_FILE_N, S_US_CANNOT_VOICE_N,
+    /* Apps 16: an App's own page */
+    S_APP_NO_PAGE,
     S_COUNT
 } ui_str_t;
 

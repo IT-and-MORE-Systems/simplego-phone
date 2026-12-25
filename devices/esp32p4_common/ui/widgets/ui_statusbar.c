@@ -15,6 +15,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "ui_statusbar.h"
+#include "screens/ui_app_page.h"
 #include "ui_go.h"
 #include "ui_spring.h"
 #include "theme/ui_theme.h"
@@ -189,7 +190,7 @@ static bool placeable(void)
 {
     ui_go_mode_t m = ui_go_mode();
     return ui_dock_status_bar() && (m == UI_GO_HOME || m == UI_GO_CHAT) && !ui_nav_held() &&
-           !ui_lock_covers();
+           !ui_lock_covers() && !ui_app_page_full();
 }
 
 static void show(const step_t *st, bool cross)

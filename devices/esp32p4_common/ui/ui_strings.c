@@ -1408,6 +1408,7 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
                             "Die Datei selbst sehen sie nicht: Sie bleibt Ende-zu-Ende-verschlüsselt." },
     [S_US_CANNOT_VOICE_N] = { "They cannot hear the voice message: the file stays end-to-end encrypted.",
                             "Die Sprachnachricht selbst hören sie nicht: Die Datei bleibt Ende-zu-Ende-verschlüsselt." },
+    [S_APP_NO_PAGE] = { "This App could not open.", "Diese App konnte nicht geöffnet werden." },
 };
 
 static const char *const s_wday[UI_LANG_COUNT][7] = {

@@ -78,6 +78,8 @@ void ui_dock_tap_left(void);
 
 /** The left handle's function is switched on (mute on, or its hint chosen) */
 bool ui_dock_left_on(void);
+/** Apps 16: a signal holds the Wi-Fi off (mute stays as the user set it) */
+void ui_dock_wifi_hold(bool on);
 
 /* ---- Phone 26: the Dock's keys (App host design 5.3) ----
  * dock.package, dock.right.1 to 4, dock.left.1 to 4 and dock.double_tap,

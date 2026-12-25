@@ -84,6 +84,9 @@ bool p4_apps_test_lab_shown(void);
 /** Tests: one line per App (state, hooks, services) and the ledger */
 void p4_apps_test_report(void);
 
+/** The record key of an App's settings (SDK 2): "app_" and the ID's name */
+void p4_apps_settings_key(const sg_app_desc_t *d, char out[16]);
+
 /* used by the descriptors' files */
 bool p4_apps_wipe_should_fail(const char *id);
 

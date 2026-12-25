@@ -45,6 +45,7 @@
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
  */
+#include "ui_app_page.h"
 #include "ui_screens.h"
 #include "widgets/ui_calc_pad.h"
 #include "widgets/ui_pin_pad.h"
@@ -502,6 +503,17 @@ static void calc_build(void)
     paint();
 }
 
+/* Apps 16: what the App page did when this lock closed it */
+static ui_app_lock_t s_app_gone;
+/* Apps 16: the profile goes (Deactivated): nothing switches the Wi-Fi on any
+ * more until a profile is open again */
+static bool s_profile_goes;
+
+bool ui_lock_profile_goes(void)
+{
+    return s_profile_goes;
+}
+
 /* what the lock shows, on top of everything */
 static void surface_build(void)
 {
@@ -595,6 +607,7 @@ void ui_lock_wait(void)
 static void opened_done(void)
 {
     s_state = LK_OPEN;
+    s_profile_goes = false;
     lv_display_trigger_activity(NULL);  /* the auto-lock wait starts now */
     if (s_t0) {
         ESP_LOGI(TAG, "unlock: the chats are in, %lld ms after the lock was answered",
@@ -665,7 +678,16 @@ static void show_now(void)
     surface_build();
     p4_board_frame_mark(s_t0);
     lv_refr_now(NULL);
+    if (s_app_gone != UI_APP_LOCK_NONE) {
+        /* none of the three frame buffers keeps a picture of the App */
+        for (int i = 0; i < 2; i++) {
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(NULL);
+        }
+    }
     if (s_kind == SG_LOCK_KIND_NONE) p4_backlight_set(0);
+    else if (s_app_gone == UI_APP_LOCK_LAMP) p4_backlight_set(ui_brightness());
+    s_app_gone = UI_APP_LOCK_NONE;
 }
 
 /* the Deactivated lock from the calculator on the screen: the core is told
@@ -690,6 +712,8 @@ void ui_lock_deactivate(void)
     ESP_LOGI(TAG, "lock now: deactivated");
     p4_board_stream_log("before the lock", s_t0);
     s_state = LK_CLOSING;
+    s_profile_goes = true;
+    s_app_gone = ui_app_page_lock();        /* Apps 16: the App hears it first */
     ui_accent_gold();
     ui_go_accent();
     show_now();
@@ -725,6 +749,7 @@ void ui_lock_standby(void)
     ui_clip_wipe();                 /* Phone 18f: the copy does not outlive a Standby */
     /* the pages stay, held: they take the messages but show nothing */
     ui_nav_hold(true);
+    s_app_gone = ui_app_page_lock();        /* Apps 16: the App hears it first */
     ui_bcache_pause(true);          /* Phone 24a: the bubble pictures (plaintext) zeroed, none made meanwhile */
     show_now();
     /* after every lock the vault opens at its home (Sascha 2026-12-11) */
@@ -892,12 +917,40 @@ const char *ui_autolock_text(int i)
     return ui_str(s[i >= 0 && i < UI_AUTOLOCK_COUNT ? i : 0]);
 }
 
+/* Apps 16: a signal holds the automatic lock; it falls due at its end */
+static bool s_lock_held, s_lock_due;
+
+static void held_due_async(void *arg)
+{
+    (void)arg;
+    if (s_state != LK_OPEN) return;
+    ESP_LOGI(TAG, "auto-lock: it fell due during a signal, now it ends");
+    ui_lock_now();
+}
+
+void ui_autolock_hold(bool on)
+{
+    if (on == s_lock_held) return;
+    s_lock_held = on;
+    if (on) {
+        s_lock_due = false;
+        return;
+    }
+    if (s_lock_due && s_state == LK_OPEN) lv_async_call(held_due_async, NULL);
+    s_lock_due = false;
+}
+
 static void autolock_tick(lv_timer_t *t)
 {
     (void)t;
     if (s_state != LK_OPEN || sg_profile_lock_kind() == SG_LOCK_KIND_NONE || !sg_profile_is_open()) return;
     uint32_t secs = ui_autolock_secs(s_autolock);
     if (lv_display_get_inactive_time(NULL) < secs * 1000u) return;
+    if (s_lock_held) {
+        if (!s_lock_due) ESP_LOGI(TAG, "auto-lock: due after %u s, held by a signal", (unsigned)secs);
+        s_lock_due = true;
+        return;
+    }
     ESP_LOGI(TAG, "auto-lock after %u s", (unsigned)secs);
     ui_lock_now();
 }

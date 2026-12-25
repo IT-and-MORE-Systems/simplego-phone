@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "ui_apps.h"
+#include "screens/ui_app_page.h"
 #include "ui_app_preview.h"
 #include "ui_main.h"
 #include "ui_dock.h"
@@ -187,6 +188,7 @@ bool ui_apps_status_line(uint8_t *tone)
 static void refresh(void)
 {
     uint32_t dirty = p4_apps_dirty_take();
+    if (dirty & (1u << SG_HOOK_PAGE)) ui_app_page_sync();    /* its App went: the page goes */
     ui_home_apps_changed();
     if (dirty & (1u << SG_HOOK_STATUS_LINE)) ui_home_status_sync();
     if (dirty & (1u << SG_HOOK_QUICK_FN)) ui_go_handles_sync();
@@ -748,7 +750,11 @@ void ui_apps_show_settings(void)
 
 static void app_open(const sg_app_desc_t *d)
 {
-    /* its section entry, else its settings */
+    /* Apps 16: its own page, else its section entry, else its settings */
+    if (ui_app_page_offered(d->id)) {
+        ui_app_page_open(d->id);
+        return;
+    }
     const sg_hook_t *h = sg_app_hook(d, SG_HOOK_SECTION_ENTRY);
     const sg_hook_section_ops_t *so = h ? h->ops : NULL;
     if (so && so->open && app_index(d) >= 0) so->open(h->ctx);
@@ -783,7 +789,9 @@ static void cell_long(lv_event_t *e)
     lv_obj_t *s = ui_menu(top->root, app_name(d), sub);
     if (on) {
         ui_menu_item(s, &ui_img_lr_open_44, ui_str(S_APP_OPEN), NULL, UI_MENU_CHEVRON, ctx_open, NULL);
-        ui_menu_item(s, &ui_img_lr_settings_44, ui_str(S_APP_SETTINGS), NULL, UI_MENU_CHEVRON, ctx_settings, NULL);
+        /* an App with a page of its own keeps its settings on it */
+        if (!sg_app_hook(d, SG_HOOK_PAGE))
+            ui_menu_item(s, &ui_img_lr_settings_44, ui_str(S_APP_SETTINGS), NULL, UI_MENU_CHEVRON, ctx_settings, NULL);
     }
     ui_menu_item(s, &ui_img_lr_info_44, ui_str(S_APP_INFO), NULL, UI_MENU_CHEVRON, ctx_info, NULL);
     if (!sg_apphost_required(d->id)) {

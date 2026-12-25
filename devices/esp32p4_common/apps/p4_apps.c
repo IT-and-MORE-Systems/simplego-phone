@@ -121,6 +121,12 @@ void p4_apps_order_first(uint8_t app)
     apps_save();
 }
 
+void p4_apps_settings_key(const sg_app_desc_t *d, char out[16])
+{
+    const char *dot = strrchr(d->id, '.');
+    snprintf(out, 16, "app_%.11s", dot ? dot + 1 : d->id);
+}
+
 static int bit_of(const sg_app_desc_t *d)
 {
     if (d == &p4_app_vault) return A_VAULT;
@@ -503,6 +509,14 @@ uint32_t p4_apps_dirty_take(void)
     return atomic_exchange(&s_dirty, 0);
 }
 
+/* SDK 2: what an App with a page stored goes at its Remove */
+static sg_app_err_t port_settings_wipe(const sg_app_desc_t *d)
+{
+    char key[16];
+    p4_apps_settings_key(d, key);
+    return smp_storage_delete_blob(key) == ESP_OK ? SG_APP_OK : SG_APP_E_FAIL;
+}
+
 static const sg_apphost_port_t PORT = {
     .zalloc = port_zalloc,
     .lock = port_lock,
@@ -515,6 +529,7 @@ static const sg_apphost_port_t PORT = {
     /* Erase all has no caller on the Phone yet (the Dock's "Erase all",
      * build step 3): no host part here */
     .host_erase = NULL,
+    .settings_wipe = port_settings_wipe,
     .dock_load = port_dock_load,
     .dock_save = port_dock_save,
     .dock_changed = port_dock_changed,

@@ -104,6 +104,12 @@ void ui_lock_opened(void);
  *  calculator, which then stays; the core is told to stop. app_main takes
  *  the rest down without a restart (ui_lock_wait_closed). */
 void ui_lock_now(void);
+/** Apps 16: a signal holds the automatic lock; if it fell due meanwhile,
+ *  it locks when the hold ends */
+void ui_autolock_hold(bool on);
+/** Apps 16: a Deactivated lock takes the profile down; false again once one
+ *  is open */
+bool ui_lock_profile_goes(void);
 
 /** Phone 19: the two locks. Deactivated: the lock above (network off,
  *  keys wiped). Standby: the calculator over the open profile, which stays

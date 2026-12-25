@@ -21,6 +21,8 @@
 
 /** The dock's layer after the dock was made or the choice changed */
 void ui_bg_dock_sync(void);
+/** Apps 16: the dock's background hidden while the screen is a lamp */
+void ui_bg_dock_hide(bool on);
 
 /** A conversation's layer: behind the messages, at (0, y) of parent, as
  *  wide as the screen and h high; it is drawn again only where clip (the
