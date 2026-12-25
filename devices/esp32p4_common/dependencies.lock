@@ -172,6 +172,18 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 9.6.0~1
+  simplego-app-sos-light:
+    dependencies: []
+    source:
+      path: C:\Projects\SimpleGo\simplego-app-sos-light
+      type: local
+    version: 0.1.0
+  simplego-app-tradecraft:
+    dependencies: []
+    source:
+      path: C:\Projects\SimpleGo\simplego-app-tradecraft
+      type: local
+    version: 0.1.0
 direct_dependencies:
 - espressif/cjson
 - espressif/esp_hosted
@@ -181,6 +193,8 @@ direct_dependencies:
 - espressif/libsodium
 - idf
 - lvgl/lvgl
-manifest_hash: 5eb2059947f238185a550046b8600a6f80d9aa0ae2bcc3541fec5ff571878831
+- simplego-app-sos-light
+- simplego-app-tradecraft
+manifest_hash: 07ad1f5751d6b829b5062ca68ec0a0a846491ffef2303d0c801cf0dce39b8c62
 target: esp32p4
 version: 3.0.0

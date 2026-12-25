@@ -181,6 +181,9 @@ ICONS = {
     'shield_alert': '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M12 8v5M12 16h.01"/>',
     'people': '<circle cx="9" cy="9" r="3"/><path d="M3.5 19c.8-3 3-4.5 5.5-4.5s4.7 1.5 5.5 4.5"/><circle cx="17" cy="8" r="2.5"/><path d="M16 13.2c2.2.2 3.9 1.6 4.5 4.3"/>',
     'erase': '<path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13"/><path d="M10 11v5M14 11v5"/>',
+    # Apps 16: SOS Light (a signal lamp) and Tradecraft (an open book)
+    'sos_light': '<path d="M7 20h10M9 20l1.2-9h3.6l1.2 9"/><path d="M10 11V9a2 2 0 0 1 4 0v2"/><path d="M12 3v2M5.5 5l1.8 1.5M18.5 5l-1.8 1.5M4 10h2.5M17.5 10H20"/>',
+    'tradecraft': '<path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/><path d="M7 9h2.5M7 12h2.5M14.5 9H17M14.5 12H17"/>',
     'vault': '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="12" cy="12" r="3"/><path d="M12 9v1M12 14v1M9 12h1M14 12h1M17 9.5v5"/>',
     # Phone 19e (P19e-1-SecHome): the security centre's tiles and card
     'sec_tor': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.8"/>',
@@ -1238,19 +1241,19 @@ def tpl_images():
         out.append((f'ui_img_sr_{name}', tpl_icon(icon, 24, L), f'Section row: {name}'))
         out.append((f'ui_img_sr_{name}_dark', tpl_icon(icon, 24, D, glow=False), f'Section row: {name}, open'))
     # the cells' icons, 18 u: light, dark (current), and dim (an App off, 45 %)
-    cells = ['vault', 'sec_tor', 'calculator', 'spaces', 'star', 'people', 'folder', 'heart', 'briefcase',
+    cells = ['vault', 'sec_tor', 'calculator', 'sos_light', 'tradecraft', 'spaces', 'star', 'people', 'folder', 'heart', 'briefcase',
              'home', 'photo', 'video', 'music', 'mic', 'document', 'file', 'note', 'chats']
     for icon in cells:
         out.append((f'ui_img_c18_{icon}', tpl_icon(icon, 18, L), f'Level-2 cell icon: {icon}'))
     for icon in ('spaces', 'star', 'people', 'folder', 'heart', 'briefcase', 'home', 'chats'):
         out.append((f'ui_img_c18_{icon}_dark', tpl_icon(icon, 18, D, glow=False), f'Level-2 cell icon: {icon}, current'))
-    for icon in ('vault', 'sec_tor', 'calculator'):
+    for icon in ('vault', 'sec_tor', 'calculator', 'sos_light', 'tradecraft'):
         out.append((f'ui_img_c18_{icon}_off', tpl_icon(icon, 18, L, glow=False, alpha=0.45), f'Level-2 cell icon: {icon}, off'))
     # the actions row: 18 u #EACB6B, no glow
     for icon in ('sec_refresh', 'bag', 'settings', 'edit', 'plus', 'order', 'check', 'folder', 'sparkle'):
         out.append((f'ui_img_a18_{icon}', tpl_icon(icon, 18, GOLD_TOP, glow=False), f'Level-2 action: {icon}'))
     # Phone 37: an App's own page (84 u, icon 38 u; off: the dim ring, the icon at 55 %)
-    for icon in ('vault', 'sec_tor', 'calculator'):
+    for icon in ('vault', 'sec_tor', 'calculator', 'sos_light', 'tradecraft'):
         out.append((f'ui_img_app84_{icon}', leuchtring(84, 2, icon, 38, stroke=2.4, glow_blur=12, glow_opa=0.28),
                     f'App page: {icon}'))
         out.append((f'ui_img_app84_{icon}_off', app_off_ring(84, icon, 38), f'App page: {icon}, off'))

@@ -6,6 +6,13 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "p4_apps.h"
+#include "sdkconfig.h"
+#if CONFIG_SIMPLEGO_APP_SOS_LIGHT
+#include "sos_phone.h"
+#endif
+#if CONFIG_SIMPLEGO_APP_TRADECRAFT
+#include "tc_phone.h"
+#endif
 #include "p4_broker.h"
 #include "p4_tor.h"
 #include "ui_dock.h"
@@ -55,6 +62,24 @@ typedef struct {
 #define APPS_BEFORE_37 ((1u << A_VAULT) | (1u << A_TOR))
 
 static apps_t s_apps = APPS_DEFAULT;
+
+/* Apps 16: the Apps with pages keep their state and everyone's order in a
+ * record of their own, so that "ui_apps" stays as the firmware before reads
+ * it (it keeps the order of its three) */
+#define APPS2_KEY       "ui_apps2"
+enum { A_SOS = A_COUNT, A_TRADECRAFT, A_ALL };
+_Static_assert(A_ALL == P4_APPS_ALL, "the Apps");
+
+typedef struct {
+    uint8_t version;
+    uint8_t installed;          /* bits A_SOS, A_TRADECRAFT */
+    uint8_t active;
+    uint8_t required;
+    uint8_t order[A_ALL];
+} apps2_t;
+
+#define APPS2_DEFAULT { 1, 0, 0, 0, { A_VAULT, A_TOR, A_INCOGNITO, A_SOS, A_TRADECRAFT } }
+static apps2_t s_apps2 = APPS2_DEFAULT;
 static bool s_tor_required;     /* tests: Tor marked required (a Pro device's tor_required) */
 
 static bool order_valid(const uint8_t *o)
@@ -74,6 +99,38 @@ static bool apps_save(void)
         return false;
     }
     return true;
+}
+
+static bool apps2_save(void)
+{
+    if (smp_storage_save_blob(APPS2_KEY, &s_apps2, sizeof(s_apps2)) != ESP_OK) {
+        ESP_LOGW(TAG, "App records not stored");
+        return false;
+    }
+    return true;
+}
+
+static bool order2_valid(const uint8_t *o)
+{
+    uint8_t seen = 0;
+    for (int i = 0; i < A_ALL; i++) {
+        if (o[i] >= A_ALL || (seen & (1u << o[i]))) return false;
+        seen |= (uint8_t)(1u << o[i]);
+    }
+    return true;
+}
+
+static void apps2_load(void)
+{
+    apps2_t a;
+    size_t n = 0;
+    s_apps2 = (apps2_t)APPS2_DEFAULT;
+    if (smp_storage_load_blob(APPS2_KEY, &a, sizeof(a), &n) == ESP_OK && n == sizeof(a) && a.version == 1 &&
+        order2_valid(a.order)) {
+        s_apps2 = a;
+        return;
+    }
+    for (int i = 0; i < A_COUNT; i++) s_apps2.order[i] = s_apps.order[i];   /* as stored before */
 }
 
 static void apps_load(void)
@@ -107,17 +164,23 @@ static void apps_load(void)
 
 const uint8_t *p4_apps_order(void)
 {
-    return s_apps.order;
+    return s_apps2.order;
 }
 
 void p4_apps_order_first(uint8_t app)
 {
     int k = 0;
-    for (int i = 0; i < A_COUNT; i++) {
-        if (s_apps.order[i] == app) k = i;
+    for (int i = 0; i < A_ALL; i++) {
+        if (s_apps2.order[i] == app) k = i;
     }
-    for (int i = k; i > 0; i--) s_apps.order[i] = s_apps.order[i - 1];
-    s_apps.order[0] = app;
+    for (int i = k; i > 0; i--) s_apps2.order[i] = s_apps2.order[i - 1];
+    s_apps2.order[0] = app;
+    apps2_save();
+    /* the three of the older record keep their order to each other */
+    int n = 0;
+    for (int i = 0; i < A_ALL; i++) {
+        if (s_apps2.order[i] < A_COUNT) s_apps.order[n++] = s_apps2.order[i];
+    }
     apps_save();
 }
 
@@ -125,6 +188,19 @@ void p4_apps_settings_key(const sg_app_desc_t *d, char out[16])
 {
     const char *dot = strrchr(d->id, '.');
     snprintf(out, 16, "app_%.11s", dot ? dot + 1 : d->id);
+}
+
+/* an App with a page: its bit in "ui_apps2", or -1 */
+static int bit2_of(const sg_app_desc_t *d)
+{
+#if CONFIG_SIMPLEGO_APP_SOS_LIGHT
+    if (d == &simplego_sos_light_app) return A_SOS;
+#endif
+#if CONFIG_SIMPLEGO_APP_TRADECRAFT
+    if (d == &simplego_tradecraft_app) return A_TRADECRAFT;
+#endif
+    (void)d;
+    return -1;
 }
 
 static int bit_of(const sg_app_desc_t *d)
@@ -368,6 +444,13 @@ static bool port_rec_load(const sg_app_desc_t *d, sg_app_rec_t *out)
         }
         return true;
     }
+    int b2 = bit2_of(d);
+    if (b2 >= 0) {
+        out->installed = (s_apps2.installed >> b2) & 1;
+        out->active = (s_apps2.active >> b2) & 1;
+        out->required = (s_apps2.required >> b2) & 1;
+        return true;
+    }
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
     int l = lab_of(d);
     if (l >= 0 && s_lab_rec_set[l]) {
@@ -394,6 +477,14 @@ static bool port_rec_save(const sg_app_desc_t *d, const sg_app_rec_t *r)
         s_apps.active = (uint8_t)(r->active ? s_apps.active | m : s_apps.active & ~m);
         s_apps.required = (uint8_t)(r->required ? s_apps.required | m : s_apps.required & ~m);
         return apps_save();
+    }
+    int b2 = bit2_of(d);
+    if (b2 >= 0) {
+        uint8_t m = (uint8_t)(1u << b2);
+        s_apps2.installed = (uint8_t)(r->installed ? s_apps2.installed | m : s_apps2.installed & ~m);
+        s_apps2.active = (uint8_t)(r->active ? s_apps2.active | m : s_apps2.active & ~m);
+        s_apps2.required = (uint8_t)(r->required ? s_apps2.required | m : s_apps2.required & ~m);
+        return apps2_save();
     }
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
     int l = lab_of(d);
@@ -655,6 +746,12 @@ void p4_apps_init(void)
     sg_app_err_t e = sg_apphost_add(&p4_app_vault);
     if (e == SG_APP_OK) e = sg_apphost_add(&p4_app_tor);
     if (e == SG_APP_OK) e = sg_apphost_add(&p4_app_incognito);
+#if CONFIG_SIMPLEGO_APP_SOS_LIGHT
+    if (e == SG_APP_OK) e = sg_apphost_add(&simplego_sos_light_app);
+#endif
+#if CONFIG_SIMPLEGO_APP_TRADECRAFT
+    if (e == SG_APP_OK) e = sg_apphost_add(&simplego_tradecraft_app);
+#endif
     app_tor_init();
     if (e != SG_APP_OK) ESP_LOGE(TAG, "an App's descriptor was refused: %s", sg_apphost_err_name(e));
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
@@ -667,6 +764,7 @@ void p4_apps_init(void)
 void p4_apps_open(void)
 {
     apps_load();
+    apps2_load();
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
     memset(s_lab_rec_set, 0, sizeof(s_lab_rec_set));
 #endif
@@ -678,7 +776,7 @@ void p4_apps_open(void)
     int n;
     p4_broker_ledger(&li, &lp, &n);
     ESP_LOGI(TAG, "Apps: installed 0x%02x, active 0x%02x, Tor %s%s; ledger internal %u KB, PSRAM %u KB, %d grant(s)",
-             s_apps.installed, s_apps.active,
+             s_apps.installed | s_apps2.installed, s_apps.active | s_apps2.active,
              p4_tor_app_removed() ? "removed" : simplego_core_stored_tor_strict() ? "active" : "off",
              p4_tor_linked() ? "" : " (not in this build)", (unsigned)(li / 1024), (unsigned)(lp / 1024), n);  // log-ok: flags and numbers
 }

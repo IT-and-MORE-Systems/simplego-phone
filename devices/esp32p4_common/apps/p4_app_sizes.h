@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: AGPL-3.0 */
 #pragma once
 
-#define P4_APP_SIZE_VAULT      256118
+#define P4_APP_SIZE_VAULT      256090
 #define P4_APP_SIZE_TOR        4839472
 #define P4_APP_SIZE_INCOGNITO  161757
+#define P4_APP_SIZE_SOS_LIGHT  614881
+#define P4_APP_SIZE_TRADECRAFT 537775

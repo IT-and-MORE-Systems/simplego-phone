@@ -293,6 +293,8 @@ extern const uint8_t ui_img_sr_spaces_dark_z[188];
 extern const uint8_t ui_img_c18_vault_z[539];
 extern const uint8_t ui_img_c18_sec_tor_z[548];
 extern const uint8_t ui_img_c18_calculator_z[759];
+extern const uint8_t ui_img_c18_sos_light_z[745];
+extern const uint8_t ui_img_c18_tradecraft_z[775];
 extern const uint8_t ui_img_c18_spaces_z[788];
 extern const uint8_t ui_img_c18_star_z[724];
 extern const uint8_t ui_img_c18_people_z[873];
@@ -319,6 +321,8 @@ extern const uint8_t ui_img_c18_chats_dark_z[148];
 extern const uint8_t ui_img_c18_vault_off_z[132];
 extern const uint8_t ui_img_c18_sec_tor_off_z[214];
 extern const uint8_t ui_img_c18_calculator_off_z[188];
+extern const uint8_t ui_img_c18_sos_light_off_z[216];
+extern const uint8_t ui_img_c18_tradecraft_off_z[198];
 extern const uint8_t ui_img_a18_sec_refresh_z[222];
 extern const uint8_t ui_img_a18_bag_z[189];
 extern const uint8_t ui_img_a18_settings_z[147];
@@ -334,6 +338,10 @@ extern const uint8_t ui_img_app84_sec_tor_z[7500];
 extern const uint8_t ui_img_app84_sec_tor_off_z[2461];
 extern const uint8_t ui_img_app84_calculator_z[7164];
 extern const uint8_t ui_img_app84_calculator_off_z[2234];
+extern const uint8_t ui_img_app84_sos_light_z[7197];
+extern const uint8_t ui_img_app84_sos_light_off_z[2450];
+extern const uint8_t ui_img_app84_tradecraft_z[7278];
+extern const uint8_t ui_img_app84_tradecraft_off_z[2373];
 extern const uint8_t ui_img_a20_card_z[144];
 extern const uint8_t ui_img_a20_net_z[263];
 extern const uint8_t ui_img_a20_lock_z[178];
@@ -660,6 +668,8 @@ const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N] = {
     { &ui_img_c18_vault, ui_img_c18_vault_z, 539 },
     { &ui_img_c18_sec_tor, ui_img_c18_sec_tor_z, 548 },
     { &ui_img_c18_calculator, ui_img_c18_calculator_z, 759 },
+    { &ui_img_c18_sos_light, ui_img_c18_sos_light_z, 745 },
+    { &ui_img_c18_tradecraft, ui_img_c18_tradecraft_z, 775 },
     { &ui_img_c18_spaces, ui_img_c18_spaces_z, 788 },
     { &ui_img_c18_star, ui_img_c18_star_z, 724 },
     { &ui_img_c18_people, ui_img_c18_people_z, 873 },
@@ -686,6 +696,8 @@ const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N] = {
     { &ui_img_c18_vault_off, ui_img_c18_vault_off_z, 132 },
     { &ui_img_c18_sec_tor_off, ui_img_c18_sec_tor_off_z, 214 },
     { &ui_img_c18_calculator_off, ui_img_c18_calculator_off_z, 188 },
+    { &ui_img_c18_sos_light_off, ui_img_c18_sos_light_off_z, 216 },
+    { &ui_img_c18_tradecraft_off, ui_img_c18_tradecraft_off_z, 198 },
     { &ui_img_a18_sec_refresh, ui_img_a18_sec_refresh_z, 222 },
     { &ui_img_a18_bag, ui_img_a18_bag_z, 189 },
     { &ui_img_a18_settings, ui_img_a18_settings_z, 147 },
@@ -701,6 +713,10 @@ const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N] = {
     { &ui_img_app84_sec_tor_off, ui_img_app84_sec_tor_off_z, 2461 },
     { &ui_img_app84_calculator, ui_img_app84_calculator_z, 7164 },
     { &ui_img_app84_calculator_off, ui_img_app84_calculator_off_z, 2234 },
+    { &ui_img_app84_sos_light, ui_img_app84_sos_light_z, 7197 },
+    { &ui_img_app84_sos_light_off, ui_img_app84_sos_light_off_z, 2450 },
+    { &ui_img_app84_tradecraft, ui_img_app84_tradecraft_z, 7278 },
+    { &ui_img_app84_tradecraft_off, ui_img_app84_tradecraft_off_z, 2373 },
     { &ui_img_a20_card, ui_img_a20_card_z, 144 },
     { &ui_img_a20_net, ui_img_a20_net_z, 263 },
     { &ui_img_a20_lock, ui_img_a20_lock_z, 178 },

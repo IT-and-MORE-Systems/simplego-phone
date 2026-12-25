@@ -68,6 +68,10 @@ set(DEVICE_REQUIRES
     sg_image
     sg_markdown
     sg_apphost
+    # Apps 16: components of their own repositories (main/idf_component.yml),
+    # empty when CONFIG_SIMPLEGO_APP_* leaves them out
+    simplego-app-sos-light
+    simplego-app-tradecraft
 )
 # Phone 19t: the Tor transport, in a build with sdkconfig.defaults.devtor
 # (the root CMakeLists.txt adds the component and sets this property)
