@@ -67,7 +67,9 @@ The Phone has its own touch interface in English and German, with an on-screen k
 **Spaces, Dock and Apps**
 - Spaces group chats and files (up to 12, each with a name, colour and icon)
 - A Dock with a central GO button; accent colours and backgrounds (starry sky, aurora, gold dust; off until switched on)
-- An **App host**: optional parts of the firmware are Apps that can be activated, deactivated and removed. Apps are compiled into the firmware; nothing is downloaded at run time. **A fresh device has none installed.** The Store on the Phone lists the Apps of this version (Vault, the calculator "Incognito", and Tor in builds that contain it; see below); "Get" installs an App and switches it on in one step; the calculator asks for your own calculation first. Each App has a page that says what it does, what it stores, what leaves the device and what its limits are, with its switch, its settings and Remove. New Apps come with a firmware update.
+- An **App host**: optional parts of the firmware are Apps that can be activated, deactivated and removed. Apps are compiled into the firmware; nothing is downloaded at run time. **A fresh device has none installed.** The Store on the Phone lists the Apps of this version (Vault, the calculator "Incognito", Tor in builds that contain it, and SOS Light and Tradecraft where the build carries them; see below); "Get" installs an App and switches it on in one step; the calculator asks for your own calculation first. Each App has a page that says what it does, what it stores, what leaves the device and what its limits are, with its switch, its settings and Remove. New Apps come with a firmware update.
+- Apps can have a page of their own (SDK 2): 480 x 708 above the Dock, with GO, the keyboard and settings from the Phone, closed at once by a lock
+- **SOS Light** and **Tradecraft** come from their own repositories (below) and are pinned in `main/idf_component.yml`. The Waveshare board carries them; the JC4880 development board has no room for them in its 5.25 MB slot and takes them only with the overlay `devices/esp32p4_jc4880/sdkconfig.defaults.apps`
 - Apps can exchange their own data with a contact through App payloads (no built-in App uses this yet)
 
 **Lock and profiles**
@@ -88,12 +90,12 @@ The Phone has its own touch interface in English and German, with an on-screen k
 
 ## Apps in their own repositories
 
-These Apps are public and built. They are standalone projects and do **not** run on a SimpleGo device yet.
+These Apps are public and built, each a project of its own. SOS Light and Tradecraft also build into the Phone's firmware; the others run on a PC only.
 
 | App | What it does | Runs today |
 |:----|:-------------|:-----------|
-| [SimpleGo SOS Light](https://github.com/IT-and-MORE-Systems/simplego-app-sos-light) | Flashes SOS or your own Morse text on the whole screen. Light only, not an emergency call. | On a PC; ESP32-P4 planned |
-| [SimpleGo Tradecraft](https://github.com/IT-and-MORE-Systems/simplego-app-tradecraft) | An offline signal book: tap code, ground-to-air signals, Morse and more | On a PC; ESP32-P4 planned |
+| [SimpleGo SOS Light](https://github.com/IT-and-MORE-Systems/simplego-app-sos-light) | Flashes SOS or your own Morse text on the whole screen. Light only, not an emergency call. | On a PC; on the Phone as an App from the Store (ESP32-P4) |
+| [SimpleGo Tradecraft](https://github.com/IT-and-MORE-Systems/simplego-app-tradecraft) | An offline signal book: tap code, ground-to-air signals, Morse and more | On a PC; on the Phone as an App from the Store (ESP32-P4) |
 | [SimpleGo Pegasus Check](https://github.com/IT-and-MORE-Systems/simplego-app-pegasus-check) | Checks iPhones and Android phones for known traces of mercenary spyware, from a laptop. Not affiliated with Amnesty International. | PC tests only, not tried on a real phone |
 
 ---
