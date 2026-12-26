@@ -21,6 +21,10 @@
  *  changed (the caller tells the UI: SG_EVT_CHATS_CHANGED). */
 bool chat_local_process(void);
 
+/** After a start, before the chats show: a "clear history" that a power cut
+ *  stopped is done as a whole (Phone 38). App Task or main task. */
+void chat_local_finish(void);
+
 /** The core stops (a profile lock): what is queued is dropped, the security
  *  code result is wiped. */
 void chat_local_drop(void);

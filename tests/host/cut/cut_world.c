@@ -4,7 +4,8 @@
  * network or a screen (cut_world.h). Everything that keeps a message is
  * the device's own source.
  *
- * What smp_tasks.c does for the outbox and a delivery is repeated here.
+ * Built with CUT_OLD against a core from before Phone 38, for the numbers
+ * of that code: its App Task functions (smp_tasks.c) are repeated here.
  *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
@@ -117,7 +118,11 @@ int xftp_download(const xftp_descr_t *d, const xftp_get_opts_t *o, const sg_xftp
 
 void app_payload_received(int slot, const char *id, const char *b, size_t n) { (void)slot; (void)id; (void)b; (void)n; W->payloads++; }
 
-void sg_timed_boot_run(void) { timed_run(sg_wall_now(), NULL); }
+void sg_timed_boot_run(void)
+{
+    chat_local_finish();
+    timed_run(sg_wall_now(), NULL);
+}
 
 /* ============================================================
  * The device sends: the real ratchet, then the relay takes it

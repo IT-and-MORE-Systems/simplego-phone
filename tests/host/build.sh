@@ -367,7 +367,7 @@ FATFS="${FATFS:-$IDF_PATH/components/fatfs/src}"
 CUT_INC="-DSODIUM_STATIC -I $HERE/cut -I $FATFS $SI -I $SC/include -I $SC/private_include -I $R/components/sntrup761/include -I $R/components/zstd/include -I $J"
 mkdir -p "$OUT/cut"
 rm -f "$OUT"/cut/*.o
-for f in state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store \
+for f in state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store state/sg_cardfile \
          protocol/smp_ratchet protocol/smp_ratchet_sync protocol/smp_agent protocol/smp_chat \
          core/smp_chat_rx core/sg_info core/smp_msg_act core/smp_chat_local \
          util/sg_name util/sg_ftype util/sg_meta util/sg_meta_mp4 util/sg_meta_zip util/sg_inflate util/sg_send \

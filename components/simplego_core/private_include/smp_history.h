@@ -32,6 +32,7 @@
 #define HISTORY_NVS_KEY       "hist_mk"
 #define HISTORY_SALT_LEN      16      /* contact salt, NVS key "hs_XX" */
 #define HISTORY_MAX_SLOTS     128
+#define HISTORY_RELAY_ID_MAX  24      /* the relay's message id (Phone 38) */
 
 // Record formats (header.rec_format and the byte after record_len)
 #define HISTORY_REC_FMT_LEGACY 0x00   /* read only: slot key, derived nonce */
@@ -61,13 +62,20 @@ typedef struct __attribute__((packed)) {
     uint8_t   magic[4];              // "SGH\x01"
     uint8_t   version;               // legacy payload layout: 0x01 or 0x02
     uint8_t   slot_index;            // 0-127
-    uint16_t  msg_count;             // total messages in file
+    uint16_t  msg_count;             // messages in the file, a hint (Phone 38): the records
+                                     // count; 65535 stands for that many or more
     uint16_t  unread_count;          // unread messages (updated on append + mark_read)
     uint16_t  last_delivered_idx;    // highest msg_index with delivery receipt (vv)
     uint8_t   rec_format;            // HISTORY_REC_FMT_LEGACY or HISTORY_REC_FMT_V3
     uint8_t   salt[HISTORY_SALT_LEN];// contact salt (v3), not secret
-    uint8_t   reserved[3];           // future use, zero-filled
+    uint8_t   last_delivered_hi;     // Phone 38: bits 16 to 23 of last_delivered_idx
+    uint8_t   marks;                 // Phone 38: HISTORY_MARK_*
+    uint8_t   reserved;              // future use, zero-filled
 } history_header_t;                  // exactly 32 bytes
+
+/* history_header_t.marks */
+#define HISTORY_MARK_ZERO   0x01     /* last_delivered_idx 0 means none, unless ... */
+#define HISTORY_MARK_FIRST  0x02     /* ... the first message has its receipt */
 
 /*
  * Plaintext message structure (history_message_t, simplego_core.h): this
@@ -105,12 +113,21 @@ typedef struct __attribute__((packed)) {
  *    'E' flags(1) id_len(1) msg_id(id_len) react_len(1) reactions(react_len)
  *    then, each only when set: 'T' ttl(4) delete_at(8) (Phone 18s),
  *    'Q' quote_dir(1) id_len(1) quote_id text_len(1) quote_text (Phone 23b),
- *    'R' len(1) own_reactions (Phone 23b)]
+ *    'R' len(1) own_reactions (Phone 23b),
+ *    'I' len(1) relay_id(len - 2) no(2) (Phone 38: the relay's message a
+ *    received one came in, and its place in it)]
+ *   ['P' zeros: padding to the end (Phone 38)]
  * Readers ignore bytes after the text they do not know, so older records
  * simply have no extension.
  *
  * A record is rewritten only by smp_history_update_by_id() (edit, delete,
- * reaction): with the same record index and a fresh nonce.
+ * reaction, status): with the same record index and a fresh nonce, through
+ * the sealed record "hr_XX" (smp_history.c, redo_t), so a power cut leaves
+ * the old or the new form.
+ *
+ * Other files of a slot (chat_XX.*): .jnl the bytes of a large change until
+ * they are in the .bin; .old what could not be read any more; .spr and .tmp
+ * only while a cut of an older firmware is put right.
  */
 
 // --- Public API (all called from App Task ONLY) ---
@@ -126,8 +143,16 @@ bool smp_history_summaries_reload(void);
  *  sg_chat_summaries_load before the UI, or by a reload). */
 bool smp_history_summaries_read(void);
 
-/** Append one message to the history file for the given slot. */
+/** Append one message to the history file for the given slot. ESP_OK: it is
+ *  on the card and counted. Otherwise it may be there or not: ask again
+ *  with smp_history_has_relay or by its id before it is stored again. */
 esp_err_t smp_history_append(uint8_t slot, const history_message_t *msg);
+
+/** Phone 38: 1 if part no of the relay's message id is in the chat already
+ *  (the relay delivers a message again until it is acknowledged), 0 if
+ *  not, -1 if the card did not say. Only for the message the relay
+ *  delivers now. */
+int smp_history_has_relay(uint8_t slot, const uint8_t *id, uint8_t len, uint16_t no);
 
 /**
  * Load the most recent messages from a slot's history.
@@ -154,20 +179,26 @@ esp_err_t smp_history_mark_read(uint8_t slot);
 esp_err_t smp_history_mark_unread(uint8_t slot);
 
 /**
- * Update delivery high-water mark: all sent messages up to msg_index
- * are considered "delivered" (vv). Only updates if new index is higher.
- * Safe to call repeatedly -- header-only update, no GCM nonce reuse.
+ * A delivery receipt came: every sent message up to the newest one is
+ * considered "delivered" (vv). Safe to call repeatedly -- header-only
+ * update, no GCM nonce reuse.
  */
-esp_err_t smp_history_update_delivered(uint8_t slot, uint16_t msg_index);
+esp_err_t smp_history_delivered_all(uint8_t slot);
 
 /**
  * Change the newest message with this chat message id: fn gets the stored
  * message and changes it in place; returning false leaves the record as
  * it is. The record is rewritten with the same index and a fresh nonce.
- * Returns ESP_ERR_NOT_FOUND if no message carries the id.
+ * Returns ESP_ERR_NOT_FOUND if no message carries the id; any other error:
+ * not changed, or changed and shown after the next use (Phone 38).
  */
 typedef bool (*history_update_fn)(history_message_t *m, void *ctx);
 esp_err_t smp_history_update_by_id(uint8_t slot, const char *msg_id,
+                                   history_update_fn fn, void *ctx);
+
+/** The same for a deletion: also what could not be read any more and was
+ *  set aside goes when no message carries the id (Phone 38). */
+esp_err_t smp_history_remove_by_id(uint8_t slot, const char *msg_id,
                                    history_update_fn fn, void *ctx);
 
 /** Delete the history file and the contact salt of a slot. Called during contact delete. */
@@ -175,7 +206,7 @@ esp_err_t smp_history_delete(uint8_t slot);
 
 /**
  * A contact was created in this slot. Safe from any task (no I/O): the
- * App Task then gives the contact a fresh salt and retires any history
+ * App Task then gives the contact a fresh salt and removes any history
  * file a former contact left in the slot.
  */
 void smp_history_contact_created(uint8_t slot);

@@ -357,7 +357,7 @@ int sg_files_chat_expire(int slot, const char *msg_id);
 int sg_files_chat_save(int slot, const char *msg_id, uint32_t folder, uint32_t *item);
 /** Phone 37, the history of slot is cleared: its chat references go. A file
  *  with a vault item stays there, any other one is deleted. */
-void sg_files_chat_cleared(int slot);
+int sg_files_chat_cleared(int slot);
 /** The contact of slot is deleted: its chat references go, its folders
  *  keep last_name and are no longer bound. */
 void sg_files_contact_gone(int slot, const char *last_name);

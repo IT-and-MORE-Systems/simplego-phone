@@ -1166,12 +1166,12 @@ static void cleanup_files(void)
     }
     /* ours: the history files of every contact slot, the vault's notes,
      * the file index and every stored file */
-    enum { MAX_OWN = 128 * 3 + 256 + 7 + SG_FILES_BLOBS_MAX };     /* Phone 24d: + the long names' two; 24e: + the ledger's two */
+    enum { EXTS = 5, MAX_OWN = 128 * EXTS + 256 + 7 + SG_FILES_BLOBS_MAX };     /* Phone 24d: + the long names' two; 24e: + the ledger's two */
     char (*own)[13] = heap_caps_calloc(MAX_OWN, 13, MALLOC_CAP_SPIRAM);
     int n_own = 0;
-    static const char *const ext[] = { "bin", "old", "tmp" };
+    static const char *const ext[EXTS] = { "bin", "old", "tmp", "jnl", "spr" };    /* smp_history.c */
     for (int slot = 0; own && slot < 128; slot++) {
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < EXTS; k++) {
             char logical[16];
             snprintf(logical, sizeof(logical), "chat_%02X.%s", slot, ext[k]);
             if (sg_profile_file_name(logical, own[n_own])) n_own++;

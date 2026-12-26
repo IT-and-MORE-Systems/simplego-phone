@@ -174,6 +174,10 @@ typedef enum {
     S_INFO_GROUP,               /* %s: who */
     S_INFO_RENEG,
     S_INFO_RENEG_FAILED,
+    S_INFO_UNREAD_1,            /* Phone 38: a message that does not decrypt */
+    S_INFO_UNREAD_N,            /* %u: how many */
+    S_INFO_MSG_DAMAGED,
+    S_INFO_HIST_DAMAGED,
     S_INFO_UNKNOWN,
     /* Phone 15: the calculator lock (setup, settings, change flow) */
     S_CALC_CHOOSE,

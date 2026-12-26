@@ -4,10 +4,9 @@
  *
  * Architecture:
  *   - Master key "hist_mk": a record of the open profile (Phone 15)
- *   - AES-256-GCM per-message encryption, append-only file with 32-byte header
- *   - Delivery status tracked in the unencrypted header (records are never
- *     rewritten)
- *   - SD access serialised through the SPI2 bus lock
+ *   - AES-256-GCM per-message encryption, one file per contact: a 32-byte
+ *     header and the records behind it (smp_history.h)
+ *   - SD access serialised through the storage lock
  *
  * Record formats (see smp_history.h):
  *   v3 (written since Phone 02a): key per contact from HKDF(hist_mk, contact
@@ -23,6 +22,23 @@
  * and copied into the file header so a file left over from a former
  * contact in the same slot is detected.
  *
+ * A power cut (Phone 38) can come at every write:
+ *   - The records count, the number in the header is a hint. At the first
+ *     use of a chat after a start its records are walked (slot_look): a
+ *     wrong number, half a record at the end and an empty file are put
+ *     right, also the record numbers that a cut of an older firmware
+ *     shifted. What cannot be read any more is set aside (".old"), and a
+ *     line in the chat says so.
+ *   - A new message is on the card before the header counts it.
+ *   - A change is first written as a whole to another place: the sealed
+ *     record "hr_XX" (redo_t) with the new bytes, or, when they are many,
+ *     the file ".jnl" with its key in that record. That record is one
+ *     write. From then on the change is made, whenever the power goes:
+ *     slot_look writes it into the file again. A message that got shorter
+ *     keeps its length (padding); one that got longer moves what is behind
+ *     it.
+ *   - Nothing is renamed (sg_cardfile.h).
+ *
  * All functions except smp_history_contact_created() MUST be called from
  * the App Task (Internal SRAM stack) because NVS writes crash with a PSRAM
  * stack (SPI flash cache conflict). smp_history_get_counts() and
@@ -35,6 +51,7 @@
 
 #include "smp_history.h"
 #include "smp_storage.h"       // NVS blobs, smp_storage_sd_available()
+#include "sg_cardfile.h"       // Phone 38: files that survive a power cut
 #include "sg_profile_keys.h"   // Phone 15: keyed file names of the open profile
 #include "sg_entropy.h"        // salts and nonces from the fail-closed entropy pool
 #include "esp_log.h"
@@ -49,8 +66,10 @@
 #include "esp_mac.h"           // SEC-05: Device-bound HKDF via chip MAC
 #include "sodium.h"            // sodium_memzero
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include "smp_tasks.h"      // Phone 18s: sg_timed_boot_run
@@ -66,6 +85,7 @@ static volatile uint8_t s_new_contact[HISTORY_MAX_SLOTS];
 
 _Static_assert(sizeof(history_header_t) == HISTORY_HEADER_SIZE,
                "history_header_t must stay 32 bytes");
+_Static_assert(HISTORY_RELAY_ID_MAX == sizeof(((history_message_t *)0)->relay_id), "relay id");
 
 /* Record sizes */
 #define LEGACY_REC_OVERHEAD  (2 + HISTORY_GCM_IV_LEN + HISTORY_GCM_TAG_LEN)
@@ -73,19 +93,32 @@ _Static_assert(sizeof(history_header_t) == HISTORY_HEADER_SIZE,
 #define V2_PT_HEADER         12   /* direction + status + timestamp(8) + len(2) */
 #define V1_PT_HEADER         11   /* direction + timestamp(8) + len(2) */
 #define HISTORY_AAD_LEN      5    /* format byte + record index (uint32 BE) */
+/* the longest record an older firmware reads: padding never makes one longer */
+#define REC_OLD_MAX          (V3_REC_OVERHEAD + V2_PT_HEADER + HISTORY_MAX_PAYLOAD)
+#define REC_MAX              (REC_OLD_MAX + 512)
+/* Phone 38: a new record's plaintext has room for a few reactions and is a
+ * whole number of PAD_STEP bytes, so most changes keep its length */
+#define PAD_ROOM             20
+#define PAD_STEP             32
 
-/*
- * SPI2 Bus Lock - Display and SD card share SPI2_HOST.
- *
- * We use the LVGL recursive mutex as the SPI2 bus serialization mechanism:
- *   - LVGL task holds it during lv_timer_handler() -> flush_cb -> SPI2 display
- *   - App Task takes it before SD file I/O -> blocks LVGL rendering
- *   - LVGL context (on_contact_click -> smp_history_delete): recursive take OK
- *
- * Session 37b: Root cause was spi_tx_color failures from bus contention.
- */
+/* What is known of a chat's file since the start (PSRAM, made when used) */
+#define RING 64
+typedef struct {
+    bool ready;                     /* its records were walked (slot_look) */
+    uint32_t n;                     /* records in it */
+    uint32_t end;                   /* the byte after the last one; 0: no file */
+    uint32_t cnt;                   /* offsets kept: of the records n - cnt to n - 1 */
+    uint32_t off[RING];
+    /* the relay's message the newest received record came in */
+    bool rx_known;
+    uint8_t rx_len;
+    uint8_t rx_id[HISTORY_RELAY_ID_MAX];
+    uint16_t rx_no;
+} hist_slot_t;
+static hist_slot_t *s_slot[HISTORY_MAX_SLOTS];
+_Static_assert(RING >= HISTORY_MAX_LOAD, "what is loaded has its offsets");
 
-/* Timeout for bus lock - generous for slow SD + display flush overlap */
+/* Timeout for the storage lock: generous for a slow card */
 #define SPI2_BUS_TIMEOUT_MS  3000
 
 static inline bool sd_lock(void)
@@ -104,35 +137,25 @@ static inline void sd_unlock(void)
 /* Phone 15: the files of every profile share SG_PROFILE_DATA_DIR under
  * names keyed by the open profile (docs/security/profiles-and-keys.md, 7);
  * the logical names are the old ones. */
-static void history_keyed_path(uint8_t slot, const char *ext, char *path, size_t path_len)
+#define PATH_LEN 64
+static void hist_path(uint8_t slot, const char *ext, char path[PATH_LEN])
 {
     char logical[16], n83[13];
     snprintf(logical, sizeof(logical), "chat_%02X.%s", slot, ext);
     if (!sg_profile_file_name(logical, n83)) {
         snprintf(n83, sizeof(n83), "none.%s", ext);   /* no profile: nothing opens */
     }
-    snprintf(path, path_len, "%s/%s", SG_PROFILE_DATA_DIR, n83);
-}
-
-static void history_build_path(uint8_t slot, char *path, size_t path_len)
-{
-    history_keyed_path(slot, "bin", path, path_len);
-}
-
-/* Stale file of a former contact in this slot, kept once (8.3 name, no LFN). */
-static void history_build_old_path(uint8_t slot, char *path, size_t path_len)
-{
-    history_keyed_path(slot, "old", path, path_len);
-}
-
-static void history_build_tmp_path(uint8_t slot, char *path, size_t path_len)
-{
-    history_keyed_path(slot, "tmp", path, path_len);
+    snprintf(path, PATH_LEN, "%s/%s", SG_PROFILE_DATA_DIR, n83);
 }
 
 static void history_salt_key(uint8_t slot, char *key, size_t key_len)
 {
     snprintf(key, key_len, "hs_%02x", slot);
+}
+
+static void redo_key(uint8_t slot, char *key, size_t key_len)
+{
+    snprintf(key, key_len, "hr_%02x", slot);
 }
 
 static bool header_magic_ok(const history_header_t *h)
@@ -192,7 +215,7 @@ static esp_err_t history_derive_v3_key(const uint8_t *contact_salt, uint8_t *out
 }
 
 /* Legacy nonce (read only): slot + record index. */
-static void history_build_legacy_nonce(uint8_t slot, uint16_t msg_index, uint8_t *iv)
+static void history_build_legacy_nonce(uint8_t slot, uint32_t msg_index, uint8_t *iv)
 {
     memset(iv, 0, HISTORY_GCM_IV_LEN);
     iv[0] = 0x00;
@@ -204,11 +227,11 @@ static void history_build_legacy_nonce(uint8_t slot, uint16_t msg_index, uint8_t
 }
 
 /* v3 AAD: format byte + record index, so records cannot be reordered. */
-static void history_build_aad(uint16_t msg_index, uint8_t *aad)
+static void history_build_aad(uint32_t msg_index, uint8_t *aad)
 {
     aad[0] = HISTORY_REC_FMT_V3;
-    aad[1] = 0;
-    aad[2] = 0;
+    aad[1] = (uint8_t)((msg_index >> 24) & 0xFF);
+    aad[2] = (uint8_t)((msg_index >> 16) & 0xFF);
     aad[3] = (uint8_t)((msg_index >> 8) & 0xFF);
     aad[4] = (uint8_t)(msg_index & 0xFF);
 }
@@ -252,22 +275,27 @@ static esp_err_t history_get_salt(uint8_t slot, uint8_t *salt, bool create)
     return ESP_OK;
 }
 
-/* Move a history file that belongs to a former contact out of the way.
- * Caller holds the SD lock. */
-static void history_retire_file_locked(uint8_t slot)
+/* Every file of the slot and what waits to be written into them: gone, and
+ * unreadable from the first write on (the salt in the header's sector is
+ * nowhere else once the record "hs_XX" is gone or another). Caller holds
+ * the SD lock. */
+static bool legacy_rewrite(uint8_t slot);
+static bool history_files_gone(uint8_t slot)
 {
-    char path[64], old_path[64], tmp[64];
-    history_build_path(slot, path, sizeof(path));
-    history_build_old_path(slot, old_path, sizeof(old_path));
-    history_build_tmp_path(slot, tmp, sizeof(tmp));
-    remove(tmp);
-    remove(old_path);
-    if (rename(path, old_path) != 0) {
-        remove(path);
+    static const char *const ext[] = { "tmp", "old", "jnl", "spr", "bin" };
+    char path[PATH_LEN], key[16];
+    bool ok = legacy_rewrite(slot);     /* no two names on the same clusters */
+    for (size_t i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) {
+        hist_path(slot, ext[i], path);
+        if (!sg_cardfile_destroy(path)) ok = false;
     }
+    redo_key(slot, key, sizeof(key));
+    if (smp_storage_exists(key) && smp_storage_delete(key) != ESP_OK) ok = false;
+    if (s_slot[slot]) memset(s_slot[slot], 0, sizeof(*s_slot[slot]));
+    return ok;
 }
 
-/* A contact was created in this slot: give it a fresh salt and retire any
+/* A contact was created in this slot: give it a fresh salt and remove any
  * file a former contact left behind. App Task only. */
 static void history_apply_new_contact(uint8_t slot)
 {
@@ -278,12 +306,11 @@ static void history_apply_new_contact(uint8_t slot)
     history_salt_key(slot, key, sizeof(key));
 
     if (smp_storage_sd_available() && sd_lock()) {
-        char path[64];
-        struct stat st;
-        history_build_path(slot, path, sizeof(path));
-        if (stat(path, &st) == 0) {
-            ESP_LOGW(TAG, "Slot %u: history file of a former contact retired", slot);
-            history_retire_file_locked(slot);
+        char path[PATH_LEN];
+        hist_path(slot, "bin", path);
+        if (sg_cardfile_is(path, NULL) != 0) {
+            ESP_LOGW(TAG, "Slot %u: history file of a former contact removed", slot);
+            history_files_gone(slot);
         }
         sd_unlock();
     }
@@ -296,6 +323,7 @@ static void history_apply_new_contact(uint8_t slot)
         ESP_LOGE(TAG, "no random bytes: salt for new contact in slot %u not created", slot);
         return;
     }
+    if (s_slot[slot]) memset(s_slot[slot], 0, sizeof(*s_slot[slot]));
     esp_err_t err = smp_storage_save_blob_sync(key, salt, sizeof(salt));
     sodium_memzero(salt, sizeof(salt));
     if (err != ESP_OK) {
@@ -336,9 +364,14 @@ void smp_history_process_pending(void)
 /* Phone 23b, after the 'E' block and 'T' (each only when set; older
  * firmware stops reading at the first it does not know):
  *   'Q' dir(1) id_len(1) quote_id text_len(1) quote_text   a reply's quote
- *   'R' len(1) own_reactions                               the device's reactions */
+ *   'R' len(1) own_reactions                               the device's reactions
+ * Phone 38, after those:
+ *   'I' len(1) relay_id no(u16 BE)   the relay's message it came in
+ *   'P' zeros to the end             room for changes, always the last */
 #define HISTORY_QUOTE_TAG 'Q'
 #define HISTORY_OWN_TAG   'R'
+#define HISTORY_RELAY_TAG 'I'
+#define HISTORY_PAD_TAG   'P'
 
 static bool history_has_timed(const history_message_t *m)
 {
@@ -353,11 +386,23 @@ static bool history_has_quote(const history_message_t *m)
 static bool history_has_ext(const history_message_t *m)
 {
     return m->flags != 0 || m->msg_id[0] != '\0' || m->reactions[0] != '\0' || history_has_timed(m) ||
-           history_has_quote(m) || m->own_reactions[0] != '\0';
+           history_has_quote(m) || m->own_reactions[0] != '\0' || m->relay_id_len != 0;
 }
 
-/* Plaintext of one record into a new buffer (caller wipes and frees). */
-static uint8_t *history_pack(const history_message_t *m, size_t *out_len)
+/* The length a plaintext of len bytes is written with: old_len for a
+ * changed record (0: a new one) when it fits, so the record keeps its
+ * place, else with room for the next changes */
+static size_t padded_len(size_t len, size_t old_len)
+{
+    if (old_len && len <= old_len) return old_len;
+    const size_t top = REC_OLD_MAX - V3_REC_OVERHEAD;
+    size_t want = (len + PAD_ROOM + PAD_STEP - 1) / PAD_STEP * PAD_STEP;
+    return want <= top ? want : len < top ? top : len;
+}
+
+/* Plaintext of one record into a new buffer (caller wipes and frees).
+ * old_len: what the record's plaintext has now, 0 for a new record. */
+static uint8_t *history_pack(const history_message_t *m, size_t old_len, size_t *out_len)
 {
     uint16_t text_len = m->text_len;
     if (text_len > HISTORY_MAX_TEXT) text_len = HISTORY_MAX_TEXT;
@@ -370,9 +415,11 @@ static uint8_t *history_pack(const history_message_t *m, size_t *out_len)
     size_t own_len = strnlen(m->own_reactions, HISTORY_REACT_MAX - 1);
     if (history_has_quote(m)) ext_len += 4 + qid_len + qt_len;
     if (own_len) ext_len += 2 + own_len;
-    size_t len = V2_PT_HEADER + text_len + ext_len;
+    uint8_t rl = m->relay_id_len <= HISTORY_RELAY_ID_MAX ? m->relay_id_len : 0;
+    if (rl) ext_len += 2u + rl + 2u;
+    size_t len = padded_len(V2_PT_HEADER + text_len + ext_len, old_len);
 
-    uint8_t *pt = malloc(len);
+    uint8_t *pt = calloc(1, len);
     if (!pt) return NULL;
     size_t o = 0;
     pt[o++] = m->direction;
@@ -412,8 +459,17 @@ static uint8_t *history_pack(const history_message_t *m, size_t *out_len)
             memcpy(&pt[o], m->own_reactions, own_len);
             o += own_len;
         }
+        if (rl) {
+            pt[o++] = HISTORY_RELAY_TAG;
+            pt[o++] = (uint8_t)(rl + 2);
+            memcpy(&pt[o], m->relay_id, rl);
+            o += rl;
+            pt[o++] = (uint8_t)(m->relay_no >> 8);
+            pt[o++] = (uint8_t)m->relay_no;
+        }
     }
-    *out_len = o;
+    if (o < len) pt[o] = HISTORY_PAD_TAG;       /* zeros follow */
+    *out_len = len;
     return pt;
 }
 
@@ -491,6 +547,16 @@ static bool history_unpack(const uint8_t *pt, size_t pt_len, bool has_status,
                     if (ol < HISTORY_REACT_MAX && q + 2 + ol <= pt_len) {
                         memcpy(m->own_reactions, &pt[q + 2], ol);
                         m->own_reactions[ol] = '\0';
+                        q += 2u + ol;
+                    }
+                }
+                /* Phone 38: the relay's message it came in */
+                if (q + 2 <= pt_len && pt[q] == HISTORY_RELAY_TAG) {
+                    uint8_t l = pt[q + 1];
+                    if (l > 2 && l - 2 <= HISTORY_RELAY_ID_MAX && q + 2 + l <= pt_len) {
+                        m->relay_id_len = (uint8_t)(l - 2);
+                        memcpy(m->relay_id, &pt[q + 2], m->relay_id_len);
+                        m->relay_no = (uint16_t)((pt[q + l] << 8) | pt[q + l + 1]);
                     }
                 }
             }
@@ -502,7 +568,7 @@ static bool history_unpack(const uint8_t *pt, size_t pt_len, bool has_status,
 
 /* Encrypt a plaintext as v3 record number msg_index. Returns the whole
  * record (record_len first) in a new buffer, or NULL. */
-static uint8_t *history_seal(const uint8_t *key, uint16_t msg_index,
+static uint8_t *history_seal(const uint8_t *key, uint32_t msg_index,
                              const uint8_t *pt, size_t pt_len, size_t *rec_len_out)
 {
     size_t rec_len = V3_REC_OVERHEAD + pt_len;
@@ -534,26 +600,6 @@ static uint8_t *history_seal(const uint8_t *key, uint16_t msg_index,
     }
     *rec_len_out = rec_len;
     return rec;
-}
-
-/* A rewrite of a history file goes through chat_XX.tmp: if the device
- * stopped between removing the old file and renaming the new one, the
- * new one is taken; a .tmp next to an intact file is an unfinished
- * rewrite and is dropped. Caller holds the SD lock. */
-
-static void history_recover_locked(uint8_t slot)
-{
-    char path[64], tmp[64];
-    struct stat st;
-    history_build_tmp_path(slot, tmp, sizeof(tmp));
-    if (stat(tmp, &st) != 0) return;
-    history_build_path(slot, path, sizeof(path));
-    if (stat(path, &st) == 0) {
-        remove(tmp);
-        ESP_LOGW(TAG, "Slot %u: unfinished history rewrite dropped", slot);
-    } else if (rename(tmp, path) == 0) {
-        ESP_LOGW(TAG, "Slot %u: history rewrite completed", slot);
-    }
 }
 
 /* ============================================================
@@ -604,182 +650,10 @@ esp_err_t smp_history_init(void)
 }
 
 /* ============================================================
- * Append: Encrypt and append one message as a v3 record.
- *
- * Session 40a: Crypto separated from SPI mutex.
- *   Pass 1 (read header) -> CPU crypto -> Pass 2 (write record + header)
- *
- * The nonce is random, so two appends racing for the same msg_count can
- * no longer reuse a nonce. All history calls still run on the App Task.
- * ============================================================ */
-static esp_err_t history_append(uint8_t slot, const history_message_t *msg)
-{
-    if (!s_initialized) return ESP_ERR_INVALID_STATE;
-    if (!smp_storage_sd_available()) return ESP_ERR_NOT_FOUND;
-    if (slot >= HISTORY_MAX_SLOTS || !msg) return ESP_ERR_INVALID_ARG;
-
-    history_apply_new_contact(slot);
-
-    uint8_t salt[HISTORY_SALT_LEN];
-    esp_err_t err = history_get_salt(slot, salt, true);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "No history salt for slot %u, message not stored", slot);
-        return err;
-    }
-
-    char path[64];
-    history_build_path(slot, path, sizeof(path));
-
-    /* ---- Pass 1: Read header from SD (short mutex) ---- */
-    history_header_t header;
-    bool new_file = false;
-
-    if (!sd_lock()) {
-        ESP_LOGE(TAG, "SD mutex timeout (append pass1 slot %u)", slot);
-        return ESP_ERR_TIMEOUT;
-    }
-    history_recover_locked(slot);
-
-    FILE *f = fopen(path, "rb");
-    if (f) {
-        size_t got = fread(&header, 1, HISTORY_HEADER_SIZE, f);
-        fclose(f);
-        if (got != HISTORY_HEADER_SIZE || !header_magic_ok(&header)) {
-            ESP_LOGE(TAG, "Corrupt header in history of slot %u", slot);
-            sd_unlock();
-            return ESP_FAIL;
-        }
-
-        if (header.rec_format == HISTORY_REC_FMT_V3 &&
-            sodium_memcmp(header.salt, salt, HISTORY_SALT_LEN) != 0) {
-            /* Written for a former contact of this slot */
-            ESP_LOGW(TAG, "Slot %u: history file of a former contact retired", slot);
-            history_retire_file_locked(slot);
-            new_file = true;
-        } else if (header.rec_format != HISTORY_REC_FMT_LEGACY &&
-                   header.rec_format != HISTORY_REC_FMT_V3) {
-            ESP_LOGE(TAG, "Slot %u: unknown record format 0x%02x, not written",
-                     slot, header.rec_format);
-            sd_unlock();
-            return ESP_ERR_NOT_SUPPORTED;
-        } else if (header.rec_format == HISTORY_REC_FMT_LEGACY) {
-            /* Legacy file: keep old records, append v3 from now on */
-            header.rec_format = HISTORY_REC_FMT_V3;
-            memcpy(header.salt, salt, HISTORY_SALT_LEN);
-            ESP_LOGI(TAG, "Slot %u: legacy history, new records use format v3", slot);
-        }
-    } else {
-        new_file = true;
-    }
-
-    if (new_file) {
-        memset(&header, 0, sizeof(header));
-        header.magic[0] = HISTORY_MAGIC_0;
-        header.magic[1] = HISTORY_MAGIC_1;
-        header.magic[2] = HISTORY_MAGIC_2;
-        header.magic[3] = HISTORY_MAGIC_3;
-        header.version = HISTORY_VERSION;
-        header.slot_index = slot;
-        header.rec_format = HISTORY_REC_FMT_V3;
-        memcpy(header.salt, salt, HISTORY_SALT_LEN);
-    }
-
-    sd_unlock();
-    /* ---- End Pass 1 ---- */
-
-    if (header.msg_count == UINT16_MAX) {
-        ESP_LOGE(TAG, "History of slot %u is full", slot);
-        return ESP_ERR_NO_MEM;
-    }
-
-    /* ---- CPU Work: Key derivation + encryption (NO mutex) ---- */
-    uint8_t contact_key[HISTORY_MASTER_KEY_LEN];
-    err = history_derive_v3_key(salt, contact_key);
-    sodium_memzero(salt, sizeof(salt));
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    /* v3 plaintext: v2 payload layout plus the optional extension */
-    size_t plaintext_len = 0;
-    uint8_t *plaintext = history_pack(msg, &plaintext_len);
-    if (!plaintext) {
-        sodium_memzero(contact_key, sizeof(contact_key));
-        return ESP_ERR_NO_MEM;
-    }
-
-    uint16_t msg_index = header.msg_count;
-    size_t rec_size = 0;
-    uint8_t *record = history_seal(contact_key, msg_index, plaintext, plaintext_len, &rec_size);
-    sodium_memzero(contact_key, sizeof(contact_key));
-    sodium_memzero(plaintext, plaintext_len);
-    free(plaintext);
-    if (!record) {
-        return ESP_FAIL;
-    }
-    uint16_t record_len = (uint16_t)rec_size;
-    /* ---- End CPU Work ---- */
-
-    /* ---- Pass 2: Write record to SD (short mutex) ---- */
-    if (!sd_lock()) {
-        ESP_LOGE(TAG, "SD mutex timeout (append pass2 slot %u)", slot);
-        free(record);
-        return ESP_ERR_TIMEOUT;
-    }
-
-    f = fopen(path, new_file ? "wb" : "r+b");
-    if (!f) {
-        ESP_LOGE(TAG, "Cannot open history of slot %u for writing", slot);
-        free(record);
-        sd_unlock();
-        return ESP_FAIL;
-    }
-
-    bool ok = true;
-    if (new_file) {
-        ok = fwrite(&header, 1, HISTORY_HEADER_SIZE, f) == HISTORY_HEADER_SIZE;
-    }
-
-    fseek(f, 0, SEEK_END);
-    long rec_start = ftell(f);
-
-    ok = ok && rec_start >= HISTORY_HEADER_SIZE &&
-         fwrite(record, 1, rec_size, f) == rec_size;
-    free(record);
-
-    if (ok) {
-        header.msg_count++;
-        if (msg->direction == HISTORY_DIR_RECEIVED) {
-            header.unread_count++;
-        }
-        fseek(f, 0, SEEK_SET);
-        ok = fwrite(&header, 1, HISTORY_HEADER_SIZE, f) == HISTORY_HEADER_SIZE;
-    } else if (rec_start >= HISTORY_HEADER_SIZE) {
-        /* Drop a partly written record so later records stay aligned */
-        fflush(f);
-        ftruncate(fileno(f), rec_start);
-    }
-
-    fflush(f);
-    fclose(f);
-    sd_unlock();
-    /* ---- End Pass 2 ---- */
-
-    if (!ok) {
-        ESP_LOGE(TAG, "Write failed for history of slot %u", slot);
-        return ESP_FAIL;
-    }
-
-    ESP_LOGI(TAG, "Appended msg #%u to slot %u (%u bytes, v3)",
-             msg_index, slot, record_len);
-    return ESP_OK;
-}
-
-/* ============================================================
  * Decrypt one record in place. Returns the plaintext pointer and length,
  * or NULL. rec points at record_len; rec_len was bounds-checked.
  * ============================================================ */
-static uint8_t *history_open_record(uint8_t *rec, uint16_t rec_len, uint16_t msg_idx,
+static uint8_t *history_open_record(uint8_t *rec, uint16_t rec_len, uint32_t msg_idx,
                                     uint8_t slot,
                                     const uint8_t *legacy_key, const uint8_t *v3_key,
                                     bool *is_v3, size_t *pt_len)
@@ -805,7 +679,7 @@ static uint8_t *history_open_record(uint8_t *rec, uint16_t rec_len, uint16_t msg
         aad_len = HISTORY_AAD_LEN;
     } else if (rec[2] == 0x00) {
         /* Legacy record: the stored nonce starts with 0x00 (slot as uint16) */
-        if (rec_len < LEGACY_REC_OVERHEAD + V1_PT_HEADER) return NULL;
+        if (!legacy_key || rec_len < LEGACY_REC_OVERHEAD + V1_PT_HEADER) return NULL;
         *is_v3 = false;
         key = legacy_key;
         history_build_legacy_nonce(slot, msg_idx, legacy_iv);
@@ -824,7 +698,6 @@ static uint8_t *history_open_record(uint8_t *rec, uint16_t rec_len, uint16_t msg
     int ret = sg_aes256gcm_decrypt(key, iv, HISTORY_GCM_IV_LEN, aad_ptr, aad_len,
                                    ct, ct_len, tag, ct);
     if (ret != 0) {
-        ESP_LOGE(TAG, "GCM decrypt failed for msg %u", msg_idx);
         return NULL;
     }
     *pt_len = ct_len;
@@ -832,183 +705,874 @@ static uint8_t *history_open_record(uint8_t *rec, uint16_t rec_len, uint16_t msg
 }
 
 /* ============================================================
+ * Keys of a slot
+ * ============================================================ */
+typedef struct {
+    bool have_salt;
+    uint8_t salt[HISTORY_SALT_LEN];
+    uint8_t v3[HISTORY_MASTER_KEY_LEN];
+    uint8_t legacy[HISTORY_MASTER_KEY_LEN];
+} keys_t;
+
+/* create: a contact without a salt gets one (before format v3) */
+static esp_err_t keys_get(uint8_t slot, bool create, keys_t *k)
+{
+    memset(k, 0, sizeof(*k));
+    esp_err_t err = history_get_salt(slot, k->salt, create);
+    k->have_salt = err == ESP_OK;
+    if (err != ESP_OK && (create || err != ESP_ERR_NVS_NOT_FOUND)) {
+        ESP_LOGE(TAG, "No history salt for slot %u", slot);
+        return err;
+    }
+    err = history_derive_legacy_key(slot, k->legacy);
+    if (err == ESP_OK && k->have_salt) err = history_derive_v3_key(k->salt, k->v3);
+    if (err != ESP_OK) sodium_memzero(k, sizeof(*k));
+    return err;
+}
+
+static void keys_wipe(keys_t *k) { sodium_memzero(k, sizeof(*k)); }
+
+/* ============================================================
+ * The file, record by record. The caller holds the SD lock.
+ * ============================================================ */
+
+static uint32_t delivered_get(const history_header_t *h)
+{
+    return ((uint32_t)h->last_delivered_hi << 16) | h->last_delivered_idx;
+}
+static void delivered_set(history_header_t *h, uint32_t idx)
+{
+    h->last_delivered_idx = (uint16_t)idx;
+    h->last_delivered_hi = (uint8_t)(idx >> 16);
+}
+
+/* The mark 0 stood for "none" and for "the first message": a new file says
+ * which one it means */
+static bool is_delivered(const history_header_t *h, uint32_t idx)
+{
+    uint32_t d = delivered_get(h);
+    if (d == 0 && (h->marks & HISTORY_MARK_ZERO) && !(h->marks & HISTORY_MARK_FIRST)) return false;
+    return idx <= d;
+}
+
+static void header_new(history_header_t *h, uint8_t slot, const keys_t *k)
+{
+    memset(h, 0, sizeof(*h));
+    h->magic[0] = HISTORY_MAGIC_0;
+    h->magic[1] = HISTORY_MAGIC_1;
+    h->magic[2] = HISTORY_MAGIC_2;
+    h->magic[3] = HISTORY_MAGIC_3;
+    h->version = HISTORY_VERSION;
+    h->slot_index = slot;
+    h->rec_format = HISTORY_REC_FMT_V3;
+    h->marks = HISTORY_MARK_ZERO;
+    memcpy(h->salt, k->salt, HISTORY_SALT_LEN);
+}
+
+static uint16_t count16(uint32_t n) { return n < UINT16_MAX ? (uint16_t)n : UINT16_MAX; }
+
+static bool header_read(FILE *f, history_header_t *h)
+{
+    return fseek(f, 0, SEEK_SET) == 0 && fread(h, 1, sizeof(*h), f) == sizeof(*h) && header_magic_ok(h);
+}
+
+static bool header_write(FILE *f, const history_header_t *h)
+{
+    return fseek(f, 0, SEEK_SET) == 0 && fwrite(h, 1, sizeof(*h), f) == sizeof(*h) && sg_cardfile_sync(f);
+}
+
+/* the length field of the record at pos; 0: none that can be right */
+static uint32_t rec_len_at(FILE *f, uint32_t pos, uint32_t size, bool *io_ok)
+{
+    uint8_t b[2];
+    if (pos + 2 > size) return 0;
+    if (fseek(f, (long)pos, SEEK_SET) != 0 || fread(b, 1, 2, f) != 2) {
+        *io_ok = false;
+        return 0;
+    }
+    uint32_t rl = ((uint32_t)b[0] << 8) | b[1];
+    return rl >= LEGACY_REC_OVERHEAD && rl <= REC_MAX ? rl : 0;
+}
+
+/* the record at pos into buf (REC_MAX): its length, 0 not read */
+static uint32_t rec_read(FILE *f, uint32_t pos, uint32_t end, uint8_t *buf)
+{
+    bool io = true;
+    uint32_t rl = rec_len_at(f, pos, end, &io);
+    if (!rl || pos + rl > end) return 0;
+    return fseek(f, (long)pos, SEEK_SET) == 0 && fread(buf, 1, rl, f) == rl ? rl : 0;
+}
+
+static void ring_add(hist_slot_t *s, uint32_t off, uint32_t rl)
+{
+    if (s->cnt == RING) {
+        memmove(&s->off[0], &s->off[1], (RING - 1) * sizeof(s->off[0]));
+        s->cnt--;
+    }
+    s->off[s->cnt++] = off;
+    s->n++;
+    s->end = off + rl;
+}
+
+/* ============================================================
+ * A change is on record before the file is touched
+ * ============================================================ */
+
+/* The sealed record "hr_XX": these bytes belong at off in the slot's file.
+ * It is written once the bytes are complete, here or in the file ".jnl",
+ * and deleted once they are in the chat's file. */
+#define REDO_MAGIC   0x4A
+#define REDO_INLINE  1          /* the bytes follow in the record */
+#define REDO_FILE    2          /* they are in ".jnl", under key */
+#define REDO_INLINE_MAX 3072u
+typedef struct __attribute__((packed)) {
+    uint8_t magic;
+    uint8_t kind;
+    uint8_t salt[HISTORY_SALT_LEN];     /* of the file it is meant for */
+    uint32_t off;
+    uint32_t len;
+    uint8_t key[crypto_stream_chacha20_ietf_KEYBYTES];
+} redo_t;
+
+/* the bytes of ".jnl": a key of their own, so that nothing of them can be
+ * read once the record is gone (they stay on the card's free clusters) */
+typedef struct {
+    FILE *f;
+    uint8_t key[crypto_stream_chacha20_ietf_KEYBYTES];
+    uint32_t block;
+    size_t fill;
+    uint8_t *b;                 /* JNL_STEP */
+} jnl_t;
+#define JNL_STEP 4096u          /* a whole number of cipher blocks (64) */
+
+static void jnl_crypt(const uint8_t *key, uint32_t *block, uint8_t *b, size_t n)
+{
+    static const uint8_t nonce[crypto_stream_chacha20_ietf_NONCEBYTES];
+    crypto_stream_chacha20_ietf_xor_ic(b, b, n, nonce, *block, key);
+    *block += JNL_STEP / 64;
+}
+
+static bool jnl_flush(jnl_t *j)
+{
+    if (!j->fill) return true;
+    jnl_crypt(j->key, &j->block, j->b, j->fill);
+    bool ok = fwrite(j->b, 1, j->fill, j->f) == j->fill;
+    j->fill = 0;
+    return ok;
+}
+
+static bool jnl_open(jnl_t *j, uint8_t slot)
+{
+    memset(j, 0, sizeof(*j));
+    if (sg_entropy_fill(j->key, sizeof(j->key)) != SG_ENTROPY_OK) return false;
+    char path[PATH_LEN];
+    hist_path(slot, "jnl", path);
+    j->b = heap_caps_malloc(JNL_STEP, MALLOC_CAP_SPIRAM);
+    j->f = j->b ? fopen(path, "wb") : NULL;
+    return j->f != NULL;
+}
+
+static bool jnl_add(jnl_t *j, const uint8_t *p, size_t n)
+{
+    while (n) {
+        size_t k = JNL_STEP - j->fill < n ? JNL_STEP - j->fill : n;
+        memcpy(j->b + j->fill, p, k);
+        j->fill += k;
+        p += k;
+        n -= k;
+        if (j->fill == JNL_STEP && !jnl_flush(j)) return false;
+    }
+    return true;
+}
+
+static bool jnl_close(jnl_t *j, bool ok)
+{
+    if (j->f) {
+        ok = ok && jnl_flush(j) && sg_cardfile_sync(j->f);
+        if (fclose(j->f) != 0) ok = false;
+    }
+    if (j->b) heap_caps_free(j->b);
+    j->f = NULL;
+    j->b = NULL;
+    return ok;
+}
+
+/* the bytes of r (behind it: body) into the slot's file */
+static bool redo_apply(uint8_t slot, const redo_t *r, const uint8_t *body)
+{
+    char path[PATH_LEN], jp[PATH_LEN];
+    hist_path(slot, "bin", path);
+    FILE *f = fopen(path, "r+b");
+    if (!f) return false;
+    bool ok = fseek(f, (long)r->off, SEEK_SET) == 0;
+    if (r->kind == REDO_INLINE) {
+        ok = ok && fwrite(body, 1, r->len, f) == r->len;
+    } else {
+        hist_path(slot, "jnl", jp);
+        FILE *in = fopen(jp, "rb");
+        uint8_t *b = heap_caps_malloc(JNL_STEP, MALLOC_CAP_SPIRAM);
+        uint32_t block = 0;
+        ok = ok && in && b;
+        for (uint32_t p = 0; ok && p < r->len;) {
+            size_t k = r->len - p < JNL_STEP ? r->len - p : JNL_STEP;
+            ok = fread(b, 1, k, in) == k;
+            if (ok) {
+                jnl_crypt(r->key, &block, b, k);
+                ok = fwrite(b, 1, k, f) == k;
+            }
+            p += (uint32_t)k;
+        }
+        if (in) fclose(in);
+        if (b) {
+            sodium_memzero(b, JNL_STEP);
+            heap_caps_free(b);
+        }
+    }
+    if (ok) ok = sg_cardfile_sync(f);
+    if (fclose(f) != 0) ok = false;
+    return ok;
+}
+
+static bool redo_done(uint8_t slot, uint8_t kind)
+{
+    char key[16], path[PATH_LEN];
+    redo_key(slot, key, sizeof(key));
+    if (smp_storage_delete(key) != ESP_OK) return false;
+    if (kind == REDO_FILE) {
+        hist_path(slot, "jnl", path);
+        remove(path);           /* it is written anew the next time anyway */
+    }
+    return true;
+}
+
+/* The change becomes real with the record, then goes into the file. False:
+ * not made, or made and not yet in the file: slot_look finishes it, so the
+ * caller must not use the slot before. */
+static bool redo_make(uint8_t slot, hist_slot_t *s, redo_t *r, const uint8_t *body)
+{
+    char key[16];
+    redo_key(slot, key, sizeof(key));
+    size_t n = sizeof(*r) + (r->kind == REDO_INLINE ? r->len : 0);
+    uint8_t *b = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+    if (!b) return false;
+    r->magic = REDO_MAGIC;
+    memcpy(b, r, sizeof(*r));
+    if (r->kind == REDO_INLINE) memcpy(b + sizeof(*r), body, r->len);
+    s->ready = false;
+    bool ok = smp_storage_save_blob_sync(key, b, n) == ESP_OK;
+    sodium_memzero(b, n);
+    heap_caps_free(b);
+    if (!ok) return false;
+    ok = redo_apply(slot, r, body) && redo_done(slot, r->kind);
+    s->ready = ok;
+    return ok;
+}
+
+/* After a start: a change that a cut or an error left on record */
+static bool redo_finish(uint8_t slot)
+{
+    char key[16], path[PATH_LEN];
+    redo_key(slot, key, sizeof(key));
+    if (!smp_storage_exists(key)) return true;
+    size_t cap = sizeof(redo_t) + REDO_INLINE_MAX, n = 0;
+    uint8_t *b = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    if (!b) return false;
+    esp_err_t err = smp_storage_load_blob(key, b, cap, &n);
+    const redo_t *r = (const redo_t *)b;
+    bool ok = true;
+    if (err != ESP_OK && err != ESP_ERR_INVALID_SIZE && err != ESP_ERR_INVALID_CRC) {
+        ok = false;             /* not read now: asked again */
+    } else {
+        bool use = err == ESP_OK && n >= sizeof(*r) && r->magic == REDO_MAGIC &&
+                   (r->kind == REDO_FILE ? n == sizeof(*r) : r->kind == REDO_INLINE && n == sizeof(*r) + r->len);
+        uint32_t size = 0, js = 0;
+        hist_path(slot, "bin", path);
+        int there = sg_cardfile_is(path, &size);
+        if (there < 0) ok = false;
+        use = use && there == 1 && size >= r->off;
+        if (ok && use && r->kind == REDO_FILE) {
+            char jp[PATH_LEN];
+            hist_path(slot, "jnl", jp);
+            int jt = sg_cardfile_is(jp, &js);
+            if (jt < 0) ok = false;
+            use = jt == 1 && js == r->len;
+        }
+        if (ok && use) {
+            /* meant for this file, not for one of another contact */
+            history_header_t h;
+            FILE *f = fopen(path, "rb");
+            ok = f != NULL;
+            use = f && header_read(f, &h) && sodium_memcmp(h.salt, r->salt, HISTORY_SALT_LEN) == 0;
+            if (f) fclose(f);
+        }
+        if (ok && use) {
+            ok = redo_apply(slot, r, b + sizeof(*r));
+            if (ok) ESP_LOGW(TAG, "Slot %u: an interrupted change of a message was finished", slot);
+        }
+        if (ok) ok = redo_done(slot, n >= sizeof(*r) ? r->kind : 0);
+    }
+    sodium_memzero(b, cap);
+    heap_caps_free(b);
+    return ok;
+}
+
+/* new_rec (new_len bytes) in place of the old_len bytes at off; s is right
+ * again afterwards, or not ready (false) */
+static bool rec_replace(uint8_t slot, const keys_t *k, hist_slot_t *s, uint32_t off, uint32_t old_len,
+                        const uint8_t *new_rec, uint32_t new_len)
+{
+    uint32_t tail = new_len == old_len ? 0 : s->end - (off + old_len);
+    uint32_t len = new_len + tail, end = s->end;
+    redo_t r = { .off = off, .len = len };
+    memcpy(r.salt, k->salt, HISTORY_SALT_LEN);
+    bool ok;
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    if (len <= REDO_INLINE_MAX) {
+        r.kind = REDO_INLINE;
+        uint8_t *b = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+        if (!b) return false;
+        memcpy(b, new_rec, new_len);
+        ok = true;
+        if (tail) {
+            FILE *f = fopen(path, "rb");
+            ok = f && fseek(f, (long)(off + old_len), SEEK_SET) == 0 && fread(b + new_len, 1, tail, f) == tail;
+            if (f) fclose(f);
+        }
+        ok = ok && redo_make(slot, s, &r, b);
+        heap_caps_free(b);
+    } else {
+        r.kind = REDO_FILE;
+        jnl_t j;
+        ok = jnl_open(&j, slot) && jnl_add(&j, new_rec, new_len);
+        FILE *f = ok && tail ? fopen(path, "rb") : NULL;
+        uint8_t *b = heap_caps_malloc(JNL_STEP, MALLOC_CAP_SPIRAM);
+        if (tail) ok = ok && f && b && fseek(f, (long)(off + old_len), SEEK_SET) == 0;
+        for (uint32_t p = 0; ok && p < tail;) {
+            size_t n = tail - p < JNL_STEP ? tail - p : JNL_STEP;
+            ok = fread(b, 1, n, f) == n && jnl_add(&j, b, n);
+            p += (uint32_t)n;
+        }
+        if (f) fclose(f);
+        if (b) heap_caps_free(b);
+        memcpy(r.key, j.key, sizeof(r.key));
+        ok = jnl_close(&j, ok);
+        sodium_memzero(j.key, sizeof(j.key));
+        ok = ok && redo_make(slot, s, &r, NULL);
+    }
+    sodium_memzero(&r, sizeof(r));
+    if (!ok) return false;
+    uint32_t add = new_len - old_len;       /* modulo 2^32: it may be less */
+    for (uint32_t i = 0; i < s->cnt; i++) if (s->off[i] > off) s->off[i] += add;
+    s->end = end + add;
+    return true;
+}
+
+/* ============================================================
+ * The first look at a chat after a start
+ * ============================================================ */
+
+/* Older firmware rewrote a file through ".tmp" and a rename. After a cut
+ * there: ".tmp" alone is the whole new file; next to the file it is an
+ * unfinished one, or the same file under a second name. False: the card
+ * did not answer. */
+static bool legacy_rewrite(uint8_t slot)
+{
+    char path[PATH_LEN], tmp[PATH_LEN], old[PATH_LEN], spare[PATH_LEN];
+    hist_path(slot, "bin", path);
+    hist_path(slot, "tmp", tmp);
+    hist_path(slot, "old", old);
+    hist_path(slot, "spr", spare);
+    const char *twin[1] = { tmp };
+    if (!sg_cardfile_part_finish(path, twin, 1, spare)) return false;
+    uint32_t nt = 0, nb = 0;
+    int have = sg_cardfile_is(path, &nb), t = sg_cardfile_is(tmp, &nt);
+    if (have < 0 || t < 0) return false;
+    if (t && nb <= HISTORY_HEADER_SIZE && nt > HISTORY_HEADER_SIZE) {
+        /* the file was gone already and the new one not yet named (or a
+         * cut stopped this copy: its size is written last) */
+        ESP_LOGW(TAG, "Slot %u: history rewrite of an older firmware completed", slot);
+        return sg_cardfile_copy(tmp, 0, path) && remove(tmp) == 0;
+    }
+    if (t) {
+        int same = have ? sg_cardfile_twins(path, tmp) : 0;
+        if (same < 0) return false;
+        if (same) {
+            ESP_LOGW(TAG, "Slot %u: the history file had two names", slot);
+            return sg_cardfile_part(path, twin, 1, spare);
+        }
+        if (remove(tmp) != 0) return false;
+        ESP_LOGW(TAG, "Slot %u: unfinished history rewrite dropped", slot);
+    }
+    /* the same for a file it was about to set aside as ".old" */
+    int o = have ? sg_cardfile_is(old, NULL) : 0;
+    if (o < 0) return false;
+    if (o) {
+        int same = sg_cardfile_twins(path, old);
+        if (same < 0) return false;
+        const char *told[1] = { old };
+        if (same) return sg_cardfile_part(path, told, 1, spare);
+    }
+    return true;
+}
+
+/* does the record at pos open as number idx? *shift: tried as idx + 1 to
+ * idx + max too, and set to what fitted */
+static bool rec_opens(FILE *f, uint32_t pos, uint32_t end, uint8_t slot, const keys_t *k, uint8_t *buf, uint32_t idx,
+                      uint32_t from, uint32_t max, uint32_t *shift)
+{
+    uint8_t *keep = max ? heap_caps_malloc(REC_MAX, MALLOC_CAP_SPIRAM) : NULL;
+    uint32_t rl = rec_read(f, pos, end, buf);
+    bool ok = false;
+    if (keep) memcpy(keep, buf, rl);
+    for (uint32_t d = from; rl && !ok && d <= max && (keep || d == from); d++) {
+        bool v3 = false;
+        size_t n = 0;
+        if (d != from) memcpy(buf, keep, rl);
+        ok = history_open_record(buf, (uint16_t)rl, idx + d, slot, k->legacy, k->have_salt ? k->v3 : NULL, &v3, &n) != NULL;
+        if (ok && shift) *shift = d;
+    }
+    if (keep) heap_caps_free(keep);
+    return ok;
+}
+
+/* A cut of an older firmware could leave a count that is one too high, and
+ * every later message got a number that does not fit its place: "stored",
+ * but not readable. They get their right numbers here. *moved: by how much
+ * the last ones moved. False: the card did not answer. */
+static bool renumber(uint8_t slot, const keys_t *k, hist_slot_t *s, uint32_t max, uint32_t *moved)
+{
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    *moved = 0;
+    FILE *f = fopen(path, "rb");
+    uint8_t *buf = heap_caps_malloc(REC_MAX, MALLOC_CAP_SPIRAM);
+    if (!f || !buf) {
+        if (f) fclose(f);
+        if (buf) heap_caps_free(buf);
+        return false;
+    }
+    if (max > 64) max = 64;
+    /* the first record with another number, and the bytes from there on */
+    uint32_t d = 0, first = UINT32_MAX, first_off = 0, pos = HISTORY_HEADER_SIZE;
+    jnl_t j;
+    bool ok = true, io = true;
+    for (uint32_t i = 0; ok && i < s->n; i++) {
+        uint32_t rl = rec_len_at(f, pos, s->end, &io);
+        if (!rl) { ok = false; break; }
+        bool fits = rec_opens(f, pos, s->end, slot, k, buf, i, d, max, &d);
+        if (d && first == UINT32_MAX) {
+            first = i;
+            first_off = pos;
+            ok = jnl_open(&j, slot);
+        }
+        if (first != UINT32_MAX && ok) {
+            uint8_t *rec = NULL;
+            size_t n = 0;
+            if (fits && buf[2] == HISTORY_REC_FMT_V3)
+                rec = history_seal(k->v3, i, buf + 3 + HISTORY_GCM_IV_LEN, rl - V3_REC_OVERHEAD, &n);
+            else if (rec_read(f, pos, s->end, buf) != rl)      /* a damaged one stays as it is */
+                ok = false;
+            if (fits && !rec) ok = false;
+            ok = ok && jnl_add(&j, rec ? rec : buf, rl);
+            free(rec);
+        }
+        pos += rl;
+    }
+    fclose(f);
+    sodium_memzero(buf, REC_MAX);
+    heap_caps_free(buf);
+    if (first == UINT32_MAX) return ok;
+    redo_t r = { .kind = REDO_FILE, .off = first_off, .len = s->end - first_off };
+    memcpy(r.salt, k->salt, HISTORY_SALT_LEN);
+    memcpy(r.key, j.key, sizeof(r.key));
+    ok = jnl_close(&j, ok);
+    ok = ok && redo_make(slot, s, &r, NULL);
+    sodium_memzero(&r, sizeof(r));
+    sodium_memzero(j.key, sizeof(j.key));
+    s->ready = false;               /* the look is not over */
+    if (ok) {
+        *moved = d;
+        ESP_LOGW(TAG, "Slot %u: %lu message(s) can be read again", slot, (unsigned long)(s->n - first));
+    }
+    return ok;
+}
+
+/* the device's own line about the history, as record number n */
+static uint8_t *damage_line(const keys_t *k, uint32_t n, size_t *len)
+{
+    history_message_t *m = heap_caps_calloc(1, sizeof(*m), MALLOC_CAP_SPIRAM);
+    if (!m) return NULL;
+    m->direction = HISTORY_DIR_RECEIVED;
+    m->timestamp = time(NULL);
+    m->flags = HISTORY_FLAG_INFO | HISTORY_FLAG_INFO_REC;
+    m->text[0] = 'H';               /* SG_INFO_HISTORY_DAMAGED */
+    m->text_len = 1;
+    size_t pl = 0;
+    uint8_t *pt = history_pack(m, 0, &pl), *rec = pt ? history_seal(k->v3, n, pt, pl, len) : NULL;
+    free(pt);
+    heap_caps_free(m);
+    return rec;
+}
+
+/* From s->end on nothing can be read. Those bytes go to ".old", then the
+ * chat goes on behind what is good, with a line that says so. */
+static bool set_aside(uint8_t slot, const keys_t *k, hist_slot_t *s, history_header_t *h)
+{
+    char path[PATH_LEN], old[PATH_LEN];
+    hist_path(slot, "bin", path);
+    hist_path(slot, "old", old);
+    ESP_LOGE(TAG, "Slot %u: the history is damaged behind message %lu, set aside", slot, (unsigned long)s->n);
+    if (!sg_cardfile_copy(path, s->end, old)) return false;
+    size_t rl = 0;
+    uint8_t *rec = damage_line(k, s->n, &rl);
+    if (!rec) return false;
+    FILE *f = fopen(path, "r+b");
+    bool ok = f && fseek(f, (long)s->end, SEEK_SET) == 0 && fwrite(rec, 1, rl, f) == rl && fflush(f) == 0 &&
+              ftruncate(fileno(f), (long)(s->end + rl)) == 0 && fsync(fileno(f)) == 0;
+    free(rec);
+    if (ok) {
+        ring_add(s, s->end, (uint32_t)rl);
+        h->msg_count = count16(s->n);
+        if (h->unread_count < UINT16_MAX) h->unread_count++;
+        ok = header_write(f, h);
+    }
+    if (f && fclose(f) != 0) ok = false;
+    return ok;
+}
+
+/* The slot's file as it is after whatever happened, put right where it has
+ * to be. ESP_OK: s->ready, or no salt and so no chat. */
+static esp_err_t slot_look(uint8_t slot, const keys_t *k, hist_slot_t *s)
+{
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    memset(s, 0, sizeof(*s));
+    if (!legacy_rewrite(slot) || !redo_finish(slot)) return ESP_FAIL;
+
+    uint32_t size = 0;
+    int there = sg_cardfile_is(path, &size);
+    if (there < 0) return ESP_FAIL;
+    if (!there) {
+        s->ready = k->have_salt;
+        return ESP_OK;
+    }
+    history_header_t h;
+    memset(&h, 0, sizeof(h));
+    FILE *f = fopen(path, "rb");
+    if (!f) return ESP_FAIL;
+    if (size >= HISTORY_HEADER_SIZE && fread(&h, 1, sizeof(h), f) != sizeof(h)) {
+        fclose(f);
+        return ESP_FAIL;
+    }
+    if (size >= HISTORY_HEADER_SIZE && memcmp(&h, SG_CARDFILE_GONE, SG_CARDFILE_GONE_LEN) == 0) {
+        /* it was being deleted */
+        fclose(f);
+        if (!history_files_gone(slot)) return ESP_FAIL;
+        s->ready = k->have_salt;
+        return ESP_OK;
+    }
+    bool good = size >= HISTORY_HEADER_SIZE && header_magic_ok(&h) &&
+                (h.rec_format == HISTORY_REC_FMT_V3 || h.rec_format == HISTORY_REC_FMT_LEGACY);
+    if (good && h.rec_format == HISTORY_REC_FMT_V3 &&
+        (!k->have_salt || sodium_memcmp(h.salt, k->salt, HISTORY_SALT_LEN) != 0)) {
+        /* Written for a former contact of this slot: never shown for this one */
+        fclose(f);
+        ESP_LOGW(TAG, "Slot %u: the history file belongs to a former contact", slot);
+        if (!k->have_salt) return ESP_OK;
+        if (!history_files_gone(slot)) return ESP_FAIL;
+        s->ready = true;
+        return ESP_OK;
+    }
+    if (!k->have_salt && good) {
+        /* legacy records only: read with the slot's old key */
+    } else if (!k->have_salt) {
+        fclose(f);
+        return ESP_OK;
+    }
+
+    history_header_t was = h;
+    bool sure = good;               /* its header says how many there should be */
+    if (!good) {
+        /* nothing in it yet, or its first bytes are damaged: the salt and
+         * the key are known without it */
+        header_new(&h, slot, k);
+        uint8_t *buf = heap_caps_malloc(REC_MAX, MALLOC_CAP_SPIRAM);
+        good = size <= HISTORY_HEADER_SIZE || (buf && rec_opens(f, HISTORY_HEADER_SIZE, size, slot, k, buf, 0, 0, 0, NULL));
+        if (buf) {
+            sodium_memzero(buf, REC_MAX);
+            heap_caps_free(buf);
+        }
+        memset(&was, 0, sizeof(was));
+    }
+
+    s->end = HISTORY_HEADER_SIZE;
+    bool io = true;
+    while (good && s->end < size) {
+        uint32_t rl = rec_len_at(f, s->end, size, &io);
+        if (!rl || s->end + rl > size) break;
+        ring_add(s, s->end, rl);
+    }
+    bool last_fits = true;
+    if (io && s->n) {
+        uint8_t *buf = heap_caps_malloc(REC_MAX, MALLOC_CAP_SPIRAM);
+        last_fits = buf && rec_opens(f, s->off[s->cnt - 1], s->end, slot, k, buf, s->n - 1, 0, 0, NULL);
+        if (!buf) io = false;
+        else {
+            sodium_memzero(buf, REC_MAX);
+            heap_caps_free(buf);
+        }
+    }
+    fclose(f);
+    if (!io) return ESP_FAIL;
+
+    uint32_t counted = was.msg_count;
+    if (!last_fits && k->have_salt) {
+        uint32_t moved = 0;
+        if (!renumber(slot, k, s, counted > s->n ? counted - s->n : 8, &moved)) return ESP_FAIL;
+        uint32_t d = delivered_get(&h);
+        delivered_set(&h, d > moved ? d - moved : 0);
+    }
+    bool rest = size > s->end;
+    if (k->have_salt && rest && (!sure || counted > s->n)) {
+        /* bytes that should be messages */
+        if (!set_aside(slot, k, s, &h)) return ESP_FAIL;
+        s->ready = true;
+        return ESP_OK;
+    }
+    h.msg_count = count16(s->n);
+    if (h.unread_count > h.msg_count) h.unread_count = h.msg_count;
+    if (k->have_salt && (rest || size < HISTORY_HEADER_SIZE || memcmp(&h, &was, sizeof(h)) != 0)) {
+        ESP_LOGW(TAG, "Slot %u: header put right, %lu message(s) (it said %lu)%s", slot, (unsigned long)s->n,
+                 (unsigned long)counted, rest ? ", half a record at the end cut off" : "");
+        f = fopen(path, "r+b");
+        bool ok = f && (!rest || (ftruncate(fileno(f), (long)s->end) == 0 && fsync(fileno(f)) == 0)) && header_write(f, &h);
+        if (f && fclose(f) != 0) ok = false;
+        if (!ok) return ESP_FAIL;
+    }
+    s->ready = true;
+    return ESP_OK;
+}
+
+/* The slot's state, looked at when it is not known. The caller holds the
+ * SD lock; *out only with ESP_OK. */
+static esp_err_t slot_get(uint8_t slot, const keys_t *k, hist_slot_t **out)
+{
+    if (!s_slot[slot]) s_slot[slot] = heap_caps_calloc(1, sizeof(hist_slot_t), MALLOC_CAP_SPIRAM);
+    if (!s_slot[slot]) return ESP_ERR_NO_MEM;
+    *out = s_slot[slot];
+    if ((*out)->ready) return ESP_OK;
+    esp_err_t err = slot_look(slot, k, *out);
+    if (err != ESP_OK) {
+        (*out)->ready = false;
+        ESP_LOGE(TAG, "Slot %u: the history cannot be used now", slot);
+    }
+    return err;
+}
+
+/* what every call begins with: keys and state; the SD lock is held when it
+ * returns ESP_OK */
+static esp_err_t slot_begin(uint8_t slot, bool create, keys_t *k, hist_slot_t **s)
+{
+    if (!s_initialized) return ESP_ERR_INVALID_STATE;
+    if (!smp_storage_sd_available()) return ESP_ERR_NOT_FOUND;
+    if (slot >= HISTORY_MAX_SLOTS) return ESP_ERR_INVALID_ARG;
+    history_apply_new_contact(slot);
+    esp_err_t err = keys_get(slot, create, k);
+    if (err != ESP_OK) return err;
+    if (!sd_lock()) {
+        ESP_LOGE(TAG, "storage lock timeout (slot %u)", slot);
+        keys_wipe(k);
+        return ESP_ERR_TIMEOUT;
+    }
+    err = slot_get(slot, k, s);
+    if (err != ESP_OK) {
+        sd_unlock();
+        keys_wipe(k);
+    }
+    return err;
+}
+
+/* ============================================================
+ * Append: one message as the next record. It is on the card before the
+ * header counts it; the size in the directory comes last, so a cut leaves
+ * the whole record or none.
+ * ============================================================ */
+static esp_err_t history_append(uint8_t slot, const history_message_t *msg)
+{
+    if (!msg) return ESP_ERR_INVALID_ARG;
+    keys_t k;
+    hist_slot_t *s = NULL;
+    esp_err_t err = slot_begin(slot, true, &k, &s);
+    if (err != ESP_OK) return err;
+
+    size_t pl = 0, rl = 0;
+    uint8_t *pt = history_pack(msg, 0, &pl);
+    uint8_t *rec = pt ? history_seal(k.v3, s->n, pt, pl, &rl) : NULL;
+    if (pt) {
+        sodium_memzero(pt, pl);
+        free(pt);
+    }
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    history_header_t h;
+    bool ok = false;
+    s->ready = false;               /* until everything is on the card */
+    FILE *f = rec ? fopen(path, s->end ? "r+b" : "wb") : NULL;
+    if (f && !s->end) {
+        header_new(&h, slot, &k);
+        s->end = HISTORY_HEADER_SIZE;
+        ok = fwrite(&h, 1, sizeof(h), f) == sizeof(h);
+    } else if (f) {
+        ok = header_read(f, &h) && fseek(f, (long)s->end, SEEK_SET) == 0;
+        if (h.rec_format == HISTORY_REC_FMT_LEGACY) {
+            /* Legacy file: keep old records, append v3 from now on */
+            h.rec_format = HISTORY_REC_FMT_V3;
+            memcpy(h.salt, k.salt, HISTORY_SALT_LEN);
+        }
+    }
+    ok = ok && fwrite(rec, 1, rl, f) == rl && sg_cardfile_sync(f);
+    if (ok) {
+        h.msg_count = count16(s->n + 1);
+        if (msg->direction == HISTORY_DIR_RECEIVED && h.unread_count < UINT16_MAX) h.unread_count++;
+        ok = header_write(f, &h);
+    }
+    if (f && fclose(f) != 0) ok = false;
+    if (ok) {
+        ring_add(s, s->end, (uint32_t)rl);
+        if (msg->direction == HISTORY_DIR_RECEIVED && msg->relay_id_len) {
+            s->rx_known = true;
+            s->rx_len = msg->relay_id_len;
+            memcpy(s->rx_id, msg->relay_id, HISTORY_RELAY_ID_MAX);
+            s->rx_no = msg->relay_no;
+        }
+        s->ready = true;
+        ESP_LOGI(TAG, "Appended msg #%lu to slot %u (%u bytes, v3)", (unsigned long)(s->n - 1), slot, (unsigned)rl);
+    } else {
+        ESP_LOGE(TAG, "Write failed for history of slot %u", slot);
+    }
+    free(rec);
+    sd_unlock();
+    keys_wipe(&k);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
+/* Is this part of the relay's message in the chat already? The relay
+ * repeats only the last message it got no ACK for, so the newest received
+ * record tells: the parts of one message are stored in their order. */
+int smp_history_has_relay(uint8_t slot, const uint8_t *id, uint8_t len, uint16_t no)
+{
+    if (!id || !len || len > HISTORY_RELAY_ID_MAX) return 0;
+    keys_t k;
+    hist_slot_t *s = NULL;
+    if (slot_begin(slot, true, &k, &s) != ESP_OK) return -1;
+    int rc = 0;
+    if (!s->rx_known && s->cnt) {
+        char path[PATH_LEN];
+        hist_path(slot, "bin", path);
+        FILE *f = fopen(path, "rb");
+        uint8_t *buf = heap_caps_malloc(REC_MAX, MALLOC_CAP_SPIRAM);
+        history_message_t *m = heap_caps_malloc(sizeof(*m), MALLOC_CAP_SPIRAM);
+        if (!f || !buf || !m) rc = -1;
+        s->rx_len = 0;
+        for (uint32_t i = s->cnt; rc == 0 && i-- > 0;) {
+            uint32_t rl = rec_read(f, s->off[i], s->end, buf);
+            if (!rl) { rc = -1; break; }
+            bool v3 = false;
+            size_t n = 0;
+            uint8_t *pt = history_open_record(buf, (uint16_t)rl, s->n - s->cnt + i, slot, k.legacy, k.v3, &v3, &n);
+            if (!pt || !v3 || !history_unpack(pt, n, true, m)) continue;
+            if (m->direction != HISTORY_DIR_RECEIVED || !m->relay_id_len) continue;
+            s->rx_len = m->relay_id_len;
+            memcpy(s->rx_id, m->relay_id, HISTORY_RELAY_ID_MAX);
+            s->rx_no = m->relay_no;
+            break;
+        }
+        if (f) fclose(f);
+        if (buf) {
+            sodium_memzero(buf, REC_MAX);
+            heap_caps_free(buf);
+        }
+        if (m) {
+            sodium_memzero(m, sizeof(*m));
+            heap_caps_free(m);
+        }
+        s->rx_known = rc == 0;
+    }
+    if (rc == 0) rc = s->rx_len == len && memcmp(s->rx_id, id, len) == 0 && no <= s->rx_no;
+    sd_unlock();
+    keys_wipe(&k);
+    return rc;
+}
+
+/* ============================================================
  * Load Recent: Read and decrypt the last N messages from file.
- * Delivery status reconstructed from header.last_delivered_idx.
+ * Delivery status reconstructed from the header's delivered mark.
  *
- * Session 40a: Crypto separated from SPI mutex.
- *   Pass 1: sd_lock -> read header + skip + read raw records -> sd_unlock
- *   CPU:    derive keys, decrypt, parse (no mutex)
+ * Session 40a: Crypto separated from the storage lock.
+ *   Pass 1: sd_lock -> header + the raw records -> sd_unlock
+ *   CPU:    decrypt, parse (no lock)
  * ============================================================ */
 esp_err_t smp_history_load_recent(uint8_t slot, history_message_t *out,
                                    int count, int *loaded)
 {
-    if (!s_initialized) return ESP_ERR_INVALID_STATE;
-    if (!smp_storage_sd_available()) return ESP_ERR_NOT_FOUND;
-    if (slot >= HISTORY_MAX_SLOTS || !out || !loaded || count <= 0) return ESP_ERR_INVALID_ARG;
+    if (!out || !loaded || count <= 0) return ESP_ERR_INVALID_ARG;
     if (count > HISTORY_MAX_LOAD) count = HISTORY_MAX_LOAD;
-
     *loaded = 0;
-    history_apply_new_contact(slot);
 
-    uint8_t salt[HISTORY_SALT_LEN];
-    bool have_salt = history_get_salt(slot, salt, false) == ESP_OK;
-
-    char path[64];
-    history_build_path(slot, path, sizeof(path));
-
-    /* ---- Pass 1: Read header + raw records from SD (single mutex) ---- */
-    if (!sd_lock()) {
-        ESP_LOGE(TAG, "SD mutex timeout (load slot %u)", slot);
-        sodium_memzero(salt, sizeof(salt));
-        return ESP_ERR_TIMEOUT;
-    }
-    history_recover_locked(slot);
-
-    FILE *f = fopen(path, "rb");
-    if (!f) {
+    keys_t k;
+    hist_slot_t *s = NULL;
+    esp_err_t err = slot_begin(slot, false, &k, &s);
+    if (err != ESP_OK) return err;
+    uint32_t want = !s->ready ? 0 : s->cnt < (uint32_t)count ? s->cnt : (uint32_t)count;
+    if (want == 0) {
         sd_unlock();
-        sodium_memzero(salt, sizeof(salt));
+        keys_wipe(&k);
         return ESP_OK;  /* No history yet -- not an error */
     }
-
-    history_header_t header;
-    if (fread(&header, 1, HISTORY_HEADER_SIZE, f) != HISTORY_HEADER_SIZE ||
-        !header_magic_ok(&header)) {
-        fclose(f);
-        sd_unlock();
-        sodium_memzero(salt, sizeof(salt));
-        ESP_LOGE(TAG, "Corrupt header in history of slot %u", slot);
-        return ESP_FAIL;
-    }
-
-    if (header.rec_format != HISTORY_REC_FMT_LEGACY &&
-        header.rec_format != HISTORY_REC_FMT_V3) {
-        fclose(f);
-        sd_unlock();
-        sodium_memzero(salt, sizeof(salt));
-        ESP_LOGE(TAG, "Slot %u: unknown record format 0x%02x", slot, header.rec_format);
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-
-    if (header.rec_format == HISTORY_REC_FMT_V3 &&
-        (!have_salt || sodium_memcmp(header.salt, salt, HISTORY_SALT_LEN) != 0)) {
-        /* File of a former contact: never show it for this one */
-        fclose(f);
-        sd_unlock();
-        sodium_memzero(salt, sizeof(salt));
-        ESP_LOGW(TAG, "Slot %u: history belongs to a former contact, not loaded", slot);
-        return ESP_OK;
-    }
-
-    if (header.msg_count == 0) {
-        fclose(f);
-        sd_unlock();
-        sodium_memzero(salt, sizeof(salt));
-        return ESP_OK;
-    }
-
-    int start_idx = 0;
-    if (header.msg_count > count) {
-        start_idx = header.msg_count - count;
-    }
-    int to_load = header.msg_count - start_idx;
-
-    /* Worst case per record: v3 overhead + v2 header + HISTORY_MAX_PAYLOAD.
-     * Old records (pre-40a) may hold up to HISTORY_MAX_PAYLOAD bytes. */
-    const size_t max_rec_len = V3_REC_OVERHEAD + V2_PT_HEADER + HISTORY_MAX_PAYLOAD;
-    size_t buf_alloc = (size_t)to_load * max_rec_len;
-    uint8_t *raw_buf = heap_caps_malloc(buf_alloc, MALLOC_CAP_SPIRAM);
-    if (!raw_buf) {
-        ESP_LOGE(TAG, "PSRAM alloc failed for %u bytes (load %d records)",
-                 (unsigned)buf_alloc, to_load);
-        fclose(f);
-        sd_unlock();
-        sodium_memzero(salt, sizeof(salt));
-        return ESP_ERR_NO_MEM;
-    }
-
-    /* Seek forward through records to reach start_idx */
-    bool file_ok = fseek(f, HISTORY_HEADER_SIZE, SEEK_SET) == 0;
-    for (int i = 0; file_ok && i < start_idx; i++) {
-        uint8_t len_bytes[2];
-        if (fread(len_bytes, 1, 2, f) != 2) {
-            ESP_LOGE(TAG, "Unexpected EOF skipping record %d", i);
-            file_ok = false;
-            break;
-        }
-        uint16_t rec_len = ((uint16_t)len_bytes[0] << 8) | len_bytes[1];
-        if (rec_len < LEGACY_REC_OVERHEAD || rec_len > max_rec_len ||
-            fseek(f, rec_len - 2, SEEK_CUR) != 0) {
-            ESP_LOGE(TAG, "Corrupt record length at %d", i);
-            file_ok = false;
-        }
-    }
-
-    /* Read raw records into PSRAM buffer */
-    size_t offsets[HISTORY_MAX_LOAD];
-    int records_read = 0;
-    size_t buf_used = 0;
-
-    for (int i = 0; file_ok && i < to_load; i++) {
-        uint8_t len_bytes[2];
-        if (fread(len_bytes, 1, 2, f) != 2) {
-            ESP_LOGW(TAG, "EOF reading record %d of %d", i, to_load);
-            break;
-        }
-        uint16_t rec_len = ((uint16_t)len_bytes[0] << 8) | len_bytes[1];
-        if (rec_len < LEGACY_REC_OVERHEAD || rec_len > max_rec_len ||
-            buf_used + rec_len > buf_alloc) {
-            ESP_LOGE(TAG, "Corrupt record length at %d", start_idx + i);
-            break;
-        }
-        size_t data_len = rec_len - 2;
-
-        offsets[i] = buf_used;
-        raw_buf[buf_used] = len_bytes[0];
-        raw_buf[buf_used + 1] = len_bytes[1];
-        if (fread(&raw_buf[buf_used + 2], 1, data_len, f) != data_len) {
-            ESP_LOGW(TAG, "Partial read on record %d", start_idx + i);
-            break;
-        }
-        buf_used += rec_len;
-        records_read++;
-    }
-
-    fclose(f);
+    uint32_t first = s->n - want;
+    uint32_t off[HISTORY_MAX_LOAD];
+    memcpy(off, &s->off[s->cnt - want], want * sizeof(off[0]));
+    uint32_t len = s->end - off[0];
+    uint8_t *raw = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    history_header_t h;
+    FILE *f = raw ? fopen(path, "rb") : NULL;
+    bool ok = f && header_read(f, &h) && fseek(f, (long)off[0], SEEK_SET) == 0 && fread(raw, 1, len, f) == len;
+    if (f) fclose(f);
     sd_unlock();
     /* ---- End Pass 1 ---- */
 
-    /* ---- CPU Work: derive keys and decrypt (NO mutex) ---- */
-    uint8_t legacy_key[HISTORY_MASTER_KEY_LEN];
-    uint8_t v3_key[HISTORY_MASTER_KEY_LEN];
-    bool keys_ok = history_derive_legacy_key(slot, legacy_key) == ESP_OK;
-    bool have_v3 = header.rec_format == HISTORY_REC_FMT_V3;
-    if (have_v3) {
-        keys_ok = keys_ok && history_derive_v3_key(salt, v3_key) == ESP_OK;
+    if (!ok) {
+        ESP_LOGE(TAG, "History of slot %u not read", slot);
+        if (raw) heap_caps_free(raw);
+        keys_wipe(&k);
+        return raw ? ESP_FAIL : ESP_ERR_NO_MEM;
     }
-    sodium_memzero(salt, sizeof(salt));
 
-    int n_legacy = 0, n_v3 = 0;
-    for (int i = 0; keys_ok && i < records_read; i++) {
-        uint16_t msg_idx = (uint16_t)(start_idx + i);
-        uint8_t *rec = &raw_buf[offsets[i]];
-        uint16_t rec_len = ((uint16_t)rec[0] << 8) | rec[1];
-
+    int n_bad = 0;
+    int64_t last_ts = 0;
+    for (uint32_t i = 0; i < want; i++) {
+        uint32_t idx = first + i;
+        uint8_t *rec = raw + (off[i] - off[0]);
+        uint16_t rl = (uint16_t)(((uint16_t)rec[0] << 8) | rec[1]);
         bool is_v3 = false;
         size_t pt_len = 0;
-        uint8_t *plaintext = history_open_record(rec, rec_len, msg_idx, slot,
-                                                 legacy_key, have_v3 ? v3_key : NULL,
-                                                 &is_v3, &pt_len);
-        if (!plaintext) {
-            ESP_LOGE(TAG, "Record %u of slot %u not readable", msg_idx, slot);
-            continue;
-        }
-
-        /* v3 records and v2 files carry delivery_status; v1 files do not */
-        bool has_status = is_v3 || header.version >= 0x02;
+        uint8_t *pt = history_open_record(rec, rl, idx, slot, k.legacy, k.have_salt ? k.v3 : NULL, &is_v3, &pt_len);
         history_message_t *m = &out[*loaded];
-        if (!history_unpack(plaintext, pt_len, has_status, m)) {
-            ESP_LOGE(TAG, "Record %u of slot %u too short", msg_idx, slot);
+        /* v3 records and v2 files carry delivery_status; v1 files do not */
+        if (!pt || !history_unpack(pt, pt_len, is_v3 || h.version >= 0x02, m)) {
+            /* it was a message: a line stands for it */
+            ESP_LOGE(TAG, "Record %lu of slot %u not readable", (unsigned long)idx, slot);
+            memset(m, 0, sizeof(*m));
+            m->direction = HISTORY_DIR_RECEIVED;
+            m->timestamp = last_ts;
+            m->flags = HISTORY_FLAG_INFO | HISTORY_FLAG_INFO_REC;
+            m->text[0] = 'X';       /* SG_INFO_MSG_DAMAGED */
+            m->text_len = 1;
+            n_bad++;
+            (*loaded)++;
             continue;
         }
 
@@ -1020,24 +1584,18 @@ esp_err_t smp_history_load_recent(uint8_t slot, history_message_t *out,
 
         /* High-water mark: upgrade sent(0) to delivered(1).
          * Never override FAILED(2) or PENDING(3). */
-        if (m->direction == HISTORY_DIR_SENT &&
-            msg_idx <= header.last_delivered_idx &&
-            m->delivery_status < 2) {
+        if (m->direction == HISTORY_DIR_SENT && is_delivered(&h, idx) && m->delivery_status < 2) {
             m->delivery_status = 1;
         }
-
-        if (is_v3) n_v3++; else n_legacy++;
+        last_ts = m->timestamp;
         (*loaded)++;
     }
 
     /* ---- Cleanup: the buffer now holds plaintext ---- */
-    sodium_memzero(legacy_key, sizeof(legacy_key));
-    sodium_memzero(v3_key, sizeof(v3_key));
-    sodium_memzero(raw_buf, buf_used);
-    heap_caps_free(raw_buf);
-
-    ESP_LOGI(TAG, "Loaded %d messages from slot %u (%d legacy, %d v3, %d raw records)",
-             *loaded, slot, n_legacy, n_v3, records_read);
+    sodium_memzero(raw, len);
+    heap_caps_free(raw);
+    keys_wipe(&k);
+    ESP_LOGI(TAG, "Loaded %d messages from slot %u (%d not readable)", *loaded, slot, n_bad);
     return ESP_OK;
 }
 
@@ -1055,73 +1613,58 @@ esp_err_t smp_history_get_counts(uint8_t slot, uint16_t *total, uint16_t *unread
     /* A file in a slot whose contact was just created is not this contact's */
     if (s_new_contact[slot]) return ESP_OK;
 
-    char path[64];
-    history_build_path(slot, path, sizeof(path));
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
 
     if (!sd_lock()) {
-        ESP_LOGE(TAG, "SD mutex timeout (get_counts slot %u)", slot);
+        ESP_LOGE(TAG, "storage lock timeout (get_counts slot %u)", slot);
         return ESP_ERR_TIMEOUT;
     }
-
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        sd_unlock();
-        return ESP_OK;
-    }
-
-    history_header_t header;
-    size_t got = fread(&header, 1, HISTORY_HEADER_SIZE, f);
-    fclose(f);
-    sd_unlock();
-    if (got != HISTORY_HEADER_SIZE || !header_magic_ok(&header)) {
-        return ESP_FAIL;
-    }
-
-    if (total) *total = header.msg_count;
-    if (unread) *unread = header.unread_count;
-    return ESP_OK;
-}
-
-/* ============================================================
- * Header update helper: read, modify, write back (keeps salt + format)
- * ============================================================ */
-typedef bool (*header_update_fn)(history_header_t *h, uint16_t arg);
-
-static esp_err_t history_update_header(uint8_t slot, header_update_fn fn, uint16_t arg,
-                                       const char *what)
-{
-    char path[64];
-    history_build_path(slot, path, sizeof(path));
-
-    if (!sd_lock()) {
-        ESP_LOGE(TAG, "SD mutex timeout (%s slot %u)", what, slot);
-        return ESP_ERR_TIMEOUT;
-    }
-
-    FILE *f = fopen(path, "r+b");
-    if (!f) {
-        sd_unlock();
-        return ESP_OK;  // No file, nothing to do
-    }
-
-    history_header_t header;
+    history_header_t h;
     esp_err_t err = ESP_OK;
-    if (fread(&header, 1, HISTORY_HEADER_SIZE, f) != HISTORY_HEADER_SIZE ||
-        !header_magic_ok(&header)) {
-        err = ESP_FAIL;
-    } else if (fn(&header, arg)) {
-        fseek(f, 0, SEEK_SET);
-        if (fwrite(&header, 1, HISTORY_HEADER_SIZE, f) != HISTORY_HEADER_SIZE) {
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        if (!header_read(f, &h)) {
             err = ESP_FAIL;
+        } else {
+            /* the records count, once they were walked */
+            const hist_slot_t *s = s_slot[slot];
+            if (total) *total = s && s->ready ? count16(s->n) : h.msg_count;
+            if (unread) *unread = h.unread_count;
         }
-        fflush(f);
+        fclose(f);
     }
-    fclose(f);
     sd_unlock();
     return err;
 }
 
-static bool header_mark_read(history_header_t *h, uint16_t arg)
+/* ============================================================
+ * Header update helper: read, modify, write back (one sector)
+ * ============================================================ */
+typedef bool (*header_update_fn)(history_header_t *h, uint32_t arg);
+
+static esp_err_t history_update_header(uint8_t slot, header_update_fn fn, uint32_t arg)
+{
+    keys_t k;
+    hist_slot_t *s = NULL;
+    esp_err_t err = slot_begin(slot, false, &k, &s);
+    keys_wipe(&k);
+    if (err != ESP_OK) return err;
+    if (s->ready && s->n) {
+        char path[PATH_LEN];
+        hist_path(slot, "bin", path);
+        history_header_t h;
+        FILE *f = fopen(path, "r+b");
+        bool ok = f && header_read(f, &h);
+        if (ok && fn(&h, arg == UINT32_MAX ? s->n - 1 : arg)) ok = header_write(f, &h);
+        if (f && fclose(f) != 0) ok = false;
+        if (!ok) err = ESP_FAIL;
+    }
+    sd_unlock();
+    return err;
+}
+
+static bool header_mark_read(history_header_t *h, uint32_t arg)
 {
     (void)arg;
     if (h->unread_count == 0) return false;
@@ -1130,7 +1673,7 @@ static bool header_mark_read(history_header_t *h, uint16_t arg)
 }
 
 /* Phone 23c: a chat with messages and none unread is marked unread: one */
-static bool header_mark_unread(history_header_t *h, uint16_t arg)
+static bool header_mark_unread(history_header_t *h, uint32_t arg)
 {
     (void)arg;
     if (h->unread_count != 0 || h->msg_count == 0) return false;
@@ -1138,240 +1681,155 @@ static bool header_mark_unread(history_header_t *h, uint16_t arg)
     return true;
 }
 
-static bool header_mark_delivered(history_header_t *h, uint16_t msg_index)
+static bool header_mark_delivered(history_header_t *h, uint32_t idx)
 {
-    if (msg_index <= h->last_delivered_idx) return false;  // monotonic
-    h->last_delivered_idx = msg_index;
+    if (is_delivered(h, idx)) return false;     // monotonic
+    delivered_set(h, idx);
+    if (idx == 0) h->marks |= HISTORY_MARK_FIRST;
     return true;
 }
 
 /* Mark Read: Set unread_count to 0 in file header */
 static esp_err_t history_mark_read(uint8_t slot)
 {
-    if (!s_initialized) return ESP_ERR_INVALID_STATE;
-    if (slot >= HISTORY_MAX_SLOTS) return ESP_ERR_INVALID_ARG;
-    return history_update_header(slot, header_mark_read, 0, "mark_read");
+    return history_update_header(slot, header_mark_read, 0);
 }
 
-/* Update Delivered: Set delivery high-water mark in header.
- * Only the unencrypted header is modified, records are never rewritten. */
-static esp_err_t history_update_delivered(uint8_t slot, uint16_t msg_index)
+/* The delivery high-water mark up to the newest message. Only the
+ * unencrypted header is modified, records are never rewritten. */
+static esp_err_t history_delivered_all(uint8_t slot)
 {
-    if (!s_initialized) return ESP_ERR_INVALID_STATE;
-    if (slot >= HISTORY_MAX_SLOTS) return ESP_ERR_INVALID_ARG;
-    return history_update_header(slot, header_mark_delivered, msg_index, "update_delivered");
+    return history_update_header(slot, header_mark_delivered, UINT32_MAX);
 }
 
 /* ============================================================
- * Update by chat message id (edit, delete, reaction)
+ * Update by chat message id (edit, delete, reaction, status)
  *
- * The record keeps its index (and so its AAD) and gets a fresh nonce.
- * Same length: overwritten in place. Other length: the file is copied
- * to chat_XX.tmp with the new record and renamed (history_recover_locked
- * finishes or drops an interrupted rewrite). The SD lock is taken per
- * step, never across crypto, so the display keeps running.
+ * The record keeps its index (and so its AAD) and gets a fresh nonce; how
+ * it gets into the file: rec_replace. The storage lock is taken per step
+ * while the message is looked for, so other users of the card go on.
  * ============================================================ */
-#define HISTORY_COPY_CHUNK 4096
 
-static esp_err_t history_rewrite_record(uint8_t slot, long off, uint16_t old_len,
-                                        const uint8_t *rec, size_t rec_len)
+/* the offsets of the records before the ring, for a chat longer than it */
+static uint32_t *older_offsets(uint8_t slot, const hist_slot_t *s, uint32_t n)
 {
-    char path[64], tmp[64];
-    history_build_path(slot, path, sizeof(path));
-    history_build_tmp_path(slot, tmp, sizeof(tmp));
-
-    if (rec_len == old_len) {
-        if (!sd_lock()) return ESP_ERR_TIMEOUT;
-        FILE *f = fopen(path, "r+b");
-        bool ok = f && fseek(f, off, SEEK_SET) == 0 &&
-                  fwrite(rec, 1, rec_len, f) == rec_len;
-        if (f) { fflush(f); fclose(f); }
-        sd_unlock();
-        return ok ? ESP_OK : ESP_FAIL;
+    uint32_t *t = heap_caps_malloc(n * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    if (!t || !sd_lock()) {
+        if (t) heap_caps_free(t);
+        return NULL;
     }
-
-    uint8_t *buf = heap_caps_malloc(HISTORY_COPY_CHUNK, MALLOC_CAP_SPIRAM);
-    if (!buf) return ESP_ERR_NO_MEM;
-
-    if (!sd_lock()) { heap_caps_free(buf); return ESP_ERR_TIMEOUT; }
-    FILE *in = fopen(path, "rb");
-    FILE *out = fopen(tmp, "wb");
-    long total = -1;
-    if (in && fseek(in, 0, SEEK_END) == 0) {
-        total = ftell(in);
-        fseek(in, 0, SEEK_SET);
+    FILE *f = fopen(path, "rb");
+    bool ok = f != NULL;
+    uint32_t pos = HISTORY_HEADER_SIZE;
+    for (uint32_t i = 0; ok && i < n; i++) {
+        t[i] = pos;
+        pos += rec_len_at(f, pos, s->end, &ok);
+        if (pos == t[i]) ok = false;
     }
+    if (f) fclose(f);
     sd_unlock();
-
-    bool ok = in && out && total >= off + old_len;
-    /* Copy [0, off), the new record, then [off + old_len, total) */
-    long pos = 0;
-    int part = 0;
-    while (ok && part < 3) {
-        long end = part == 0 ? off : total;
-        if (part == 1) {
-            if (!sd_lock()) { ok = false; break; }
-            ok = fwrite(rec, 1, rec_len, out) == rec_len &&
-                 fseek(in, off + old_len, SEEK_SET) == 0;
-            sd_unlock();
-            pos = off + old_len;
-            part++;
-            continue;
-        }
-        while (ok && pos < end) {
-            size_t n = (size_t)(end - pos) < HISTORY_COPY_CHUNK
-                     ? (size_t)(end - pos) : HISTORY_COPY_CHUNK;
-            if (!sd_lock()) { ok = false; break; }
-            ok = fread(buf, 1, n, in) == n && fwrite(buf, 1, n, out) == n;
-            sd_unlock();
-            pos += (long)n;
-        }
-        part++;
+    if (!ok) {
+        heap_caps_free(t);
+        return NULL;
     }
-    sodium_memzero(buf, HISTORY_COPY_CHUNK);
-    heap_caps_free(buf);
-
-    if (!sd_lock()) return ESP_ERR_TIMEOUT;
-    if (in) fclose(in);
-    if (out) { fflush(out); fclose(out); }
-    if (ok) {
-        /* From here history_recover_locked() completes the rewrite */
-        ok = remove(path) == 0 && rename(tmp, path) == 0;
-    } else {
-        remove(tmp);
-    }
-    sd_unlock();
-    return ok ? ESP_OK : ESP_FAIL;
+    return t;
 }
 
 static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id,
                                    history_update_fn fn, void *ctx)
 {
-    if (!s_initialized) return ESP_ERR_INVALID_STATE;
-    if (!smp_storage_sd_available()) return ESP_ERR_NOT_FOUND;
-    if (slot >= HISTORY_MAX_SLOTS || !msg_id || !msg_id[0] || !fn) return ESP_ERR_INVALID_ARG;
-    size_t want_len = strnlen(msg_id, HISTORY_MSG_ID_MAX);
-    if (want_len >= HISTORY_MSG_ID_MAX) return ESP_ERR_NOT_FOUND;
+    if (!msg_id || !msg_id[0] || !fn) return ESP_ERR_INVALID_ARG;
+    if (strnlen(msg_id, HISTORY_MSG_ID_MAX) >= HISTORY_MSG_ID_MAX) return ESP_ERR_NOT_FOUND;
 
-    history_apply_new_contact(slot);
-
-    uint8_t salt[HISTORY_SALT_LEN];
-    if (history_get_salt(slot, salt, false) != ESP_OK) return ESP_ERR_NOT_FOUND;
-
-    char path[64];
-    history_build_path(slot, path, sizeof(path));
-
-    /* ---- Pass 1: header and record offsets ---- */
-    if (!sd_lock()) {
-        sodium_memzero(salt, sizeof(salt));
-        return ESP_ERR_TIMEOUT;
-    }
-    history_recover_locked(slot);
-    FILE *f = fopen(path, "rb");
-    history_header_t header;
-    bool ok = f && fread(&header, 1, HISTORY_HEADER_SIZE, f) == HISTORY_HEADER_SIZE &&
-              header_magic_ok(&header) && header.rec_format == HISTORY_REC_FMT_V3 &&
-              sodium_memcmp(header.salt, salt, HISTORY_SALT_LEN) == 0 &&
-              header.msg_count > 0;
-    uint32_t *offs = NULL;
-    uint16_t n = 0;
-    if (ok) {
-        offs = heap_caps_malloc((size_t)header.msg_count * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
-        ok = offs != NULL;
-    }
-    long pos = HISTORY_HEADER_SIZE;
-    while (ok && n < header.msg_count) {
-        uint8_t lb[2];
-        if (fseek(f, pos, SEEK_SET) != 0 || fread(lb, 1, 2, f) != 2) break;
-        uint16_t rl = ((uint16_t)lb[0] << 8) | lb[1];
-        if (rl < LEGACY_REC_OVERHEAD) break;
-        offs[n++] = (uint32_t)pos;
-        pos += rl;
-    }
-    if (f) fclose(f);
+    keys_t k;
+    hist_slot_t *s = NULL;
+    esp_err_t err = slot_begin(slot, false, &k, &s);
+    if (err != ESP_OK) return err;
+    bool any = s->ready && s->n && k.have_salt;
+    uint32_t n = s->n, cnt = s->cnt;
     sd_unlock();
-
-    if (!ok) {
-        sodium_memzero(salt, sizeof(salt));
-        heap_caps_free(offs);
+    if (!any) {
+        keys_wipe(&k);
         return ESP_ERR_NOT_FOUND;
     }
 
-    /* ---- Search backwards: newest message with this id ---- */
-    uint8_t key[HISTORY_MASTER_KEY_LEN];
-    esp_err_t err = history_derive_v3_key(salt, key);
-    sodium_memzero(salt, sizeof(salt));
-    const size_t max_rec = V3_REC_OVERHEAD + V2_PT_HEADER + HISTORY_MAX_PAYLOAD;
-    uint8_t *rec = heap_caps_malloc(max_rec, MALLOC_CAP_SPIRAM);
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    uint8_t *rec = heap_caps_malloc(REC_MAX, MALLOC_CAP_SPIRAM);
     history_message_t *m = heap_caps_malloc(sizeof(*m), MALLOC_CAP_SPIRAM);
-    if (err != ESP_OK || !rec || !m) {
-        sodium_memzero(key, sizeof(key));
-        heap_caps_free(offs);
-        heap_caps_free(rec);
-        heap_caps_free(m);
-        return err != ESP_OK ? err : ESP_ERR_NO_MEM;
-    }
+    uint32_t *older = NULL;
+    FILE *f = NULL;
+    err = rec && m ? ESP_ERR_NOT_FOUND : ESP_ERR_NO_MEM;
 
-    err = ESP_ERR_NOT_FOUND;
-    FILE *rf = NULL;
-    for (int i = (int)n - 1; i >= 0; i--) {
-        if (!sd_lock()) { err = ESP_ERR_TIMEOUT; break; }
-        if (!rf) rf = fopen(path, "rb");
-        bool got = false;
-        uint16_t rl = 0;
-        if (rf && fseek(rf, (long)offs[i], SEEK_SET) == 0 && fread(rec, 1, 3, rf) == 3) {
-            rl = ((uint16_t)rec[0] << 8) | rec[1];
-            /* Only v3 records can carry a message id */
-            got = rec[2] == HISTORY_REC_FMT_V3 && rl <= max_rec &&
-                  rl >= V3_REC_OVERHEAD + V2_PT_HEADER &&
-                  fread(&rec[3], 1, rl - 3, rf) == (size_t)(rl - 3);
+    /* ---- Search backwards: newest message with this id ---- */
+    for (uint32_t i = n; err == ESP_ERR_NOT_FOUND && i-- > 0;) {
+        if (i + cnt < n && !older) {
+            older = older_offsets(slot, s, n - cnt);
+            if (!older) { err = ESP_FAIL; break; }
         }
+        if (!sd_lock()) { err = ESP_ERR_TIMEOUT; break; }
+        /* the contact may have been deleted meanwhile (another task) */
+        bool same = s->ready && s->n == n;
+        uint32_t off = !same ? 0 : i + cnt >= n ? s->off[i + cnt - n] : older[i];
+        if (same && !f) f = fopen(path, "rb");
+        uint32_t rl = same && f ? rec_read(f, off, s->end, rec) : 0;
         sd_unlock();
-        if (!got) continue;
+        if (!same) break;
+        if (!rl) { err = ESP_FAIL; break; }     /* the card, not the message */
 
         bool is_v3 = false;
         size_t pt_len = 0;
-        uint8_t *pt = history_open_record(rec, rl, (uint16_t)i, slot, NULL, key,
-                                          &is_v3, &pt_len);
-        if (!pt || !history_unpack(pt, pt_len, true, m)) continue;
+        uint8_t *pt = history_open_record(rec, (uint16_t)rl, i, slot, NULL, k.v3, &is_v3, &pt_len);
+        /* Only v3 records can carry a message id */
+        if (!pt || !is_v3 || !history_unpack(pt, pt_len, true, m)) continue;
         sodium_memzero(pt, pt_len);
         if (strcmp(m->msg_id, msg_id) != 0) continue;
 
         /* Found */
-        if (!fn(m, ctx)) {
-            err = ESP_OK;
-            break;
-        }
-        size_t new_pt_len = 0, new_rec_len = 0;
-        uint8_t *new_pt = history_pack(m, &new_pt_len);
-        uint8_t *new_rec = new_pt ? history_seal(key, (uint16_t)i, new_pt, new_pt_len,
-                                                 &new_rec_len) : NULL;
+        err = ESP_OK;
+        if (!fn(m, ctx)) break;
+        size_t new_pt_len = 0, new_len = 0;
+        uint8_t *new_pt = history_pack(m, pt_len, &new_pt_len);
+        uint8_t *new_rec = new_pt ? history_seal(k.v3, i, new_pt, new_pt_len, &new_len) : NULL;
         if (new_pt) { sodium_memzero(new_pt, new_pt_len); free(new_pt); }
         if (!new_rec) { err = ESP_ERR_NO_MEM; break; }
-
-        if (rf) {
-            if (sd_lock()) { fclose(rf); sd_unlock(); rf = NULL; }
+        if (!sd_lock()) {
+            err = ESP_ERR_TIMEOUT;
+        } else {
+            fclose(f);
+            f = NULL;
+            if (!s->ready || s->n != n || !rec_replace(slot, &k, s, off, rl, new_rec, (uint32_t)new_len)) err = ESP_FAIL;
+            sd_unlock();
         }
-        err = rf ? ESP_ERR_TIMEOUT
-                 : history_rewrite_record(slot, (long)offs[i], rl, new_rec, new_rec_len);
         free(new_rec);
         if (err == ESP_OK) {
-            ESP_LOGI(TAG, "Updated msg #%d of slot %u (%u to %u bytes)",
-                     i, slot, rl, (unsigned)new_rec_len);
+            ESP_LOGI(TAG, "Updated msg #%lu of slot %u (%lu to %u bytes)",
+                     (unsigned long)i, slot, (unsigned long)rl, (unsigned)new_len);
         } else {
-            ESP_LOGE(TAG, "Update of msg #%d of slot %u failed", i, slot);
+            ESP_LOGE(TAG, "Update of msg #%lu of slot %u failed", (unsigned long)i, slot);
         }
-        break;
     }
-    if (rf && sd_lock()) { fclose(rf); sd_unlock(); }
+    if (f && sd_lock()) { fclose(f); sd_unlock(); }
 
-    sodium_memzero(key, sizeof(key));
-    sodium_memzero(rec, max_rec);
-    sodium_memzero(m, sizeof(*m));
-    heap_caps_free(rec);
-    heap_caps_free(m);
-    heap_caps_free(offs);
+    keys_wipe(&k);
+    if (rec) { sodium_memzero(rec, REC_MAX); heap_caps_free(rec); }
+    if (m) { sodium_memzero(m, sizeof(*m)); heap_caps_free(m); }
+    if (older) heap_caps_free(older);
     return err;
+}
+
+/* What was set aside cannot be read here: it goes when a message is to be
+ * deleted that is not in the chat, it may be in there */
+static void aside_gone(uint8_t slot)
+{
+    char old[PATH_LEN];
+    hist_path(slot, "old", old);
+    if (!smp_storage_sd_available() || !sd_lock()) return;
+    if (sg_cardfile_is(old, NULL) == 1 && sg_cardfile_destroy(old))
+        ESP_LOGW(TAG, "Slot %u: the damaged part of the history removed for a deletion", slot);
+    sd_unlock();
 }
 
 /* ============================================================
@@ -1380,26 +1838,17 @@ static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id,
 static esp_err_t history_delete(uint8_t slot)
 {
     if (slot >= HISTORY_MAX_SLOTS) return ESP_ERR_INVALID_ARG;
-
-    char path[64], old_path[64], tmp[64], key[16];
-    history_build_path(slot, path, sizeof(path));
-    history_build_old_path(slot, old_path, sizeof(old_path));
-    history_build_tmp_path(slot, tmp, sizeof(tmp));
-
-    sd_lock();
-    if (remove(path) == 0) {
-        ESP_LOGI(TAG, "Deleted history for slot %u", slot);
-    } else {
-        ESP_LOGD(TAG, "No history file for slot %u (already clean)", slot);
+    bool ok = false;
+    if (sd_lock()) {
+        ok = history_files_gone(slot);
+        sd_unlock();
     }
-    remove(old_path);
-    remove(tmp);
-    sd_unlock();
-
+    char key[16];
     history_salt_key(slot, key, sizeof(key));
-    smp_storage_delete(key);
-
-    return ESP_OK;
+    if (smp_storage_exists(key) && smp_storage_delete(key) != ESP_OK) ok = false;
+    if (ok) ESP_LOGI(TAG, "Deleted history for slot %u", slot);
+    else ESP_LOGE(TAG, "History of slot %u not deleted as a whole", slot);
+    return ok ? ESP_OK : ESP_FAIL;
 }
 
 /* ============================================================
@@ -1459,20 +1908,23 @@ static void sum_refresh(uint8_t slot)
     if (!s_sum || slot >= HISTORY_MAX_SLOTS) return;
     sg_chat_summary_t n = {0};
     uint16_t total = 0, unread = 0;
+    /* the last message shown: a few, as the last ones may be removed. Read
+     * before the counts: the first look puts them right (Phone 38) */
+    enum { SUM_LOOK = 4 };
+    history_message_t *m = heap_caps_calloc(SUM_LOOK, sizeof(*m), MALLOC_CAP_SPIRAM);
+    int loaded = 0;
+    if (m && smp_history_load_recent(slot, m, SUM_LOOK, &loaded) == ESP_OK && loaded > 0) {
+        sum_set_last(&n, &m[loaded - 1]);
+    }
+    if (m) {
+        sodium_memzero(m, SUM_LOOK * sizeof(*m));
+        heap_caps_free(m);
+    }
     if (smp_history_get_counts(slot, &total, &unread) == ESP_OK && total > 0) {
-        /* the last message shown: a few, as the last ones may be removed */
-        enum { SUM_LOOK = 4 };
-        history_message_t *m = heap_caps_calloc(SUM_LOOK, sizeof(*m), MALLOC_CAP_SPIRAM);
-        int loaded = 0;
-        if (m && smp_history_load_recent(slot, m, SUM_LOOK, &loaded) == ESP_OK && loaded > 0) {
-            sum_set_last(&n, &m[loaded - 1]);
-        }
-        if (m) {
-            sodium_memzero(m, SUM_LOOK * sizeof(*m));
-            heap_caps_free(m);
-        }
         n.total = total;
         n.unread = unread;
+    } else {
+        sodium_memzero(&n, sizeof(n));
     }
     xSemaphoreTake(s_sum_lock, portMAX_DELAY);
     s_sum[slot] = n;
@@ -1538,8 +1990,8 @@ esp_err_t smp_history_append(uint8_t slot, const history_message_t *msg)
         xSemaphoreTake(s_sum_lock, portMAX_DELAY);
         sg_chat_summary_t *s = &s_sum[slot];
         sum_set_last(s, msg);
-        s->total++;
-        if (msg->direction == HISTORY_DIR_RECEIVED) s->unread++;
+        if (s->total < UINT16_MAX) s->total++;
+        if (msg->direction == HISTORY_DIR_RECEIVED && s->unread < UINT16_MAX) s->unread++;
         xSemaphoreGive(s_sum_lock);
     }
     return err;
@@ -1562,7 +2014,7 @@ esp_err_t smp_history_mark_unread(uint8_t slot)
 {
     if (!s_initialized) return ESP_ERR_INVALID_STATE;
     if (slot >= HISTORY_MAX_SLOTS) return ESP_ERR_INVALID_ARG;
-    esp_err_t err = history_update_header(slot, header_mark_unread, 0, "mark_unread");
+    esp_err_t err = history_update_header(slot, header_mark_unread, 0);
     if (err == ESP_OK && s_sum) {
         xSemaphoreTake(s_sum_lock, portMAX_DELAY);
         if (s_sum[slot].total > 0 && s_sum[slot].unread == 0) s_sum[slot].unread = 1;
@@ -1571,14 +2023,13 @@ esp_err_t smp_history_mark_unread(uint8_t slot)
     return err;
 }
 
-esp_err_t smp_history_update_delivered(uint8_t slot, uint16_t msg_index)
+esp_err_t smp_history_delivered_all(uint8_t slot)
 {
-    esp_err_t err = history_update_delivered(slot, msg_index);
+    esp_err_t err = history_delivered_all(slot);
     if (err == ESP_OK && s_sum && slot < HISTORY_MAX_SLOTS) {
         xSemaphoreTake(s_sum_lock, portMAX_DELAY);
         sg_chat_summary_t *s = &s_sum[slot];
-        if (s->outgoing && s->total > 0 && msg_index >= s->total - 1 &&
-            s->delivery_status == HISTORY_STATUS_SENT) {
+        if (s->outgoing && s->total > 0 && s->delivery_status == HISTORY_STATUS_SENT) {
             s->delivery_status = HISTORY_STATUS_DELIVERED;
         }
         xSemaphoreGive(s_sum_lock);
@@ -1591,6 +2042,14 @@ esp_err_t smp_history_update_by_id(uint8_t slot, const char *msg_id,
 {
     esp_err_t err = history_update_by_id(slot, msg_id, fn, ctx);
     if (err == ESP_OK) sum_refresh(slot);      /* it may have been the last one */
+    return err;
+}
+
+esp_err_t smp_history_remove_by_id(uint8_t slot, const char *msg_id,
+                                   history_update_fn fn, void *ctx)
+{
+    esp_err_t err = smp_history_update_by_id(slot, msg_id, fn, ctx);
+    if (err == ESP_ERR_NOT_FOUND && slot < HISTORY_MAX_SLOTS) aside_gone(slot);
     return err;
 }
 

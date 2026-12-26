@@ -3100,9 +3100,9 @@ int sg_files_chat_link_sent(int slot, const char *msg_id, uint32_t item, const c
     return rc;
 }
 
-void sg_files_chat_cleared(int slot)
+int sg_files_chat_cleared(int slot)
 {
-    if (!enter()) return;
+    if (!enter()) return SG_FILES_ERR_CLOSED;
     for (uint32_t i = 0; i < s_x->nrefs;) {
         cref_t *c = &s_x->refs[i];
         if (c->slot != (uint8_t)slot) {
@@ -3118,8 +3118,9 @@ void sg_files_chat_cleared(int slot)
             cref_drop(c);
         }
     }
-    idx_commit();
+    int rc = idx_commit();
     mx_give();
+    return rc;
 }
 
 void sg_files_contact_gone(int slot, const char *last_name)

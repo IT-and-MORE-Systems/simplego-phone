@@ -43,6 +43,8 @@
 #include "sg_files.h"
 #include "sg_vault.h"
 #include "sg_xftp.h"
+#include "sg_crypto.h"
+#include "smp_storage.h"
 
 #define SECRET "SECRETTEXT"
 
@@ -740,7 +742,45 @@ static void d_half(void)
     long n = env_file_size(strrchr(s_bin, '/') + 1);
     patch(n, h, sizeof(h));
 }
-static void d_length(void) { patch(32 + 400, "\xff\xff\xff\xff\xff\xff\xff\xff", 8); }
+/* where record i begins */
+static long rec_at(int i)
+{
+    cut_file_t *f = cut_fopen(s_bin, "rb");
+    long p = 32;
+    uint8_t b[2];
+    while (i--) { cut_fseek(f, p, SEEK_SET); cut_fread(b, 1, 2, f); p += (b[0] << 8) | b[1]; }
+    cut_fclose(f);
+    return p;
+}
+static void d_length(void) { patch(rec_at(4), "\xff\xff", 2); }
+static void d_content(void) { patch(rec_at(4) + 40, "\xff\xff", 2); }
+/* A cut of an older firmware left a count one too high, then the last three
+ * messages came: each has a number one higher than its place. The cipher
+ * changes nothing, so a new tag is all it takes. */
+static void d_shifted(void)
+{
+    uint8_t h[32], mk[32], key[32], aad[5] = { 3, 0, 0, 0, 0 };
+    size_t mkn = 0;
+    cut_file_t *f = cut_fopen(s_bin, "rb");
+    cut_fread(h, 1, 32, f);
+    cut_fclose(f);
+    static const char info[] = "simplego-hist-v3-424242424242";
+    smp_storage_load_blob("hist_mk", mk, 32, &mkn);
+    sg_hkdf_sha256(h + 13, 16, mk, 32, (const uint8_t *)info, strlen(info), key, 32);
+    for (int i = h[6] - 3; i < h[6]; i++) {
+        long at = rec_at(i), n = rec_at(i + 1) - at;
+        uint8_t *b = malloc((size_t)n);
+        f = cut_fopen(s_bin, "rb");
+        cut_fseek(f, at, SEEK_SET);
+        cut_fread(b, 1, (size_t)n, f);
+        cut_fclose(f);
+        aad[4] = (uint8_t)(i + 1);
+        sg_aes256gcm_encrypt(key, b + 3, 12, aad, 5, b + 15, (size_t)n - 31, b + 15, b + n - 16);
+        patch(at, b, (size_t)n);
+        free(b);
+    }
+    d_count();
+}
 /* the most records the header can count, each unreadable */
 static void d_full(void)
 {
@@ -775,6 +815,8 @@ static const sit_t SITS[] = {
     { "the count of an old cut",        d_count,   true,  true,  NULL, false },
     { "half a record at the end",       d_half,    true,  true,  NULL, false },
     { "a broken length in the middle",  d_length,  true,  false, "H",  false },
+    { "a broken message in the middle", d_content, true,  false, "X",  false },
+    { "messages an old cut hid",        d_shifted, true,  true,  NULL, false },
     { "65,535 messages in the chat",    d_full,    true,  false, NULL, false },
     { "a message that does not decrypt", d_garbled, false, true, "U",  true },
 };

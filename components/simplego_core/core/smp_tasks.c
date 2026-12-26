@@ -1276,7 +1276,7 @@ static void history_remove_queued(void)
         }
         portEXIT_CRITICAL(&s_remove_lock);
         if (slot < 0) return;
-        esp_err_t err = smp_history_update_by_id((uint8_t)slot, id, apply_remove, NULL);
+        esp_err_t err = smp_history_remove_by_id((uint8_t)slot, id, apply_remove, NULL);
         sodium_memzero(id, sizeof(id));
         if (err == ESP_OK) ESP_LOGI(TAG_APP, "a message of contact [%d] removed from the chat", slot);
         else ESP_LOGW(TAG_APP, "removing a message of contact [%d]: %s", slot, esp_err_to_name(err));
@@ -2427,6 +2427,7 @@ static void timed_tick(void)
 
 void sg_timed_boot_run(void)
 {
+    chat_local_finish();     /* Phone 38: a cleared chat a power cut left half */
     int n = timed_run(sg_wall_now(), NULL);
     if (n) ESP_LOGI(TAG_APP, "%d disappearing message(s) were overdue: gone before the chat list", n);
 }

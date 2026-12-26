@@ -213,6 +213,13 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
     [S_INFO_RENEG_FAILED] = { "Encryption not renegotiated: no connection. Ask your contact to try again.",
                               "Verschlüsselung nicht neu ausgehandelt: keine Verbindung. Bitte deinen Kontakt, "
                               "es erneut zu versuchen." },
+    [S_INFO_UNREAD_1]   = { "A message could not be read. Ask your contact to send it again.",
+                            "Eine Nachricht war nicht lesbar. Bitte deinen Kontakt, sie noch einmal zu senden." },
+    [S_INFO_UNREAD_N]   = { "%u messages could not be read. Ask your contact to send them again.",
+                            "%u Nachrichten waren nicht lesbar. Bitte deinen Kontakt, sie noch einmal zu senden." },
+    [S_INFO_MSG_DAMAGED] = { "A message stored here is damaged", "Eine hier gespeicherte Nachricht ist beschädigt" },
+    [S_INFO_HIST_DAMAGED] = { "A part of this chat was damaged and cannot be read any more",
+                              "Ein Teil dieses Chats war beschädigt und ist nicht mehr lesbar" },
     [S_INFO_UNKNOWN]    = { "Notice of a newer firmware", "Hinweis einer neueren Firmware" },
     /* Phone 15: the calculator (settings, change flow) */
     [S_CALC_CHOOSE] = { "Choose your calculation",
@@ -1629,6 +1636,16 @@ bool ui_info_text(uint8_t flags, const char *text, size_t len, char *out, size_t
             break;
         case SG_INFO_RENEG_FAILED:
             snprintf(out, cap, "%s", ui_str(S_INFO_RENEG_FAILED));
+            break;
+        case SG_INFO_UNREADABLE:
+            if (info->size > 1) snprintf(out, cap, ui_str(S_INFO_UNREAD_N), (unsigned)info->size);
+            else snprintf(out, cap, "%s", ui_str(S_INFO_UNREAD_1));
+            break;
+        case SG_INFO_MSG_DAMAGED:
+            snprintf(out, cap, "%s", ui_str(S_INFO_MSG_DAMAGED));
+            break;
+        case SG_INFO_HISTORY_DAMAGED:
+            snprintf(out, cap, "%s", ui_str(S_INFO_HIST_DAMAGED));
             break;
         default:
             snprintf(out, cap, "%s", ui_str(S_INFO_UNKNOWN));

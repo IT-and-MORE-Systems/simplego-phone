@@ -240,7 +240,7 @@ int timed_run(int64_t now, timed_gone_fn gone)
         int slot = e->slot;
         char id[HISTORY_MSG_ID_MAX];
         memcpy(id, e->id, sizeof(id));
-        esp_err_t err = smp_history_update_by_id((uint8_t)slot, id, apply_gone, NULL);
+        esp_err_t err = smp_history_remove_by_id((uint8_t)slot, id, apply_gone, NULL);
 #if CONFIG_SIMPLEGO_FILES
         if (sg_files_ready() && sg_files_chat_expire(slot, id) == SG_FILES_ERR_CANCELLED) {
             sodium_memzero(id, sizeof(id));

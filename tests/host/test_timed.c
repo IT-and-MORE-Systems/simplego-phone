@@ -65,6 +65,11 @@ esp_err_t smp_history_update_by_id(uint8_t slot, const char *msg_id, history_upd
     return ESP_OK;
 }
 
+esp_err_t smp_history_remove_by_id(uint8_t slot, const char *msg_id, history_update_fn fn, void *ctx)
+{
+    return smp_history_update_by_id(slot, msg_id, fn, ctx);
+}
+
 /* Phone 34: a lock on its way: yes from the ask after the next n on (-1: none) */
 static int s_stop_at = -1;
 bool smp_tasks_stopping(void);

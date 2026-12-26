@@ -245,6 +245,56 @@ static void verify_set(int slot, bool on)
     ESP_LOGI(TAG, "contact [%d]: verified mark %s%s", slot, on ? "set" : "removed", done ? "" : " FAILED");
 }
 
+/* Phone 38: "clear history" takes several steps. The slots it has begun
+ * with are in the record "clr_map" (a bit per slot) until every step is
+ * done, so a power cut leaves no half: the next start goes on. */
+#define CLR_KEY "clr_map"
+
+static bool clear_mark(int slot, bool on)
+{
+    uint8_t map[16] = { 0 };
+    size_t n = 0;
+    esp_err_t err = smp_storage_load_blob(CLR_KEY, map, sizeof(map), &n);
+    if (err == ESP_OK && n != sizeof(map)) memset(map, 0, sizeof(map));
+    if (err != ESP_OK && smp_storage_exists(CLR_KEY)) return false;      /* not read now */
+    uint8_t bit = (uint8_t)(1u << (slot % 8));
+    if (on) map[slot / 8] |= bit;
+    else map[slot / 8] &= (uint8_t)~bit;
+    if (sodium_is_zero(map, sizeof(map))) return !smp_storage_exists(CLR_KEY) || smp_storage_delete(CLR_KEY) == ESP_OK;
+    return smp_storage_save_blob_sync(CLR_KEY, map, sizeof(map)) == ESP_OK;
+}
+
+/* the messages, their sealed file and key, what waits to be sent and the
+ * timers of disappearing ones; the contact, its ratchet, its Space links
+ * and the files in the Vault stay; a file that is only in this chat goes
+ * (Phone 37) */
+static bool chat_clear(int slot)
+{
+    if (!clear_mark(slot, true)) {
+        ESP_LOGE(TAG, "contact [%d]: history not cleared, the key store did not take it", slot);
+        return false;
+    }
+    timed_slot_gone(slot);
+    outbox_delete(slot);
+    bool ok = smp_history_delete((uint8_t)slot) == ESP_OK;
+#if CONFIG_SIMPLEGO_FILES
+    if (sg_files_chat_cleared(slot) != SG_FILES_OK) ok = false;
+#endif
+    if (ok) ok = clear_mark(slot, false);
+    ESP_LOGI(TAG, "contact [%d]: history cleared%s", slot, ok ? "" : ", the rest at the next start");
+    return true;
+}
+
+void chat_local_finish(void)
+{
+    uint8_t map[16];
+    size_t n = 0;
+    if (smp_storage_load_blob(CLR_KEY, map, sizeof(map), &n) != ESP_OK || n != sizeof(map)) return;
+    for (int i = 0; i < 128; i++) {
+        if (map[i / 8] & (1u << (i % 8))) chat_clear(i);
+    }
+}
+
 bool chat_local_process(void)
 {
     bool changed = false;
@@ -274,18 +324,7 @@ bool chat_local_process(void)
             }
             break;
         case OP_CLEAR:
-            /* the messages, their sealed file and key, what waits to be
-             * sent and the timers of disappearing ones; the contact, its
-             * ratchet, its Space links and the files in the Vault stay; a
-             * file that is only in this chat goes (Phone 37) */
-            timed_slot_gone(slot);
-            outbox_delete(slot);
-            smp_history_delete((uint8_t)slot);
-#if CONFIG_SIMPLEGO_FILES
-            sg_files_chat_cleared(slot);
-#endif
-            ESP_LOGI(TAG, "contact [%d]: history cleared", slot);
-            changed = true;
+            if (chat_clear(slot)) changed = true;
             break;
         case OP_CODE:
             code_compute(slot);

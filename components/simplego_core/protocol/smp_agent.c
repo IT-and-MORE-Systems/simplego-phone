@@ -621,13 +621,7 @@ static bool extract_chat_text(const uint8_t *body, size_t body_len, int contact_
 
         // Session 37: Update delivery high-water mark on SD history
         // SimpleX receipts come in order, so mark all up to current count
-        {
-            uint16_t total = 0;
-            if (smp_history_get_counts((uint8_t)contact_idx, &total, NULL) == ESP_OK
-                && total > 0) {
-                smp_history_update_delivered((uint8_t)contact_idx, total - 1);
-            }
-        }
+        smp_history_delivered_all((uint8_t)contact_idx);
     }
 
     // ---- Queue Rotation Messages ----

@@ -385,6 +385,11 @@ typedef struct {
     uint8_t   quote_dir;
     char      quote_text[HISTORY_QUOTE_MAX];
     char      own_reactions[HISTORY_REACT_MAX];  // Phone 23b: the device's own reactions, as reactions
+    /* Phone 38, the core's own: the relay's message a received one came in
+     * and its place in it. A message the relay delivers again is known by it */
+    uint8_t   relay_id[24];
+    uint8_t   relay_id_len;    // 0: not known
+    uint16_t  relay_no;
     char      text[HISTORY_MAX_TEXT];  // UTF-8 message text
 } history_message_t;
 
@@ -559,6 +564,9 @@ int sg_verified_count_get(void);
  *   'G' group invitation: the inviting contact's name
  *   'R' encryption renegotiated
  *   'N' encryption not renegotiated (no connection)
+ *   'U' messages came that could not be read: how many in a row (Phone 38)
+ *   'X' stands where a stored message is damaged; never stored (Phone 38)
+ *   'H' a part of this chat's history was damaged and set aside (Phone 38)
  *==========================================================================*/
 
 typedef enum {
@@ -568,6 +576,9 @@ typedef enum {
     SG_INFO_GROUP_INV,
     SG_INFO_RENEGOTIATED,
     SG_INFO_RENEG_FAILED,
+    SG_INFO_UNREADABLE,     /* size: how many messages */
+    SG_INFO_MSG_DAMAGED,
+    SG_INFO_HISTORY_DAMAGED,
 } sg_info_type_t;
 
 /* Phone 24d: a file's name up to 191 bytes (the queue of files to send
@@ -595,7 +606,7 @@ typedef struct {
     sg_info_type_t type;
     sg_info_kind_t kind;                /* SG_INFO_FILE */
     int32_t duration;                   /* SG_INFO_FILE, voice and video: seconds; -1 */
-    uint64_t size;                      /* SG_INFO_FILE: bytes */
+    uint64_t size;                      /* SG_INFO_FILE: bytes; SG_INFO_UNREADABLE: messages */
     char name[SG_INFO_NAME_MAX];        /* SG_INFO_FILE: file name; SG_INFO_GROUP_INV: who */
     char caption[SG_INFO_CAPTION_MAX];  /* SG_INFO_FILE: the caption, "" if none */
     /* Phone 24d, SG_INFO_FILE of a sent file: its send record */

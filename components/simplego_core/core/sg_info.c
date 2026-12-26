@@ -54,6 +54,9 @@ static const struct {
     { 'G', SG_INFO_GROUP_INV },
     { 'R', SG_INFO_RENEGOTIATED },
     { 'N', SG_INFO_RENEG_FAILED },
+    { 'U', SG_INFO_UNREADABLE },
+    { 'X', SG_INFO_MSG_DAMAGED },
+    { 'H', SG_INFO_HISTORY_DAMAGED },
 };
 
 /* field i (0 = the first parameter) of a record: start and length */
@@ -142,6 +145,12 @@ bool sg_info_parse(const char *text, size_t len, sg_info_t *out)
         }
         sent_record(text, len, out);
         break;
+    case SG_INFO_UNREADABLE:
+        if (info_field(text, len, 0, &f, &n)) {
+            for (size_t i = 0; i < n && i < 9 && f[i] >= '0' && f[i] <= '9'; i++) out->size = out->size * 10 + (uint64_t)(f[i] - '0');
+        }
+        if (!out->size) out->size = 1;
+        break;
     case SG_INFO_GROUP_INV:
         if (info_field(text, len, 0, &f, &n)) info_copy(out->name, sizeof(out->name), f, n);
         break;
@@ -176,6 +185,16 @@ void sg_info_format_en(const sg_info_t *info, char *out, size_t cap)
         break;
     case SG_INFO_RENEG_FAILED:
         snprintf(out, cap, "Encryption not renegotiated: no connection. Ask your contact to try again.");
+        break;
+    case SG_INFO_UNREADABLE:
+        if (info->size > 1) snprintf(out, cap, "%u messages could not be read. Ask your contact to send them again.", (unsigned)info->size);
+        else snprintf(out, cap, "A message could not be read. Ask your contact to send it again.");
+        break;
+    case SG_INFO_MSG_DAMAGED:
+        snprintf(out, cap, "A message stored here is damaged");
+        break;
+    case SG_INFO_HISTORY_DAMAGED:
+        snprintf(out, cap, "A part of this chat was damaged and cannot be read any more");
         break;
     default:
         snprintf(out, cap, "Notice of a newer firmware");
