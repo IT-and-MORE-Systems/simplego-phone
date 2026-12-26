@@ -48,6 +48,7 @@ typedef struct {
     bool rec;
     bool no_card;                   /* none is mounted */
     bool card_gone;                 /* it was mounted and does not answer any more */
+    uint32_t bad_sec[4];            /* sectors that give an error, 0: none */
     /* the records */
     kv_t kv[KV_MAX], kv0[KV_MAX];
     uint8_t *va;                    /* their bytes */
@@ -78,6 +79,10 @@ int env_scan(const char *marker, char *names, size_t cap);
 /* records that hold it */
 int env_scan_records(const char *marker);
 long env_file_size(const char *name83);
+/* damage: the clusters of a file marked as free (what an old power cut
+ * did); the sector at offset off of a file neither reads nor writes */
+void env_free_chain(const char *name83);
+void env_bad_sector(const char *name83, uint32_t off, int which);
 int env_list(char (*out)[13], int cap);
 
 #endif

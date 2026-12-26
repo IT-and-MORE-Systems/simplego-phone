@@ -19,8 +19,8 @@
  *   A deleted note: its id goes into the record "vlt_del" first, then its
  *   file, its id and its item go, then that record.
  *   A new note: id, file, item. An id without an item is looked at when the
- *   profile is opened: a whole file gets its item, one that was never
- *   written is forgotten.
+ *   profile is opened, and a whole file gets its item. An id without a file
+ *   stays: with another card in the slot every note looks like that.
  * settle() finishes what was left of the first two; it runs before anything
  * else after the profile was opened. An older firmware sees none of this
  * and leaves it alone.
@@ -433,9 +433,6 @@ void sg_vault_settle(void)
             if (rc == 1) {
                 item_from(id, pt, len);
                 ESP_LOGW(TAG, "a note was missing in the vault's Notes, added");
-            } else if (rc == 0 && file_destroy(id)) {
-                idx_drop(id);
-                ESP_LOGW(TAG, "a note that was never written is forgotten");
             }
             pt_free(pt, len);
         }
@@ -490,12 +487,18 @@ static int note_new(uint32_t *id, const uint8_t *pt, size_t len, const char *tit
 /* a note that is there: first whole into the helper */
 static int note_change(uint32_t id, const uint8_t *pt, size_t len, const char *title, int64_t now)
 {
-    vault_idx_t *x = malloc(sizeof(*x));
-    bool known = x && idx_load(x) && idx_at(x, id) >= 0;
-    free(x);
     uint8_t *old = NULL, *side = malloc(SIDE_HEAD + len);
     int ol = 0, rc = -1;
-    if (known && side && file_open(id, &old, &ol, side + 4) != -2) {
+    int have = side ? file_open(id, &old, &ol, side + 4) : -2;
+    vault_idx_t *x = malloc(sizeof(*x));
+    bool known = x && idx_load(x) && idx_at(x, id) >= 0;
+    if (x && !known && have == 1 && x->count < SG_VAULT_MAX_NOTES) {
+        /* its file is there: the list of ids is what is incomplete */
+        x->id[x->count++] = id;
+        known = idx_save(x);
+    }
+    free(x);
+    if (known && have != -2) {
         for (int i = 0; i < 4; i++) side[i] = (uint8_t)(id >> (8 * i));
         memcpy(side + SIDE_HEAD, pt, len);
         if (file_put(0, side, SIDE_HEAD + len)) {

@@ -208,6 +208,10 @@ esp_err_t smp_history_remove_by_id(uint8_t slot, const char *msg_id,
 /** Delete the history file and the contact salt of a slot. Called during contact delete. */
 esp_err_t smp_history_delete(uint8_t slot);
 
+/** Phone 38: while a chat is on hold every other call for it fails, so
+ *  nothing new gets into a chat whose clearing is not finished. */
+void smp_history_hold(uint8_t slot, bool on);
+
 /**
  * A contact was created in this slot. Safe from any task (no I/O): the
  * App Task then gives the contact a fresh salt and removes any history

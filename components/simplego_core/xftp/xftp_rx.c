@@ -55,6 +55,8 @@ static void rx_unlock(void) {}
 
 #if CONFIG_SIMPLEGO_FILES
 #include "sg_files.h"
+#include "simplego_core.h"      /* SG_MAX_CONTACTS */
+#define LATE_MAX 5              /* so often a file's message is kept at the relay when the file cannot be */
 #endif
 
 typedef struct {
@@ -331,10 +333,23 @@ int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
     if (text) {
 #if CONFIG_SIMPLEGO_FILES
         int frc = sg_files_chat_offer(contact, mid, &info, text, text_len, prev, prev_len);
+        if (frc == SG_FILES_ERR_CLOSED && sg_files_open() == SG_FILES_OK)      /* it did not open at the unlock */
+            frc = sg_files_chat_offer(contact, mid, &info, text, text_len, prev, prev_len);
+        /* tries in a row that ended with a file not kept */
+        static uint8_t late[SG_MAX_CONTACTS];
+        uint8_t *lt = contact >= 0 && contact < SG_MAX_CONTACTS ? &late[contact] : NULL;
+        if (frc == SG_FILES_OK && lt) *lt = 0;
         if (frc != SG_FILES_OK) {
             RLOGW("file not kept for later (%d)", frc);
-            /* a full index stays full; the card and the memory are asked again */
+            /* a full index stays full; the card and the memory are asked
+             * again, but not for ever: the chat has the file's line, and
+             * what comes behind this message must get through */
             bool later = frc == SG_FILES_ERR_IO || frc == SG_FILES_ERR_NOMEM || frc == SG_FILES_ERR_CLOSED;
+            if (later && lt && ++*lt >= LATE_MAX) {
+                RLOGW("the file cannot be kept, its message is taken without it");
+                *lt = 0;
+                later = false;
+            }
             rx_lock();
             if (later && h >= 0 && s_rx[h] && !s_rx[h]->descr) {
                 s_rx[h]->descr = text;

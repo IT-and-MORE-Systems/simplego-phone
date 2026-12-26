@@ -388,6 +388,7 @@ void world_new(void)
     HE->now = 1798300000;
     HE->stopping = false;
     HE->no_card = HE->card_gone = false;
+    memset(HE->bad_sec, 0, sizeof(HE->bad_sec));
     env_format();
     world_boot();
 
@@ -429,6 +430,7 @@ void world_rollback(void)
     HE->armed = false;
     HE->stopping = false;
     HE->no_card = HE->card_gone = false;
+    memset(HE->bad_sec, 0, sizeof(HE->bad_sec));
     env_rollback();
     *W = *W0;
     HE->rng = 777;

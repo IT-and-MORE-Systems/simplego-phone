@@ -1090,6 +1090,142 @@ static int own_situations(void)
     return fails;
 }
 
+/* a few minutes of the App Task: the relay is asked again and again */
+static void minutes(int n)
+{
+    for (int i = 0; i < n * 3; i++) {
+        for (int k = 0; k < W->qn; k++) W->q[k].tries = 0;
+        relay_pump();
+        app_turn();
+        HE->now += 20;
+    }
+}
+static int line_at(const snap_t *s, const char *head)
+{
+    for (int i = 0; i < s->n; i++) if (strcmp(s->l[i].head, head) == 0) return i;
+    return -1;
+}
+static bool says(const snap_t *s, char kind)
+{
+    for (int i = 0; i < s->n; i++) if ((s->l[i].flags & HISTORY_FLAG_INFO_REC) && s->l[i].head[0] == kind) return true;
+    return false;
+}
+
+/* damage that stays: a file whose clusters an old cut freed, a bad sector.
+ * One chat must not stand still for ever because of it */
+static int lasting_situations(void)
+{
+    static const case_t none = { "sit", "", p_text, op_rx, RX, NULL, NULL, NULL, { 9 } };
+    int fails = 0;
+    T->c = &none;
+    static const struct { const char *name; int longs, texts, sector; bool freed; bool keeps_all; } S[] = {
+        { "the chat's file on freed clusters, two of them", 6, 3, -1, true, false },
+        { "the chat's file on a freed cluster, full",       5, 9, -1, true, true },
+        { "a bad sector in the chat's file",                2, 9, 20, false, false },
+        { "a bad first sector of the chat's file",          0, 9, 0, false, false },
+    };
+    for (size_t i = 0; i < sizeof(S) / sizeof(S[0]); i++) {
+        char why[160] = "", id[16];
+        world_new();
+        old_chat(2);
+        char *t = calloc(1, 12001);             /* not of the device: a restart leaves it */
+        for (int k = 0; k < 12000; k++) t[k] = (char)('a' + k % 26);
+        for (int k = 0; k < S[i].longs; k++) {
+            snprintf(id, sizeof(id), "big%d", k);
+            peer_text(id, t);
+            relay_pump();
+            W->qn = W->qh = 0;
+        }
+        for (int k = 0; k < S[i].texts; k++) {
+            snprintf(id, sizeof(id), "s%d", k);
+            peer_text(id, k % 2 ? "one" : "another");
+            relay_pump();
+            W->qn = W->qh = 0;
+        }
+        chat_file();
+        const char *n83 = strrchr(s_bin, '/') + 1;
+        long size = env_file_size(n83);
+        /* up to the end of the cluster: the next message does not fit */
+        for (int k = 0; S[i].keeps_all && size < 65536 - 900; k++) {
+            t[2000] = '\0';
+            snprintf(id, sizeof(id), "f%d", k);
+            peer_text(id, size < 65536 - 3000 ? t : "a bit");
+            relay_pump();
+            W->qn = W->qh = 0;
+            size = env_file_size(n83);
+        }
+        t[2000] = 'a' + 2000 % 26;
+        snap_take(&T->base);
+        if (S[i].freed) env_free_chain(n83);
+        if (S[i].sector >= 0) env_bad_sector(n83, (uint32_t)S[i].sector * 512, 0);
+        world_boot();
+        t[1000] = '\0';
+        peer_text("new", t);
+        free(t);
+        user_text("written meanwhile");
+        minutes(4);
+        peer_text("later1", "a later message");
+        minutes(2);
+        world_boot();
+        app_settle();
+        snap_take(&T->s2);
+        if (T->verbose) snap_print(S[i].name, &T->s2);
+        static fsck_t f;
+        env_fsck(&f);
+        int old = 0;
+        for (int k = 0; k < T->base.n; k++) old += find_line(&T->s2, &T->base.l[k], 0) >= 0;
+        int own = line_at(&T->s2, "written meanwhile");
+        if (!T->s2.open) snprintf(why, sizeof(why), "the chat does not open");
+        else if (!relay_empty() || snap_find(&T->s2, "new", 0) < 0 || snap_find(&T->s2, "later1", 0) < 0) snprintf(why, sizeof(why), "the chat takes no message any more");
+        else if (own < 0 || T->s2.l[own].st != HISTORY_STATUS_SENT) snprintf(why, sizeof(why), "an own message does not go out");
+        else if (!S[i].keeps_all && !says(&T->s2, 'H') && !says(&T->s2, 'X')) snprintf(why, sizeof(why), "nothing in the chat says that something is missing");
+        else if (S[i].keeps_all && old < T->base.n - 3) snprintf(why, sizeof(why), "%d of %d old messages are left", old, T->base.n);
+        else if (f.shared || f.freed || f.shorter) snprintf(why, sizeof(why), "%.150s", f.what);
+        say(S[i].name, "", why, &fails);
+    }
+
+    /* the Vault's index cannot be written where it lies */
+    char why[160] = "", p[48];
+    world_new();
+    old_chat(1);
+    p_file_there(1);
+    path_of(p, "files.bin");
+    env_bad_sector(strrchr(p, '/') + 1, 0, 0);
+    op_file_move();
+    sg_files_rename(T->item, "renamed.txt");
+    world_boot();
+    with_file("f2", "third.txt", 3);
+    world_boot();
+    sg_files_node_t n;
+    if (files_check(why, sizeof(why), true, false) == 0 &&
+        (sg_files_get(T->item, &n) != SG_FILES_OK || n.parent != T->folder || strcmp(n.name, "renamed.txt") != 0 || !item_reads(item_named("third.txt"), 3)))
+        snprintf(why, sizeof(why), "a change is not there");
+    say("the index on a bad sector", "", why, &fails);
+
+    /* a clearing that does not get to its end: what comes later must stay */
+    world_new();
+    old_chat(9);
+    with_file("f0", "witness.txt", 1);
+    path_of(p, "files.bin");
+    env_bad_sector(strrchr(p, '/') + 1, 0, 0);
+    path_of(p, "files.old");
+    env_bad_sector(strrchr(p, '/') + 1, 0, 1);
+    op_clear();
+    peer_text("new", "a new message");
+    user_text("written after it");
+    minutes(1);
+    memset(HE->bad_sec, 0, sizeof(HE->bad_sec));
+    world_boot();
+    minutes(1);
+    world_boot();
+    snap_take(&T->s2);
+    why[0] = '\0';
+    if (snap_find(&T->s2, "new", 0) < 0 || line_at(&T->s2, "written after it") < 0) snprintf(why, sizeof(why), "a message that came after the clearing is gone");
+    else if (T->s2.n != 2) snprintf(why, sizeof(why), "%d lines, not 2", T->s2.n);
+    say("a clearing that stops half way, then messages", "", why, &fails);
+    return fails;
+}
+
 /* and for the Vault's index and the long names: what an old rename left */
 static int vault_situations(void)
 {
@@ -1198,7 +1334,7 @@ int main(int argc, char **argv)
         else if (strncmp(argv[i], "-g", 2) == 0) groups = atoi(argv[i] + 2);
         else { named++; sit |= strcmp(argv[i], "situations") == 0; }
     }
-    if (sit || (!named && (groups & 1))) fails += situations() + own_situations() + vault_situations();
+    if (sit || (!named && (groups & 1))) fails += situations() + own_situations() + lasting_situations() + vault_situations();
     if (groups & 1) printf("%-32s %-15s %6s %6s | %5s %5s %5s %5s %5s %5s %5s %5s %5s\n", "", "", "writes", "runs", "1", "2", "3", "4", "5", "6", "7", "8", "S");
     for (int k = 0; k < NCASES; k++) {
         bool want = named == 0;

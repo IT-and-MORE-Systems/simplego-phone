@@ -18,6 +18,11 @@
  * that no other one leads to its clusters. The caller holds the storage
  * lock.
  *
+ * Where a second name goes first and the file after it (sg_cardfile_part_
+ * finish), the clusters are free for a moment. FatFs looks for a free one
+ * behind the last it gave away, which is the spare copy's, so they are not
+ * taken in that moment as long as there is room behind it.
+ *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
  */
@@ -70,5 +75,13 @@ bool sg_cardfile_part(const char *main, const char *const *twin, int ntwin, cons
 /** Before the first use of main after a start: finishes what a cut
  *  stopped. False: the card did not answer, ask again. */
 bool sg_cardfile_part_finish(const char *main, const char *const *twin, int ntwin, const char *spare);
+
+/** The card works and main does not, again and again: it lies on clusters
+ *  an old power cut freed, or on a bad sector. What can be read of it goes
+ *  to other clusters under the same name; what cannot is zeros, and a tail
+ *  out of reach is left out and three bytes 0xFF put in its place. *lost:
+ *  bytes that were not read. False: not done, main is as it was or
+ *  sg_cardfile_part_finish goes on. */
+bool sg_cardfile_rescue(const char *main, const char *spare, uint32_t *lost);
 
 #endif /* SG_CARDFILE_H */

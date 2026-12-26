@@ -733,7 +733,7 @@ static void test_files(void)
     CHECK(sg_files_delete(late) == 0 && sg_files_chat_get(6, "msgV", &ci) == 0 && ci.state == SG_FILES_CHAT_STORED,
           "files: the vault copy gone, the chat still has it");
     /* the history cleared */
-    sg_files_chat_cleared(6);
+    sg_files_chat_cleared(6, NULL);
     sg_files_node_t vf;
     CHECK(sg_files_chat_get(6, "msgV", &ci) == SG_FILES_ERR_NOT_FOUND &&
               sg_files_chat_get(6, "msgW", &ci) == SG_FILES_ERR_NOT_FOUND &&

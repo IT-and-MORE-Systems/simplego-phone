@@ -361,8 +361,10 @@ int sg_files_chat_expire(int slot, const char *msg_id);
  *  file's area). */
 int sg_files_chat_save(int slot, const char *msg_id, uint32_t folder, uint32_t *item);
 /** Phone 37, the history of slot is cleared: its chat references go. A file
- *  with a vault item stays there, any other one is deleted. */
-int sg_files_chat_cleared(int slot);
+ *  with a vault item stays there, any other one is deleted. there (may be
+ *  NULL): the chat has this message all the same, it came after the
+ *  clearing; its reference stays (Phone 38). */
+int sg_files_chat_cleared(int slot, bool (*there)(int slot, const char *msg_id));
 /** The contact of slot is deleted: its chat references go, its folders
  *  keep last_name and are no longer bound. */
 void sg_files_contact_gone(int slot, const char *last_name);

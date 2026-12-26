@@ -1,3 +1,3 @@
 #pragma once
 #include <stdint.h>
-static inline int64_t esp_timer_get_time(void) { return 0; }
+int64_t esp_timer_get_time(void);         /* cut_env.c: the test's clock */

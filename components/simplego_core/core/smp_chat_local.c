@@ -24,6 +24,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "sodium.h"
 
 #include "simplego_core.h"
@@ -245,59 +246,136 @@ static void verify_set(int slot, bool on)
     ESP_LOGI(TAG, "contact [%d]: verified mark %s%s", slot, on ? "set" : "removed", done ? "" : " FAILED");
 }
 
-/* Phone 38: "clear history" takes several steps. The slots it has begun
- * with are in the record "clr_map" (a bit per slot) until every step is
- * done, so a power cut leaves no half: the next start goes on. */
+/* Phone 38: "clear history" takes several steps. What is still to be done
+ * for which chat is in the record "clr_map" (three maps with a bit per
+ * slot), so a power cut leaves no half: the next start goes on, and a card
+ * that does not take a step is asked again. Until its messages are gone a
+ * chat is on hold: what a step deletes must not be newer than the clearing. */
 #define CLR_KEY "clr_map"
+#define CLR_AGAIN_MS 30000
+enum { CLR_WAITING, CLR_CHAT, CLR_FILES, CLR_STEPS };   /* outbox and timers; messages; files only in this chat */
+static uint8_t s_clr[CLR_STEPS][16];
+static bool s_clr_any;
+static int64_t s_clr_next_ms;
 
-static bool clear_mark(int slot, bool on)
+static bool clr_is(int step, int slot) { return s_clr[step][slot / 8] >> (slot % 8) & 1; }
+static void clr_set(int step, int slot, bool on)
 {
-    uint8_t map[16] = { 0 };
-    size_t n = 0;
-    esp_err_t err = smp_storage_load_blob(CLR_KEY, map, sizeof(map), &n);
-    if (err == ESP_OK && n != sizeof(map)) memset(map, 0, sizeof(map));
-    if (err != ESP_OK && smp_storage_exists(CLR_KEY)) return false;      /* not read now */
     uint8_t bit = (uint8_t)(1u << (slot % 8));
-    if (on) map[slot / 8] |= bit;
-    else map[slot / 8] &= (uint8_t)~bit;
-    if (sodium_is_zero(map, sizeof(map))) return !smp_storage_exists(CLR_KEY) || smp_storage_delete(CLR_KEY) == ESP_OK;
-    return smp_storage_save_blob_sync(CLR_KEY, map, sizeof(map)) == ESP_OK;
+    if (on) s_clr[step][slot / 8] |= bit;
+    else s_clr[step][slot / 8] &= (uint8_t)~bit;
 }
+static bool clr_save(void)
+{
+    s_clr_any = !sodium_is_zero((const uint8_t *)s_clr, sizeof(s_clr));
+    if (!s_clr_any) return !smp_storage_exists(CLR_KEY) || smp_storage_delete(CLR_KEY) == ESP_OK;
+    return smp_storage_save_blob_sync(CLR_KEY, s_clr, sizeof(s_clr)) == ESP_OK;
+}
+/* the step is done, or it is done again */
+static bool clr_done(int step, int slot)
+{
+    clr_set(step, slot, false);
+    if (clr_save()) return true;
+    clr_set(step, slot, true);
+    s_clr_any = true;
+    return false;
+}
+
+#if CONFIG_SIMPLEGO_FILES
+static bool look_nothing(history_message_t *m, void *ctx)
+{
+    (void)m; (void)ctx;
+    return false;
+}
+/* a file's message came after the clearing (or the card does not say) */
+static bool line_there(int slot, const char *msg_id)
+{
+    return smp_history_update_by_id((uint8_t)slot, msg_id, look_nothing, NULL) != ESP_ERR_NOT_FOUND;
+}
+#endif
 
 /* the messages, their sealed file and key, what waits to be sent and the
  * timers of disappearing ones; the contact, its ratchet, its Space links
  * and the files in the Vault stay; a file that is only in this chat goes
- * (Phone 37) */
+ * (Phone 37). True: nothing is left to do. */
+static bool clear_steps(int slot)
+{
+    if (clr_is(CLR_WAITING, slot)) {
+        smp_history_hold((uint8_t)slot, true);
+        timed_slot_gone(slot);
+        outbox_delete(slot);
+        if (!clr_done(CLR_WAITING, slot)) return false;
+    }
+    if (clr_is(CLR_CHAT, slot)) {
+        smp_history_hold((uint8_t)slot, true);
+        if (smp_history_delete((uint8_t)slot) != ESP_OK || !clr_done(CLR_CHAT, slot)) return false;
+        smp_history_hold((uint8_t)slot, false);
+        ESP_LOGI(TAG, "contact [%d]: history cleared", slot);
+    }
+#if CONFIG_SIMPLEGO_FILES
+    if (clr_is(CLR_FILES, slot) && (sg_files_chat_cleared(slot, line_there) != SG_FILES_OK)) return false;
+#endif
+    return !clr_is(CLR_FILES, slot) || clr_done(CLR_FILES, slot);
+}
+
 static bool chat_clear(int slot)
 {
-    if (!clear_mark(slot, true)) {
+    for (int i = 0; i < CLR_STEPS; i++) clr_set(i, slot, true);
+    if (!clr_save()) {
+        for (int i = 0; i < CLR_STEPS; i++) clr_set(i, slot, false);
+        clr_save();
         ESP_LOGE(TAG, "contact [%d]: history not cleared, the key store did not take it", slot);
         return false;
     }
-    timed_slot_gone(slot);
-    outbox_delete(slot);
-    bool ok = smp_history_delete((uint8_t)slot) == ESP_OK;
-#if CONFIG_SIMPLEGO_FILES
-    if (sg_files_chat_cleared(slot) != SG_FILES_OK) ok = false;
-#endif
-    if (ok) ok = clear_mark(slot, false);
-    ESP_LOGI(TAG, "contact [%d]: history cleared%s", slot, ok ? "" : ", the rest at the next start");
+    if (!clear_steps(slot)) ESP_LOGW(TAG, "contact [%d]: not all of the history is cleared yet", slot);
     return true;
+}
+
+/* true: a chat's messages went */
+static bool clear_again(void)
+{
+    bool changed = false;
+    if (!s_clr_any || esp_timer_get_time() / 1000 < s_clr_next_ms) return false;
+    for (int i = 0; i < 128; i++) {
+        bool chat = clr_is(CLR_CHAT, i) || clr_is(CLR_WAITING, i);
+        if (!chat && !clr_is(CLR_FILES, i)) continue;
+        clear_steps(i);
+        changed |= chat && !clr_is(CLR_CHAT, i);
+    }
+    s_clr_next_ms = esp_timer_get_time() / 1000 + CLR_AGAIN_MS;
+    return changed;
 }
 
 void chat_local_finish(void)
 {
-    uint8_t map[16];
     size_t n = 0;
-    if (smp_storage_load_blob(CLR_KEY, map, sizeof(map), &n) != ESP_OK || n != sizeof(map)) return;
-    for (int i = 0; i < 128; i++) {
-        if (map[i / 8] & (1u << (i % 8))) chat_clear(i);
+    memset(s_clr, 0, sizeof(s_clr));
+    s_clr_any = false;
+    for (int i = 0; i < 128; i++) smp_history_hold((uint8_t)i, false);
+    if (smp_storage_load_blob(CLR_KEY, s_clr, sizeof(s_clr), &n) != ESP_OK || n != sizeof(s_clr)) {
+        memset(s_clr, 0, sizeof(s_clr));
+        return;
     }
+    s_clr_any = true;
+    s_clr_next_ms = 0;
+    clear_again();
+}
+
+void chat_local_forget(int slot)
+{
+    if (slot < 0 || slot >= 128) return;
+    bool any = false;
+    for (int i = 0; i < CLR_STEPS; i++) {
+        any |= clr_is(i, slot);
+        clr_set(i, slot, false);
+    }
+    if (any) clr_save();
+    smp_history_hold((uint8_t)slot, false);
 }
 
 bool chat_local_process(void)
 {
-    bool changed = false;
+    bool changed = clear_again();
     for (;;) {
         op_t op = 0;
         int slot = -1;

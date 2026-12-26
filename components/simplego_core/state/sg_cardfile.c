@@ -196,6 +196,73 @@ bool sg_cardfile_part_finish(const char *main, const char *const *twin, int ntwi
     return remove(spare) == 0;
 }
 
+#define SECTOR 512u
+#define LOST_IN_A_ROW 8         /* sectors: then the rest is out of reach */
+
+bool sg_cardfile_rescue(const char *main, const char *spare, uint32_t *lost)
+{
+    uint32_t size = 0;
+    *lost = 0;
+    if (sg_cardfile_is(main, &size) != 1) return false;
+    FILE *out = fopen(spare, "wb"), *in = NULL;
+    uint8_t *w = heap_caps_malloc(STEP, MALLOC_CAP_SPIRAM);
+    bool ok = out && w;
+    uint32_t p = 0, bad = 0, n = 0;
+    while (ok && p < size && bad < LOST_IN_A_ROW) {
+        /* a file that gave an error once gives nothing more: opened again */
+        if (!in) {
+            in = fopen(main, "rb");
+            if (in && fseek(in, (long)p, SEEK_SET) != 0) {
+                fclose(in);
+                in = NULL;
+            }
+        }
+        size_t want = size - p < STEP ? size - p : STEP;
+        if (bad && want > SECTOR) want = SECTOR;
+        size_t got = in ? fread(w, 1, want, in) : 0;
+        if (got) {
+            /* zeros for what was passed over */
+            static const uint8_t none[64];
+            for (; ok && n < p; n += sizeof(none)) ok = fwrite(none, 1, sizeof(none), out) == sizeof(none);
+            ok = ok && fwrite(w, 1, got, out) == got;
+            p += (uint32_t)got;
+            n = p;
+            bad = 0;
+        }
+        if (got < want) {
+            if (in) fclose(in);
+            in = NULL;
+            uint32_t next = (p / SECTOR + 1) * SECTOR;
+            if (next > size) next = size;
+            *lost += next - p;
+            p = next;
+            bad++;
+        }
+    }
+    if (in) fclose(in);
+    if (ok && n < size) {
+        /* so that what reads it sees that something is missing */
+        static const uint8_t end[3] = { 0xff, 0xff, 0xff };
+        *lost += size - p;
+        ok = fwrite(end, 1, sizeof(end), out) == sizeof(end);
+        n += sizeof(end);
+    }
+    uint8_t e[END_LEN];
+    memcpy(e, s_end, sizeof(s_end));
+    for (int i = 0; i < 4; i++) e[sizeof(s_end) + (size_t)i] = (uint8_t)(n >> (8 * i));
+    ok = ok && fwrite(e, 1, sizeof(e), out) == sizeof(e) && sg_cardfile_sync(out);
+    if (out && fclose(out) != 0) ok = false;
+    if (w) {
+        sodium_memzero(w, STEP);
+        heap_caps_free(w);
+    }
+    if (!ok) {
+        remove(spare);          /* the card does not take this either */
+        return false;
+    }
+    return sg_cardfile_part_finish(main, NULL, 0, spare);
+}
+
 bool sg_cardfile_part(const char *main, const char *const *twin, int ntwin, const char *spare)
 {
     uint32_t n = 0;

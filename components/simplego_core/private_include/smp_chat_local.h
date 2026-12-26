@@ -25,6 +25,10 @@ bool chat_local_process(void);
  *  stopped is done as a whole (Phone 38). App Task or main task. */
 void chat_local_finish(void);
 
+/** The contact of slot goes, with all of it: nothing of a clearing is left
+ *  to do for whoever comes into the slot next. */
+void chat_local_forget(int slot);
+
 /** The core stops (a profile lock): what is queued is dropped, the security
  *  code result is wiped. */
 void chat_local_drop(void);

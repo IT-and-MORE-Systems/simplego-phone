@@ -68,11 +68,17 @@ static uint8_t *sec(uint32_t s, bool make)
 PARTITION VolToPart[FF_VOLUMES] = { { 0, 0 }, { 1, 0 } };
 DSTATUS ff_disk_status(BYTE d) { (void)d; return 0; }
 DSTATUS ff_disk_initialize(BYTE d) { (void)d; return 0; }
+static bool is_bad(uint32_t s)
+{
+    for (int i = 0; i < 4; i++) if (HE->bad_sec[i] && HE->bad_sec[i] == s) return true;
+    return false;
+}
 DRESULT ff_disk_read(BYTE d, BYTE *b, DWORD s, UINT n)
 {
     (void)d;
     if (HE->no_card || HE->card_gone) return RES_ERROR;
     for (UINT i = 0; i < n; i++) {
+        if (is_bad(s + i)) return RES_ERROR;
         const uint8_t *q = sec(s + i, false);
         if (q) memcpy(b + 512 * i, q, 512);
         else memset(b + 512 * i, 0, 512);
@@ -83,6 +89,7 @@ DRESULT ff_disk_write(BYTE d, const BYTE *b, DWORD s, UINT n)
 {
     (void)d;
     if (HE->no_card || HE->card_gone) return RES_ERROR;
+    for (UINT i = 0; i < n; i++) if (is_bad(s + i)) return RES_ERROR;
     for (UINT i = 0; i < n; i++) {
         bool here;
         if (!env_step(STEP_SECTOR, &here)) return RES_ERROR;
@@ -330,6 +337,7 @@ int cut_stat(const char *p, struct stat *st)
     return 0;
 }
 
+int64_t esp_timer_get_time(void) { return HE->now * 1000000; }
 time_t cut_time(time_t *t) { if (t) *t = (time_t)HE->now; return (time_t)HE->now; }
 
 int cut_log(const char *lvl, const char *tag, const char *fmt, ...)
@@ -610,6 +618,33 @@ static bool holds(const uint8_t *b, size_t n, const char *m)
         if (j == k) return true;
     }
     return false;
+}
+
+static uint32_t first_cluster(const char *name83)
+{
+    FIL f;
+    char p[40];
+    snprintf(p, sizeof(p), DATA "/%s", name83);
+    memset(&f, 0, sizeof(f));
+    if (f_open(&f, p, FA_READ) != FR_OK) { printf("no file %s\n", name83); exit(3); }
+    uint32_t c = f.obj.sclust;
+    f_close(&f);
+    return c;
+}
+
+void env_free_chain(const char *name83)
+{
+    for (uint32_t c = first_cluster(name83), nx; c >= 2 && c < 0x0FFFFFF8; c = nx) {
+        nx = fat(c);
+        memset(sec((uint32_t)fs()->fatbase + c / 128, true) + (c % 128) * 4, 0, 4);
+    }
+}
+
+void env_bad_sector(const char *name83, uint32_t off, int which)
+{
+    uint32_t c = first_cluster(name83), per = fs()->csize * 512u;
+    for (; off >= per; off -= per) c = fat(c);
+    HE->bad_sec[which] = (uint32_t)fs()->database + (c - 2) * fs()->csize + off / 512;
 }
 
 int env_scan(const char *marker, char *names, size_t cap)

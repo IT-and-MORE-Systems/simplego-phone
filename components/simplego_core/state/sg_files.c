@@ -614,6 +614,12 @@ static int pair_put(int w, const uint8_t *pt, size_t pl)
         bool ok = false;
         if (sg_platform_storage_lock(5000)) {
             ok = sg_cardfile_put(side ? p.side : p.main, out, total);
+            if (!ok && !side && !side_first) {
+                /* the helper is the good copy, and the file cannot be
+                 * written where it lies: anew, in another place */
+                remove(p.main);
+                ok = sg_cardfile_put(p.main, out, total);
+            }
             /* what is in it must not count one day */
             if (!ok && side && side_first) sg_cardfile_destroy(p.side);
             sg_platform_storage_unlock();
@@ -766,9 +772,11 @@ static int idx_save(void)
  * ------------------------------------------------------------------- */
 
 static uint8_t s_nam_hash[32];          /* of the names last written or read (0: none) */
+static bool s_nam_off;                  /* they could not be read: not written over until the next open */
 
 static int names_save(const idx_t *x)
 {
+    if (s_nam_off) return SG_FILES_ERR_IO;
     wbuf_t w = { 0 };
     put(&w, NAM_MAGIC, 4);
     put_le(&w, 0, 4);                   /* the count, set below */
@@ -818,18 +826,22 @@ static node_t *node_find(uint32_t id);
 static cref_t *cref_find(int slot, const char *msg_id);
 
 /* the long names back into the index just loaded, each where the index
- * still has its shortened form. False: the card did not answer. */
-static bool names_load(void)
+ * still has its shortened form */
+static void names_load(void)
 {
     uint8_t *pt = NULL;
     size_t pl = 0;
     int rc = pair_get(P_NAM, &pt, &pl);
-    if (rc == -2) return false;
+    if (rc == -2) {
+        FLOGW("the card does not give the long names, the short ones are shown");
+        s_nam_off = true;
+        return;
+    }
     if (rc != 1) {
         if (rc < 0) FLOGW("long names not read");
         /* what is left there goes with the next save */
         if (rc < 0) memset(s_nam_hash, 0xff, sizeof(s_nam_hash));
-        return true;
+        return;
     }
     crypto_hash_sha256(s_nam_hash, pt, pl);
     rbuf_t r = { .b = pt, .len = pl };
@@ -869,7 +881,6 @@ static bool names_load(void)
     sodium_memzero(pt, pl);
     free(pt);
     (void)taken;
-    return true;
 }
 
 /* ---------------------------------------------------------------------
@@ -1390,12 +1401,7 @@ int sg_files_open(void)
         rc = 0;
     }
     s_x = x;
-    if (rc == 1 && !names_load()) {     /* Phone 24d: the names longer than the index holds */
-        idx_free(s_x);
-        s_x = NULL;
-        mx_give();
-        return SG_FILES_ERR_IO;
-    }
+    if (rc == 1) names_load();          /* Phone 24d: the names longer than the index holds */
     /* Phone 24e: an index without the flag (a new one, or one an older
      * firmware started) may have lost files the ledger lists */
     s_rec_due = !(s_x->flags & IDX_LEDGER);
@@ -1436,6 +1442,7 @@ void sg_files_close(void)
     lost_free();                        /* Phone 24e */
     memset(s_pair, 0, sizeof(s_pair));
     sodium_memzero(s_nam_hash, sizeof(s_nam_hash));
+    s_nam_off = false;
     s_rec_due = false;
     sg_vault_close();
     mx_give();
@@ -3125,12 +3132,12 @@ int sg_files_chat_link_sent(int slot, const char *msg_id, uint32_t item, const c
     return rc;
 }
 
-int sg_files_chat_cleared(int slot)
+int sg_files_chat_cleared(int slot, bool (*there)(int slot, const char *msg_id))
 {
     if (!enter()) return SG_FILES_ERR_CLOSED;
     for (uint32_t i = 0; i < s_x->nrefs;) {
         cref_t *c = &s_x->refs[i];
-        if (c->slot != (uint8_t)slot) {
+        if (c->slot != (uint8_t)slot || (there && there(slot, c->msg_id))) {
             i++;
         } else if (c->item && c->kind == SG_XFTP_KIND_VIDEO && node_find(c->item)) {
             /* its preview is the vault item's (sg_files_chat_remove) */
