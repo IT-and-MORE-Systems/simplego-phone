@@ -945,6 +945,10 @@ static void test_files(void)
 
     /* own files: the index and every stored file */
     char own[64][13];
+    /* Phone 38: before the first recovery the ledger may name files the index
+     * lacks: then not all are known, and a clean-up has to wait */
+    CHECK(sg_files_own_files(own, 64) == -1, "files: before the first recovery the own files are not all known");
+    sg_files_recover("Recovered", NULL, NULL, NULL, NULL);
     int no = sg_files_own_files(own, 64);
     nf = dir_files(NULL, NULL);
     int found = 0;
@@ -1648,6 +1652,7 @@ static void test_names(void)
               "names: a stale long name is not taken");
     }
     char ownf[64][13];
+    sg_files_recover("Recovered", NULL, NULL, NULL, NULL);
     int no = sg_files_own_files(ownf, 64), has = 0;
     for (int i = 0; i < no; i++) has += strcmp(ownf[i], nam) == 0;
     CHECK(has == 1, "names: files.nam is one of the profile's own files");

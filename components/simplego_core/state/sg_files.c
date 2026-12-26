@@ -1489,6 +1489,16 @@ int sg_files_set_auto_copy(bool on)
     return rc;
 }
 
+/* the index was started anew, and the ledger may name files it lacks */
+static bool files_missing(void)
+{
+    pair_path_t p;
+    int w = 0;
+    while (w < PAIRS && strcmp(PAIR[w].ext, "led") != 0) w++;
+    if (!sg_files_recover_due() || w == PAIRS || !pair_paths(w, &p)) return false;
+    return sg_cardfile_is(p.main, NULL) != 0 || sg_cardfile_is(p.side, NULL) != 0;
+}
+
 int sg_files_own_files(char (*out)[13], int cap)
 {
     int n = 0;
@@ -1514,7 +1524,7 @@ int sg_files_own_files(char (*out)[13], int cap)
     mx_give();
     /* Phone 38: an index that is not there, or was started anew and lacks
      * files that recovery may still find, does not name all of ours */
-    return known && !sg_files_recover_due() ? n : -1;
+    return known && !files_missing() ? n : -1;
 }
 
 /* ---------------------------------------------------------------------

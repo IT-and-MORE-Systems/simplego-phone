@@ -50,7 +50,9 @@ int sg_profile_file_open(const char *name83, const uint8_t *in, size_t in_len, v
 int sg_profile_store_key(uint64_t id, uint8_t key[32]);
 
 /** The store's and the file index's own files (8.3 names) into out, at
- *  most cap; returns the count (sg_files.c, for the cleanup). */
+ *  most cap; returns the count (sg_files.c, for the cleanup). Phone 38: -1
+ *  while not all of them are known: the index does not read, or a recovery
+ *  is still looking for files it lost. */
 int sg_files_own_files(char (*out)[13], int cap);
 
 /** Migration of plaintext state into the open profile (smp_storage.c and
@@ -58,7 +60,7 @@ int sg_files_own_files(char (*out)[13], int cap);
 void sg_profile_migrate_history_files(void);
 
 /** The vault's own note files (8.3 names) into out, at most cap; returns
- *  the count (sg_vault.c). */
+ *  the count (sg_vault.c), -1 if the list of notes does not read. */
 int sg_vault_own_files(char (*out)[13], int cap);
 
 /** Test builds (CONFIG_SIMPLEGO_TEST_LINK_PASTE): the console's "ks ..."

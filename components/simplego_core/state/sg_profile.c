@@ -1481,7 +1481,6 @@ static bool cleanup_files(void)
     n_own += k > 0 ? k : 0;
 #endif
     if (k < 0) {
-        ESP_LOGW(TAG, "cleanup: our own files are not known, none is removed");
         if (own) heap_caps_free(own);
         heap_caps_free(files);
         return false;
@@ -1555,7 +1554,13 @@ static void cleanup_task(void *arg)
     /* after the profile has loaded */
     for (int i = 0; i < 30 && !s_cleanup_stop; i++) vTaskDelay(pdMS_TO_TICKS(100));
     if (!s_cleanup_stop) cleanup_records();
-    bool done = !s_cleanup_stop && cleanup_files();
+    /* a recovery of lost files may still be on its way (up to 10 minutes) */
+    bool done = false;
+    for (int i = 0; i < 300 && !s_cleanup_stop && !done; i++) {
+        if (i == 1) TEST_LOGI("cleanup: the open profile's own files are not known yet, %s", "none is removed");
+        for (int k = 0; i && k < 20 && !s_cleanup_stop; k++) vTaskDelay(pdMS_TO_TICKS(100));
+        if (!s_cleanup_stop) done = cleanup_files();
+    }
     if (!s_cleanup_stop && done) {
         smp_storage_delete(CLEANUP_REC);
         s_cleanup_pending = false;
