@@ -105,6 +105,8 @@ bool smp_tasks_stopping(void)
 
 static sg_note_info_t s_notes[3];
 static int s_nnotes;
+void sg_vault_settle(void) {}           /* sg_vault.c: the power cut test has it */
+void sg_vault_close(void) {}
 int sg_vault_list(sg_note_info_t *out, int cap)
 {
     int n = s_nnotes < cap ? s_nnotes : cap;

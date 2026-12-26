@@ -1166,7 +1166,7 @@ static void cleanup_files(void)
     }
     /* ours: the history files of every contact slot, the vault's notes,
      * the file index and every stored file */
-    enum { EXTS = 5, MAX_OWN = 128 * EXTS + 256 + 10 + SG_FILES_BLOBS_MAX };    /* the notes; the index's three files with their helpers */
+    enum { EXTS = 5, MAX_OWN = 128 * EXTS + 256 + 1 + 10 + SG_FILES_BLOBS_MAX };    /* the notes and their helper; the index's three files with theirs */
     char (*own)[13] = heap_caps_calloc(MAX_OWN, 13, MALLOC_CAP_SPIRAM);
     int n_own = 0;
     static const char *const ext[EXTS] = { "bin", "old", "tmp", "jnl", "spr" };    /* smp_history.c */

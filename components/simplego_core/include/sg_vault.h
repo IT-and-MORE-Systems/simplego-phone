@@ -56,6 +56,12 @@ int sg_vault_write(uint32_t *id, const char *title, const char *text);
  *  0 or -1. */
 int sg_vault_delete(uint32_t id);
 
+/* Phone 38, for sg_files.c: after the index was opened, what a power cut
+ * left between a note's file, its id and its item is put right; before the
+ * profile goes, what is known about that is forgotten. */
+void sg_vault_settle(void);
+void sg_vault_close(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1331,6 +1331,7 @@ static void migrate_notes(void)
     if (!notes) return;
     int n = sg_vault_list(notes, SG_VAULT_MAX_NOTES);
     for (int i = 0; i < n && idx_room(s_x, 0, 1, 0); i++) {
+        if (sg_files_note_has(notes[i].id)) continue;
         node_t *nd = &s_x->nodes[s_x->nnodes++];
         memset(nd, 0, sizeof(*nd));
         nd->id = new_id();
@@ -1420,6 +1421,8 @@ int sg_files_open(void)
         purge(false);
         idx_save();
     }
+    /* Phone 38: a note a power cut left between its file and its item */
+    sg_vault_settle();
     mx_give();
     return SG_FILES_OK;
 }
@@ -1434,6 +1437,7 @@ void sg_files_close(void)
     memset(s_pair, 0, sizeof(s_pair));
     sodium_memzero(s_nam_hash, sizeof(s_nam_hash));
     s_rec_due = false;
+    sg_vault_close();
     mx_give();
 }
 
@@ -2722,9 +2726,24 @@ int sg_files_note_put(uint32_t note, const char *title, int64_t edited, uint32_t
     return rc;
 }
 
-void sg_files_note_gone(uint32_t note)
+bool sg_files_note_has(uint32_t note)
 {
-    if (!enter()) return;
+    if (!enter()) return true;
+    bool has = false;
+    for (uint32_t i = 0; i < s_x->nnodes && !has; i++) {
+        const node_t *n = &s_x->nodes[i];
+        has = !n->folder && n->area == SG_AREA_NOTES && n->note == note;
+    }
+    mx_give();
+    return has;
+}
+
+void sg_files_hold(void) { mx_take(); }
+void sg_files_release(void) { mx_give(); }
+
+int sg_files_note_gone(uint32_t note)
+{
+    if (!enter()) return SG_FILES_ERR_CLOSED;
     bool any = false;
     for (uint32_t i = 0; i < s_x->nnodes;) {
         node_t *n = &s_x->nodes[i];
@@ -2735,8 +2754,9 @@ void sg_files_note_gone(uint32_t note)
             i++;
         }
     }
-    if (any) idx_save();
+    int rc = any ? idx_save() : SG_FILES_OK;
     mx_give();
+    return rc;
 }
 
 /* ---------------------------------------------------------------------

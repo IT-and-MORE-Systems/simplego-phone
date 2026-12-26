@@ -265,7 +265,7 @@ static void p_note(int m)
 }
 static void p_note_new(int m) { (void)m; uint32_t id = 0; sg_vault_write(&id, "Other note", "stays as it is"); T->item0 = id; T->note = 0; }
 static void op_note_new(void) { uint32_t id = 0; sg_vault_write(&id, "New note", NOTE_NEW); }
-static void op_note_change(void) { uint32_t id = T->note; sg_vault_write(&id, "Title", NOTE_NEW); }
+static void op_note_change(void) { uint32_t id = T->note; sg_vault_write(&id, "Another title", NOTE_NEW); }
 static void op_note_delete(void) { sg_vault_delete(T->note); }
 
 /* the notes and the Vault's list agree, each opens, with its old or its new text */
@@ -280,6 +280,9 @@ static int notes_check(char *why, size_t cap, bool must, bool may_go)
         char ti[SG_NOTE_TITLE_MAX];
         if (sg_vault_read(f[i].note, ti, sizeof(ti), tx, SG_NOTE_TEXT_MAX, NULL) != 0) {
             snprintf(why, cap, "the note \"%s\" is listed and does not open", f[i].name);
+            rc = 1;
+        } else if (strcmp(ti, f[i].name) != 0) {
+            snprintf(why, cap, "the note \"%s\" is listed as \"%s\"", ti, f[i].name);
             rc = 1;
         } else if (strcmp(ti, "Other note") == 0) {
             other = strcmp(tx, "stays as it is") == 0;

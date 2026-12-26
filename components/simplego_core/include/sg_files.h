@@ -293,7 +293,12 @@ void sg_files_reader_close(sg_files_reader_t *r);
 
 /* Notes (sg_vault.c): an item per note, in parent when it is new. */
 int sg_files_note_put(uint32_t note, const char *title, int64_t edited, uint32_t parent);
-void sg_files_note_gone(uint32_t note);
+int sg_files_note_gone(uint32_t note);
+/* Phone 38: the note has an item (true also when the index is closed); the
+ * index's mutex, held over the steps of a note's change. */
+bool sg_files_note_has(uint32_t note);
+void sg_files_hold(void);
+void sg_files_release(void);
 
 /*----------------------------------------------------------------------------
  * Attachments in chats
