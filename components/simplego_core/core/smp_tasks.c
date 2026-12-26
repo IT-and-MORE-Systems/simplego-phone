@@ -2520,7 +2520,10 @@ static void app_local_work(void)
     history_remove_queued();
     /* a disappearing message's file goes with it: not before the file
      * index is there (Phone 19i) */
-    if (s_chats_loaded) timed_tick();
+    if (s_chats_loaded) {
+        timed_tick();
+        timed_scan();                /* Phone 38: a lost list of them is made again */
+    }
     if (s_history_load_pending >= 0) {
         int slot = s_history_load_pending;
         s_history_load_pending = -1;
@@ -2558,7 +2561,6 @@ static void app_save_contacts(void)
 static void app_pending_delete(void)
 {
     contact_delete_pending();        /* Phone 38: contacts the user deleted */
-    timed_scan();                    /* and a lost list of disappearing messages is made again */
     /* Session 48: NVS cleanup for aborted pending contact.
      * Memory deactivation already happened in smp_abort_pending_contact().
      * This just cleans up the NVS keys (requires Internal SRAM stack). */

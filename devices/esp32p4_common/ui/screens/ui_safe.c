@@ -20,8 +20,10 @@
 
 static const char *TAG = "UI_SAFE";
 
-/* text: secondary; warn: in the warning tone (S_COUNT: none) */
-static void page(ui_str_t title_id, ui_str_t text_id, ui_str_t warn_id)
+/* text: secondary; warn: in the warning tone (S_COUNT: none). above: over
+ * the lock, which is still there right after an unlock, and which gets no
+ * touch any more */
+static void page(ui_str_t title_id, ui_str_t text_id, ui_str_t warn_id, bool above)
 {
     lvgl_port_lock(0);
     ui_lang_load();
@@ -33,7 +35,10 @@ static void page(ui_str_t title_id, ui_str_t text_id, ui_str_t warn_id)
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(scr, false);
 
-    lv_obj_t *col = ui_box(scr);
+    lv_obj_t *col = ui_box(above ? lv_layer_top() : scr);
+    lv_obj_set_style_bg_color(col, UI_COL(UI_C_BACKGROUND), 0);
+    lv_obj_set_style_bg_opa(col, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(col, true);
     lv_obj_set_size(col, UI_W, UI_H);
     lv_obj_set_pos(col, 0, 0);
     lv_obj_set_style_pad_hor(col, 32, 0);
@@ -54,7 +59,7 @@ static void page(ui_str_t title_id, ui_str_t text_id, ui_str_t warn_id)
 
 void ui_safe_state_show(void)
 {
-    page(S_SAFE_TITLE, S_SAFE_TEXT1, S_SAFE_TEXT2);
+    page(S_SAFE_TITLE, S_SAFE_TEXT1, S_SAFE_TEXT2, false);
     ESP_LOGW(TAG, "safe state screen shown");
 }
 
@@ -62,6 +67,6 @@ void ui_safe_state_show(void)
  * device's software and no button: nothing here may delete anything. */
 void ui_storage_unreadable_show(void)
 {
-    page(S_UNREADABLE_TITLE, S_UNREADABLE_TEXT, S_COUNT);
+    page(S_UNREADABLE_TITLE, S_UNREADABLE_TEXT, S_COUNT, true);
     ESP_LOGW(TAG, "storage screen shown");
 }
