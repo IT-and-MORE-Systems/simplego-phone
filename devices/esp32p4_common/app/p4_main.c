@@ -208,6 +208,7 @@ static esp_err_t nvs_init(void)
 {
     esp_err_t err = nvs_flash_init();
     for (int i = 0; i < 2 && err != ESP_OK; i++) {
+        sg_profile_nvs_failed();
         vTaskDelay(pdMS_TO_TICKS(50));
         err = nvs_flash_init();
     }
@@ -309,6 +310,7 @@ void app_main(void)
      * still in one piece, only when Tor is to run (the stored mode is
      * TOR_STRICT); in DIRECT nothing is reserved */
     tr = esp_timer_get_time();
+    if (p4_tor_linked()) nvs_init();    /* the mode is in it; here an error is noticed */
     if (p4_tor_region_reserve())
         ESP_LOGI(TAG, "Tor region: reserved %u KB in %lld ms", (unsigned)(P4_TOR_REGION_BYTES / 1024),
                  (long long)((esp_timer_get_time() - tr) / 1000));

@@ -150,6 +150,8 @@ static bool s_ks_valid;
 static uint32_t s_ks_seq;
 static int s_ks_sector = -1;           /* partition sector of the valid copy */
 static bool s_ks_blank;                /* both places were read and hold nothing at all */
+static bool s_ks_failed;               /* a read of the partition failed in this start */
+static bool s_nvs_failed;              /* the NVS did not start at the first try */
 static const esp_partition_t *s_part;
 
 static bool s_open;
@@ -254,11 +256,18 @@ static bool all_ff(const uint8_t *b, size_t n)
     return true;
 }
 
+static esp_err_t part_read(size_t off, void *b, size_t n)
+{
+    esp_err_t e = esp_partition_read(s_part, off, b, n);
+    if (e != ESP_OK) s_ks_failed = true;
+    return e;
+}
+
 static place_t sector_blank(int i)
 {
     uint8_t b[256];
     for (size_t o = 0; o < KS_SECTOR; o += sizeof(b)) {
-        if (esp_partition_read(s_part, (size_t)i * KS_SECTOR + o, b, sizeof(b)) != ESP_OK) return PLACE_ERR;
+        if (part_read((size_t)i * KS_SECTOR + o, b, sizeof(b)) != ESP_OK) return PLACE_ERR;
         if (!all_ff(b, sizeof(b))) return PLACE_BAD;
     }
     return PLACE_BLANK;
@@ -269,7 +278,7 @@ static place_t place_read(int i, ks_frame_t *f)
     place_t st = PLACE_ERR;
     for (int t = 0; t < READ_TRIES && st != PLACE_GOOD; t++) {
         if (s_part) {
-            if (esp_partition_read(s_part, (size_t)i * KS_SECTOR, f, sizeof(*f)) != ESP_OK) st = PLACE_ERR;
+            if (part_read((size_t)i * KS_SECTOR, f, sizeof(*f)) != ESP_OK) st = PLACE_ERR;
             else st = frame_ok(f) ? PLACE_GOOD : PLACE_BAD;
             continue;
         }
@@ -286,7 +295,7 @@ static place_t side_read(int i, ks_side_t *x)
     if (!s_part) return PLACE_BLANK;
     place_t st = PLACE_ERR;
     for (int t = 0; t < READ_TRIES && st != PLACE_GOOD; t++) {
-        if (esp_partition_read(s_part, (size_t)i * KS_SECTOR + KS_SIDE_OFF, x, sizeof(*x)) != ESP_OK) st = PLACE_ERR;
+        if (part_read((size_t)i * KS_SECTOR + KS_SIDE_OFF, x, sizeof(*x)) != ESP_OK) st = PLACE_ERR;
         else st = side_ok(x) ? PLACE_GOOD : all_ff((const uint8_t *)x, sizeof(*x)) ? PLACE_BLANK : PLACE_BAD;
     }
     return st;
@@ -503,12 +512,63 @@ static bool making(void)
     return smp_storage_load_blob(MAKING_KEY, &v, 1, &len) == ESP_OK && len == 1 && v == 1;
 }
 
+/* Our mark at the beginning of a store or of what stands beside it, also a
+ * damaged one: two of its four bytes, or three quarters of its bits, or a
+ * half erased one (an erase only sets bits). About one in seventy boards with
+ * random other bytes looks like that, too: it is then erased by hand. */
+static bool mark_left(const char m[4], const char *mark)
+{
+    int same = 0, wrong = 0;
+    bool ones = true, ff = true;
+    for (int i = 0; i < 4; i++) {
+        uint8_t b = (uint8_t)m[i], k = (uint8_t)mark[i];
+        same += b == k;
+        for (uint8_t d = b ^ k; d; d &= (uint8_t)(d - 1)) wrong++;
+        ones = ones && (b & k) == k;
+        ff = ff && b == 0xff;
+    }
+    return !ff && (same >= 2 || wrong <= 8 || ones);
+}
+
+/* What lies in the two sectors was never ours: both were read whole and
+ * without an error, and neither carries a mark of ours. A store whose mark
+ * alone is gone is told by its checksum. (Another firmware was on the board:
+ * the partition lies where that one had something else.) */
+static bool sectors_foreign(void)
+{
+    if (!s_part) return false;
+    for (int i = 0; i < 2; i++) {
+        const size_t at = (size_t)i * KS_SECTOR;
+        uint8_t b[256];
+        for (size_t o = 0; o < KS_SECTOR; o += sizeof(b)) part_read(at + o, b, sizeof(b));
+        ks_frame_t f;
+        ks_side_t x;
+        if (part_read(at, &f, sizeof(f)) != ESP_OK || part_read(at + KS_SIDE_OFF, &x, sizeof(x)) != ESP_OK) return false;
+        bool ours = mark_left(f.ks.magic, KS_MAGIC) || mark_left(x.magic, KS_SIDE_MAGIC);
+        memcpy(f.ks.magic, KS_MAGIC, 4);
+        f.ks.version = KS_VERSION;
+        memcpy(x.magic, KS_SIDE_MAGIC, 4);
+        x.version = 1;
+        ours = ours || frame_ok(&f) || side_ok(&x);
+        sodium_memzero(&x, sizeof(x));
+        if (ours) return false;
+    }
+    return !s_ks_failed;
+}
+
 /* Every trace says that nobody ever used this device: no key store in
- * either place, no device secret, no record of a profile. */
+ * either place, no device secret, no record of a profile. Bytes of another
+ * firmware count as no key store only when the NVS came up and holds nothing
+ * of ours at all, not even a device key. Nothing is erased for it here:
+ * the first key store is written over them (ks_create). */
+void sg_profile_nvs_failed(void) { s_nvs_failed = true; }
+
 static bool device_is_new(void)
 {
     if (smp_storage_rec_count() != 0) return false;
-    return making() || (s_ks_blank && dsec_find() == 0);
+    if (making()) return true;
+    if (s_ks_blank) return dsec_find() == 0;
+    return !s_nvs_failed && smp_storage_dev_count() == 0 && sectors_foreign();
 }
 
 /* The store cannot be read: was the calculator the lock? Whatever says so

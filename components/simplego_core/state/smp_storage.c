@@ -725,14 +725,17 @@ esp_err_t smp_storage_save_blob_sync(const char *key, const void *data, size_t l
     return save_with(j_sync, key, data, len);
 }
 
-int smp_storage_rec_count(void)
+static int ns_count(const char *ns)
 {
     if (!storage.nvs_ready) return -1;
     nvs_iterator_t it = NULL;
-    esp_err_t ret = nvs_entry_find(NVS_DEFAULT_PART_NAME, SG_PROFILE_REC_NS, NVS_TYPE_ANY, &it);
+    esp_err_t ret = nvs_entry_find(NVS_DEFAULT_PART_NAME, ns, NVS_TYPE_ANY, &it);
     nvs_release_iterator(it);
     return ret == ESP_OK ? 1 : ret == ESP_ERR_NVS_NOT_FOUND ? 0 : -1;
 }
+
+int smp_storage_rec_count(void) { return ns_count(SG_PROFILE_REC_NS); }
+int smp_storage_dev_count(void) { return ns_count(SMP_STORAGE_NVS_NAMESPACE); }
 
 esp_err_t smp_storage_rec_raw_set(const char *stored, const void *v, size_t len)
 {

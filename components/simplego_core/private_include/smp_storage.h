@@ -170,6 +170,9 @@ esp_err_t smp_storage_rec_raw_erase(const char *stored);
 int smp_storage_rec_list(char (**names)[16]);
 /** Is there any profile's record? 0: none, 1: yes, -1: not known */
 int smp_storage_rec_count(void);
+/** The same for the plain entries beside them (namespace "simplego"): device
+ *  secret, kind of the lock, transport mode, every other device key */
+int smp_storage_dev_count(void);
 
 /** Plaintext blobs of an older firmware in "simplego" (migration) */
 int smp_storage_plain_list(char (**names)[16]);

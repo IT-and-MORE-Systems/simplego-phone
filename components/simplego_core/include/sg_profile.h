@@ -79,11 +79,19 @@ typedef enum {
  *  calculator the profile opens here.
  *
  *  Phone 38: a device is new only when every trace says so: both places of
- *  the key store blank, no device secret, no record of a profile. What
+ *  the key store blank, no device secret, no record of a profile. Bytes of
+ *  another firmware in the key partition count as blank only if both sectors
+ *  were read without an error, carry no mark of ours, not even a damaged
+ *  one, and the NVS started without an error and holds nothing of ours. What
  *  cannot be read is not empty: then this returns SG_PROFILE_UNREADABLE, or
  *  SG_PROFILE_LOCKED where the calculator was the lock (it stands there and
  *  opens nothing until the store answers again). */
 sg_profile_boot_t sg_profile_boot(void);
+
+/** Before the two calls above and below: nvs_flash_init failed in this start,
+ *  also if a later try worked. Bytes of another firmware in the key
+ *  partition then do not count as a new device. */
+void sg_profile_nvs_failed(void);
 
 /** What opens the device, from the key store's header; works before
  *  sg_profile_boot() (the device decides on its first screen) and, while

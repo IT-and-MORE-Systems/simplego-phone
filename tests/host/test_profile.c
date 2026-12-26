@@ -108,7 +108,7 @@ static kv_t *kv(const char *k, bool make)
 }
 static bool dev_key(const char *k)
 {
-    static const char *const d[] = { DEV_SECRET_KEY, PIN_WRONG_KEY, KIND_KEY, MAKING_KEY, "ks", "ks2", "dev_s2" };
+    static const char *const d[] = { DEV_SECRET_KEY, PIN_WRONG_KEY, KIND_KEY, MAKING_KEY, "ks", "ks2", "dev_s2", "tr_mode", "tz_offset" };
     for (size_t i = 0; i < sizeof(d) / sizeof(d[0]); i++) if (!strcmp(k, d[i])) return true;
     return false;
 }
@@ -126,12 +126,15 @@ static int s_load_err;                  /* the NVS does not answer */
 static int s_loads, s_load_bad = -1;    /* this load fails, for good in this start (the storage has read it again itself) */
 static char s_load_key[17];             /* and with it every load of the same key */
 void smp_storage_replace(const char *k) { (void)k; }
-int smp_storage_rec_count(void)
+static bool s_nvs_down;                 /* nvs_flash_init did not come up */
+static int count(bool dev)
 {
-    if (s_load_err) return -1;
-    for (int i = 0; i < 64; i++) if (s_nvs[i].k[0] && !dev_key(s_nvs[i].k)) return 1;
+    if (s_load_err || s_nvs_down) return -1;
+    for (int i = 0; i < 64; i++) if (s_nvs[i].k[0] && dev_key(s_nvs[i].k) == dev) return 1;
     return 0;
 }
+int smp_storage_rec_count(void) { return count(false); }
+int smp_storage_dev_count(void) { return count(true); }
 static int s_settled;
 bool sg_transport_mode_settle(void) { s_settled++; return true; }
 esp_err_t smp_storage_save_blob(const char *k, const void *v, size_t n)
@@ -182,7 +185,6 @@ esp_err_t smp_storage_delete(const char *k)
     if (e) memset(e, 0, sizeof(*e));
     return ESP_OK;
 }
-static bool s_nvs_down;                 /* nvs_flash_init did not come up */
 esp_err_t smp_storage_init(void) { return s_nvs_down ? -1 : ESP_OK; }
 bool smp_storage_sd_available(void) { return false; }
 esp_err_t smp_storage_rec_raw_get(const char *s, uint8_t **o, size_t *l) { (void)s; (void)o; (void)l; return -1; }
@@ -217,7 +219,7 @@ static sg_profile_boot_t restart_as(bool keep_faults)
     s_reads = s_loads = 0;
     s_cleanup_pending = false;
 #ifndef OLD_CODE
-    s_ks_blank = false;
+    s_ks_blank = s_ks_failed = s_nvs_failed = false;
     s_dsec_other = false;
 #endif
     memset(&s_ks, 0, sizeof(s_ks));
@@ -609,6 +611,198 @@ static void two_copies(void)
 }
 #endif
 
+#ifndef OLD_CODE
+/* ---- a board that had another firmware ---- */
+
+enum { PATTERNS = 9 };
+static const char *const PATTERN[PATTERNS] = { "random bytes", "zeros", "an app image", "text", "few bytes, the rest blank", "the first sector only",
+                                               "the second sector only", "an ESP-IDF NVS page", "bytes behind the store's place only" };
+static void foreign_put(int p)
+{
+    memset(s_flash, 0xff, sizeof(s_flash));
+    for (size_t i = 0; i < sizeof(s_flash); i++) {
+        uint8_t b = (uint8_t)((i * 2654435761u) >> 11 ^ (i * 97u >> 3) ^ 0x3c);
+        if (p == 0) s_flash[i] = b;
+        else if (p == 1) s_flash[i] = 0;
+        else if (p == 2) s_flash[i] = i % KS_SECTOR < 4 ? "\xe9\x05\x02\x2f"[i % KS_SECTOR] : (uint8_t)(b & 0x73);
+        else if (p == 3) s_flash[i] = (uint8_t)"The quick brown fox jumps over the lazy dog. "[i % 45];
+        else if (p == 4) { if (i % KS_SECTOR < 64) s_flash[i] = b; }
+        else if (p == 5) { if (i < KS_SECTOR) s_flash[i] = b; }
+        else if (p == 6) { if (i >= KS_SECTOR) s_flash[i] = b; }
+        else if (p == 7) { if (i % KS_SECTOR < 32) s_flash[i] = (uint8_t)"\xfe\xff\xff\xff\x07\x00\x00\x00\xfe"[i % KS_SECTOR < 9 ? i % KS_SECTOR : 1]; else if (i % KS_SECTOR < 900) s_flash[i] = b; }
+        else if (i % KS_SECTOR > 3000 && i % KS_SECTOR < 3100) s_flash[i] = b;
+    }
+    memset(s_nvs, 0, sizeof(s_nvs));
+}
+static void keep_state(void)
+{
+    memcpy(s_fl0, s_flash, sizeof(s_flash));
+    memcpy(s_nv0, s_nvs, sizeof(s_nvs));
+}
+static bool untouched(void) { return !memcmp(s_fl0, s_flash, sizeof(s_flash)) && !memcmp(s_nv0, s_nvs, sizeof(s_nvs)); }
+/* a start that leaves everything as it is and shows the page */
+static bool strict(bool keep_faults)
+{
+    keep_state();
+    bool r = restart_as(keep_faults) == SG_PROFILE_UNREADABLE && !s_open && untouched();
+    return r && sg_profile_lock_kind() == SG_LOCK_KIND_UNREADABLE && untouched();
+}
+
+static void foreign(void)
+{
+    int bad = 0;
+    for (int p = 0; p < PATTERNS; p++) {
+        foreign_put(p);
+        bool r = restart() == SG_PROFILE_OPEN && both_same() && sg_profile_lock_kind() == SG_LOCK_KIND_NONE;
+        memcpy(s_mine, s_pmk, 32);
+        r = r && opens(NULL) && sg_profile_pin_set(LOCK[1]) == 0 && opens(LOCK[1]);
+        if (!r) printf("     %s\n", PATTERN[p]);
+        bad += !r;
+    }
+    CHECK(!bad, "other bytes in the key partition, nothing of ours in the NVS: a new device, %d kinds of bytes", PATTERNS);
+
+    static const char *const TRACE[] = { "dev_s", "dev_s2", KIND_KEY, "tr_mode", PIN_WRONG_KEY, "ks", "r0123456789abcd" };
+    bad = 0;
+    for (int p = 0; p < PATTERNS; p++) {
+        for (size_t t = 0; t < sizeof(TRACE) / sizeof(TRACE[0]); t++) {
+            foreign_put(p);
+            uint8_t v[32] = { 1 };
+            smp_storage_rec_raw_set(TRACE[t], v, sizeof(v));
+            bool r = strict(false);
+            if (!r) printf("     %s with %s\n", PATTERN[p], TRACE[t]);
+            bad += !r;
+        }
+    }
+    CHECK(!bad, "with one single trace in the NVS (%d of them, one a sealed record): the page, nothing written", (int)(sizeof(TRACE) / sizeof(TRACE[0])));
+
+    /* ks_new: a first start that a power cut ended; not with a record beside it */
+    foreign_put(0);
+    uint8_t one = 1;
+    smp_storage_rec_raw_set(MAKING_KEY, &one, 1);
+    bool again = restart() == SG_PROFILE_OPEN && both_same() && !kv(MAKING_KEY, false);
+    foreign_put(0);
+    smp_storage_rec_raw_set(MAKING_KEY, &one, 1);
+    smp_storage_rec_raw_set("r0123456789abcd", s_pmk, 32);
+    CHECK(again && strict(false), "the note of an interrupted first start alone: it is begun again; with a sealed record: the page");
+    int cut = 0;
+    bad = 0;
+    for (; cut < 60; cut++) {
+        foreign_put(0);
+        s_ks_valid = false; s_ks_seq = 0; s_ks_sector = -1; s_ks_blank = s_ks_failed = s_nvs_failed = false;
+        sg_profile_wipe();
+        s_dead = false; s_ops = 0; s_cut = cut;
+        sg_profile_boot();
+        bool over = !s_dead;
+        bad += restart() != SG_PROFILE_OPEN || !both_same() || kv(MAKING_KEY, false) != NULL;
+        if (over) break;
+    }
+    CHECK(!bad && cut > 5 && cut < 60, "that first start, cut at each of %d steps: a new device after it", cut);
+
+    /* a read that fails: not for this start */
+    bad = 0;
+    int before = 0, after = 0;          /* reads before it is decided, and those that check what was written */
+    for (int i = 0; i < 400; i++) {
+        foreign_put(0);
+        s_read_bad = i;
+        keep_state();
+        sg_profile_boot_t b = restart_as(true);
+        if (s_reads <= i) break;                /* it never came to this read */
+        if (b == SG_PROFILE_OPEN) {
+            after++;
+            memcpy(s_mine, s_pmk, 32);
+            bad += !opens(NULL);
+            continue;
+        }
+        before++;
+        bad += b != SG_PROFILE_UNREADABLE || !untouched() || after;
+        bad += restart() != SG_PROFILE_OPEN;
+    }
+    CHECK(!bad && before >= 2 * KS_SECTOR / 256 && after > 0, "one of the %d reads before the decision fails: the page and nothing written, "
+          "the next start is a new device; one of the %d after it: the store is written all the same", before, after);
+    bad = 0;
+    for (int s = 0; s < 2; s++) {
+        foreign_put(0);
+        s_bad_sector = s;
+        bad += !strict(true);
+        foreign_put(s == 0 ? 6 : 5);
+        s_bad_sector = s;
+        bad += !strict(true);
+    }
+    CHECK(!bad, "one sector does not answer: the page");
+    foreign_put(0);
+    s_nvs_down = true;
+    bool down = strict(true);
+    foreign_put(0);
+    s_nvs_down = false;
+    s_load_err = ESP_ERR_NO_MEM;
+    bool mute = strict(true);
+    foreign_put(0);
+    restart();                          /* clean statics; it became a new device */
+    foreign_put(0);
+    keep_state();
+    s_ks_valid = false; s_ks_seq = 0; s_ks_sector = -1;
+    sg_profile_wipe();
+    sg_profile_nvs_failed();
+    CHECK(down && mute && sg_profile_boot() == SG_PROFILE_UNREADABLE && untouched(),
+          "the NVS does not start, does not answer, or starts at the second try only: the page");
+
+    /* an old profile whose two sectors are both damaged, the NVS empty: it
+     * could be read again one day, so it is never written over */
+    bad = 0;
+    long n = 0;
+    for (int lock = 0; lock < 3; lock++) {
+        for (int kind = 0; kind < 2; kind++) {                  /* 0: of today, one sector */
+            device(lock, kind == 0, 0);
+            memset(s_nvs, 0, sizeof(s_nvs));
+            for (size_t o = 0; o < sizeof(ks_frame_t) + (kind ? 72 : 0); o++) {
+                size_t at = o < sizeof(ks_frame_t) ? o : KS_SIDE_OFF + o - sizeof(ks_frame_t);
+                size_t other = sizeof(ks_frame_t) - 1 - o % sizeof(ks_frame_t);
+                memcpy(s_flash, s_fl0, sizeof(s_flash));
+                uint8_t keep[sizeof(s_flash)];
+                memcpy(keep, s_flash, sizeof(keep));
+                /* a side alone does not make a store unreadable */
+                s_flash[at] ^= 0x40;
+                s_flash[100] ^= at == 100 ? 0 : 1;
+                if (kind) { s_flash[KS_SECTOR + at] ^= 0x10; s_flash[KS_SECTOR + other] ^= 0x81; }
+                sg_profile_boot_t b = restart();
+                n++;
+                /* with the calculator noted beside the store it stands there */
+                bad += b == SG_PROFILE_OPEN || s_open || kv(DEV_SECRET_KEY, false) != NULL;
+                memcpy(s_fl0, keep, sizeof(keep));
+            }
+        }
+    }
+    CHECK(!bad, "an old profile, both sectors damaged at every byte and the NVS empty (%ld starts): never a new device", n);
+    device(1, false, 0);
+    static const uint8_t GONE[4][4] = { { 0, 0, 0, 0 }, { 0x12, 0x9d, 0xe4, 0xc8 }, { 0x57, 0x6f, 0xcb, 0x39 }, { 'S', 'G', 0, 0 } };
+    bad = 0;
+    for (int g = 0; g < 4; g++) {
+        memcpy(s_flash, s_fl0, sizeof(s_flash));
+        memset(s_nvs, 0, sizeof(s_nvs));
+        for (int s = 0; s < 2; s++) {
+            memcpy(s_flash + s * KS_SECTOR, GONE[g], 4);
+            memcpy(s_flash + s * KS_SECTOR + KS_SIDE_OFF, GONE[g], 4);
+        }
+        uint8_t was[sizeof(s_flash)];
+        memcpy(was, s_fl0, sizeof(was));
+        bad += !strict(false);
+        memcpy(s_fl0, was, sizeof(was));
+    }
+    CHECK(!bad, "only the marks gone, half gone or half erased: still ours, the page");
+    /* the same with its NVS: whatever the sectors hold */
+    bad = 0;
+    for (int p = 0; p < PATTERNS; p++) {
+        device(1, false, 0);
+        uint8_t save[sizeof(s_nvs)];
+        memcpy(save, s_nvs, sizeof(save));
+        foreign_put(p);
+        memcpy(s_nvs, save, sizeof(save));
+        bad += !strict(false);
+    }
+    CHECK(!bad, "a device in use whose key partition holds other bytes: the page");
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (sodium_init() < 0) return 2;
@@ -741,6 +935,7 @@ int main(int argc, char **argv)
     unreadable_all(false);
 #ifndef OLD_CODE
     two_copies();
+    foreign();
 #endif
 
     printf("%d ok, %d failed\n%s\n", s_ok, s_failed, s_failed ? "FAIL" : "PASS");
