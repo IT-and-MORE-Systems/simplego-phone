@@ -136,8 +136,12 @@ bool simplego_core_entropy_safe_state(void);
 
 /** After NVS: the core's storage, the time zone, contact, ratchet,
  *  handshake and reply queue arrays in PSRAM, and the contacts. Returns 0
- *  or -1. */
+ *  or -1, or SIMPLEGO_CORE_UNREADABLE. */
 int simplego_core_load(void);
+
+/** Phone 38: returned by simplego_core_load(): the storage gives no answer
+ *  for any contact. Nothing was written; the device says so and stops. */
+#define SIMPLEGO_CORE_UNREADABLE  (-3)
 
 /** Phone 19i: the chat state - the ratchet array (128 slots, about 710 KB),
  *  the vault's file index (about 816 KB) and the chat list's summaries -

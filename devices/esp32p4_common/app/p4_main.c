@@ -199,13 +199,15 @@ static void boot_scrub_free_ram(void)
 }
 
 /* Plain NVS: the core keeps its state in namespace "simplego". Encrypted
- * NVS needs the P4's own eFuse key setup (a later step). */
+ * NVS needs the P4's own eFuse key setup (a later step).
+ * Phone 38: it is never erased here. Contacts, keys and the device secret
+ * are in it, and an NVS that does not start now (a newer format, seen by an
+ * older image from the other slot, or no free page) may start again. */
 static esp_err_t nvs_init(void)
 {
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS: %s, erasing", esp_err_to_name(err));
-        nvs_flash_erase();
+    for (int i = 0; i < 2 && err != ESP_OK; i++) {
+        vTaskDelay(pdMS_TO_TICKS(50));
         err = nvs_flash_init();
     }
     nvs_stats_t st = {0};
@@ -315,7 +317,14 @@ void app_main(void)
 
     /* with the calculator on, nothing shows SimpleGo: black until it (or
      * the PIN entry) is drawn */
-    bool locked = sg_profile_lock_kind() != SG_LOCK_KIND_NONE;
+    sg_lock_kind_t kind = sg_profile_lock_kind();
+    if (kind == SG_LOCK_KIND_UNREADABLE) {
+        /* a new device, or a key store that does not read: what tells them
+         * apart, and which lock it was, is in the NVS */
+        nvs_init();
+        kind = sg_profile_lock_kind();
+    }
+    bool locked = kind != SG_LOCK_KIND_NONE;
     bool board = p4_board_init(!locked) == ESP_OK;
     /* Phone 19u: the texts' first emoji block right after the frame
      * buffers, not later in the middle of the free PSRAM */
@@ -342,23 +351,27 @@ void app_main(void)
         return;
     }
     p4_tor_register();
-    if (nvs_init() != ESP_OK) {
-        ESP_LOGE(TAG, "cannot continue without NVS");
-        return;
-    }
+    bool nvs = nvs_init() == ESP_OK;
     ui_test_start();            /* test builds: the console drives the UI */
 
     /* the profile key store (docs/security/profiles-and-keys.md): opens
      * the profile, moving plaintext state of an older version into it;
      * with the calculator on, the calculator opens it */
     sg_profile_boot_t pb = sg_profile_boot();
-    if (pb == SG_PROFILE_FAILED) {
-        ESP_LOGE(TAG, "no profile");
+    if (pb == SG_PROFILE_FAILED || pb == SG_PROFILE_UNREADABLE) {
+        /* Phone 38: what cannot be read is not empty. Nothing was written;
+         * nothing else starts (docs/security/profiles-and-keys.md, 6) */
+        ESP_LOGE(TAG, "no profile: the storage cannot be read");
+        ui_storage_unreadable_show();
         return;
     }
     if (pb == SG_PROFILE_LOCKED) {
         ui_lock_show();
         ESP_LOGI(TAG, "lock shown after %lld ms", (long long)(esp_timer_get_time() / 1000));
+    }
+    if (!nvs) {
+        ESP_LOGE(TAG, "cannot continue without NVS");   /* the calculator calculates */
+        return;
     }
 
 #if CONFIG_SIMPLEGO_P4_BRINGUP
@@ -416,8 +429,10 @@ void app_main(void)
         simplego_core_defer_chats(tor_first);
 
         /* contacts and settings from NVS (and ratchets); arrays in PSRAM */
-        if (simplego_core_load() != 0) {
-            ESP_LOGE(TAG, "simplego_core_load failed");
+        int lrc = simplego_core_load();
+        if (lrc != 0) {
+            ESP_LOGE(TAG, "simplego_core_load failed (%d)", lrc);
+            if (lrc == SIMPLEGO_CORE_UNREADABLE) ui_storage_unreadable_show();
             return;
         }
         p4_events_start();

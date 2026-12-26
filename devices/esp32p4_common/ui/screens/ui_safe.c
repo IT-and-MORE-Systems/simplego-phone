@@ -20,7 +20,8 @@
 
 static const char *TAG = "UI_SAFE";
 
-void ui_safe_state_show(void)
+/* text: secondary; warn: in the warning tone (S_COUNT: none) */
+static void page(ui_str_t title_id, ui_str_t text_id, ui_str_t warn_id)
 {
     lvgl_port_lock(0);
     ui_lang_load();
@@ -42,12 +43,25 @@ void ui_safe_state_show(void)
     ui_overflow(col, 32);
 
     ui_icon(col, &ui_img_lr_warning_72, 100);
-    lv_obj_t *title = ui_label_center(col, UI_F_SCREEN, UI_C_TEXT, 30, UI_W - 64, ui_str(S_SAFE_TITLE));
+    lv_obj_t *title = ui_label_center(col, UI_F_SCREEN, UI_C_TEXT, 30, UI_W - 64, ui_str(title_id));
     lv_obj_set_style_margin_top(title, 4, 0);
-    ui_label_center(col, UI_F_BODY, UI_C_TEXT_SECONDARY, 23, UI_W - 64, ui_str(S_SAFE_TEXT1));
-    ui_label_center(col, UI_F_BODY, UI_C_WARNING, 23, UI_W - 64, ui_str(S_SAFE_TEXT2));
+    ui_label_center(col, UI_F_BODY, UI_C_TEXT_SECONDARY, 23, UI_W - 64, ui_str(text_id));
+    if (warn_id != S_COUNT) ui_label_center(col, UI_F_BODY, UI_C_WARNING, 23, UI_W - 64, ui_str(warn_id));
     p4_board_reveal();
 
     lvgl_port_unlock();
+}
+
+void ui_safe_state_show(void)
+{
+    page(S_SAFE_TITLE, S_SAFE_TEXT1, S_SAFE_TEXT2);
     ESP_LOGW(TAG, "safe state screen shown");
+}
+
+/* Phone 38: something is stored and cannot be read now. No name of the
+ * device's software and no button: nothing here may delete anything. */
+void ui_storage_unreadable_show(void)
+{
+    page(S_UNREADABLE_TITLE, S_UNREADABLE_TEXT, S_COUNT);
+    ESP_LOGW(TAG, "storage screen shown");
 }

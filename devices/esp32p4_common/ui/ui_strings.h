@@ -85,6 +85,8 @@ typedef enum {
     S_SAFE_TITLE,
     S_SAFE_TEXT1,
     S_SAFE_TEXT2,
+    S_UNREADABLE_TITLE,         /* Phone 38: the storage cannot be read (ui_safe.c) */
+    S_UNREADABLE_TEXT,
     /* link */
     S_LINK_TITLE,
     S_LINK_TEXT,

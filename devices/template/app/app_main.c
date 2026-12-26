@@ -30,11 +30,13 @@ void app_main(void)
     if (simplego_core_init() != 0) return;
 
     esp_err_t ret = nvs_flash_init();     /* plain or encrypted NVS */
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
+    /* never erased here, whatever ESP-IDF's examples do: contacts, keys and
+     * the device secret are in it, and an NVS that does not start now may
+     * start again (a newer format, seen by an older image) */
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "NVS: %s", esp_err_to_name(ret));
+        return;     /* show a page that says so, see ui_storage_unreadable_show of the P4 */
     }
-    ESP_ERROR_CHECK(ret);
 
     if (simplego_core_load() != 0) return;
 

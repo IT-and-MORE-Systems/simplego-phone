@@ -296,6 +296,7 @@ int simplego_core_load(void)
      * builds its UI, so a chat list is complete on its first frame */
     int64_t t0 = esp_timer_get_time();
     load_contacts_from_nvs();
+    if (contacts_store_down()) return SIMPLEGO_CORE_UNREADABLE;
     ESP_LOGI(TAG, "contacts loaded in %lld ms", (long long)((esp_timer_get_time() - t0) / 1000));
 
     /* transport mode and contact slot generations from NVS; tells the

@@ -40,6 +40,9 @@ void ui_test_start(void);
  *  safe-state screen (simplego_core_init returned
  *  SIMPLEGO_CORE_SAFE_STATE). The only UI call in that state. */
 void ui_safe_state_show(void);
+/** Phone 38: "Storage cannot be read": the key store or the NVS does not
+ *  answer. Quiet, without the software's name, no button. */
+void ui_storage_unreadable_show(void);
 
 /** The setup is done: go to the chats (from the last setup page) */
 void ui_setup_done(void);

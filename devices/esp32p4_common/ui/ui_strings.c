@@ -97,6 +97,10 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
                             "Die Zufallsquelle hat ihren Selbsttest zweimal nicht bestanden. Es werden keine Schlüssel erzeugt und nichts gesendet." },
     [S_SAFE_TEXT2]      = { "Disconnect the power to test again.",
                             "Trenne die Stromversorgung, um erneut zu testen." },
+    /* Phone 38: no name of the software, the calculator may have been the lock */
+    [S_UNREADABLE_TITLE] = { "Storage cannot be read", "Speicher nicht lesbar" },
+    [S_UNREADABLE_TEXT] = { "Nothing was deleted. Disconnect the power and start again.",
+                            "Es wurde nichts gelöscht. Trenne die Stromversorgung und starte neu." },
     /* link */
     [S_LINK_TITLE]      = { "One-time link", "Einmal-Link" },
     [S_LINK_TEXT]       = { "Works for exactly one contact.\nLet them scan the code with their SimpleX app.",
