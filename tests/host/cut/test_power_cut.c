@@ -299,6 +299,14 @@ static int notes_check(char *why, size_t cap, bool must, bool may_go)
     cut_free(l); cut_free(f); cut_free(tx);
     return rc;
 }
+/* the user still sees it */
+static bool note_listed(uint32_t id)
+{
+    static sg_files_node_t f[64];
+    int k = sg_files_list(SG_AREA_NOTES, 0, f, 64);
+    for (int i = 0; i < k; i++) if (f[i].note == id) return true;
+    return false;
+}
 static int v_note(char *w, size_t c, bool last) { (void)last; return notes_check(w, c, true, false); }
 static int v_note_new(char *w, size_t c, bool last) { (void)last; return notes_check(w, c, false, true); }
 static int v_note_del(char *w, size_t c, bool last) { (void)last; return notes_check(w, c, true, true); }
@@ -423,7 +431,7 @@ static int files_check(char *why, size_t cap, bool second, bool offered)
     uint32_t s = 0;
     static sg_files_node_t f[64];
     int n = sg_files_recent(f, 64);
-    for (int i = 0; i < n; i++) if (f[i].id != w) s = f[i].id;
+    for (int i = 0; i < n; i++) if (f[i].id != w && strcmp(f[i].name, "third.txt") != 0) s = f[i].id;
     if (s && !item_reads(s, 2)) { snprintf(why, cap, "the file is listed and does not open"); return 1; }
     if (second && !s) { snprintf(why, cap, "the file is gone from the Vault"); return 1; }
     if (offered && g != SG_FILES_OK) { snprintf(why, cap, "the file cannot be loaded any more"); return 1; }
@@ -458,8 +466,8 @@ static const case_t CASES[] = {
     { "status",  "two waiting messages go out",    p_waiting,    op_flush,       RX,  NULL, NULL, NULL, { 2, 9 } },
     { "receipt", "the second tick arrives",        p_receipt,    op_rx,          RX,  NULL, NULL, NULL, { 2, 9 } },
     { "noten",   "a new note",                     p_note_new,   op_note_new,    OWN, NULL, v_note_new, NULL, { 1 } },
-    { "notec",   "a note changed",                 p_note,       op_note_change, OWN, NULL, v_note, NULL, { 1 } },
-    { "noted",   "a note deleted",                 p_note,       op_note_delete, OWN, NULL, v_note_del, NULL, { 1 } },
+    { "notec",   "a note changed",                 p_note,       op_note_change, OWN, NULL, v_note, SECRET, { 1 } },
+    { "noted",   "a note deleted",                 p_note,       op_note_delete, OWN, NULL, v_note_del, SECRET, { 1 } },
     { "offer",   "a file is offered",              p_offer,      op_rx,          RX,  NULL, v_offer, NULL, { 1 } },
     { "filein",  "a file into the Vault",          p_file,       op_file_in,     OWN, NULL, v_file, NULL, { 1 } },
     { "filemv",  "a file moved",                   p_file_there, op_file_move,   OWN, NULL, v_file_there, NULL, { 1 } },
@@ -599,7 +607,9 @@ static bool text_may_be_there(void)
 {
     /* the old text is still the message's, or the note was not deleted */
     for (int i = 0; i < T->s1.n; i++) if (strstr(T->s1.l[i].head, T->c->gone)) return true;
-    return false;
+    if (!T->c->vault || !note_listed(T->note)) return false;
+    static char tx[SG_NOTE_TEXT_MAX];
+    return sg_vault_read(T->note, NULL, 0, tx, sizeof(tx), NULL) == 0 && strstr(tx, T->c->gone);
 }
 
 /* ============================================================
@@ -680,15 +690,9 @@ static void run_one(cut_mode_t mode, long at, bool go_on, long at2)
     if (T->c->vault && T->c->vault(why, sizeof(why), true) != 0) bad(6, "%s", why);
     if (T->c->gone && !text_may_be_there()) {
         char names[120];
-        bool note = T->c->vault == v_note_del;
-        if (note) {
-            char t[8];
-            if (sg_vault_read(T->note, t, sizeof(t), NULL, 0, NULL) == 0) goto counted;
-        }
         if (env_scan(T->c->gone, names, sizeof(names)) > 0) bad(8, "the text is still in %s", names);
         if (env_scan_records(T->c->gone) > 0) bad(8, "the text is still in a record");
     }
-counted:
     T->runs++;
     for (int i = 0; i < 9; i++) T->bad[i] += T->hit[i];
 }
@@ -764,8 +768,7 @@ static long rec_at(int i)
 static void d_length(void) { patch(rec_at(4), "\xff\xff", 2); }
 static void d_content(void) { patch(rec_at(4) + 40, "\xff\xff", 2); }
 /* A cut of an older firmware left a count one too high, then the last three
- * messages came: each has a number one higher than its place. The cipher
- * changes nothing, so a new tag is all it takes. */
+ * messages came: each has a number one higher than its place. */
 static void d_shifted(void)
 {
     uint8_t h[32], mk[32], key[32], aad[5] = { 3, 0, 0, 0, 0 };
@@ -783,6 +786,8 @@ static void d_shifted(void)
         cut_fseek(f, at, SEEK_SET);
         cut_fread(b, 1, (size_t)n, f);
         cut_fclose(f);
+        aad[4] = (uint8_t)i;
+        if (sg_aes256gcm_decrypt(key, b + 3, 12, aad, 5, b + 15, (size_t)n - 31, b + n - 16, b + 15) != 0) { printf("not opened\n"); exit(3); }
         aad[4] = (uint8_t)(i + 1);
         sg_aes256gcm_encrypt(key, b + 3, 12, aad, 5, b + 15, (size_t)n - 31, b + 15, b + n - 16);
         patch(at, b, (size_t)n);
@@ -805,6 +810,85 @@ static void d_full(void)
     for (int i = 0; i < 65535; i++) cut_fwrite(r, 1, sizeof(r), f);
     cut_fclose(f);
 }
+/* one of the profile's files by its logical name */
+static void path_of(char out[48], const char *logical)
+{
+    char n[13];
+    extern bool sg_profile_file_name(const char *l, char out[13]);
+    sg_profile_file_name(logical, n);
+    snprintf(out, 48, "/sdcard/simplego/data/%s", n);
+}
+static void copy_of(const char *from, const char *to)
+{
+    static uint8_t b[200000];
+    cut_file_t *f = cut_fopen(from, "rb");
+    size_t n = cut_fread(b, 1, sizeof(b), f);
+    cut_fclose(f);
+    f = cut_fopen(to, "wb");
+    cut_fwrite(b, 1, n, f);
+    cut_fclose(f);
+}
+/* A rename as firmware before Phone 38 did it, and the power goes between
+ * its two steps: both names lead to the same clusters */
+static void half_rename(const char *from, const char *to)
+{
+    HE->steps = 0;
+    HE->mode = CUT_WHOLE;
+    HE->at = 0;
+    HE->armed = true;
+    if (__builtin_setjmp(HE->jb) == 0) cut_rename(from, to);
+    HE->armed = false;
+    HE->mode = CUT_NONE;
+    env_boot();
+    if (env_file_size(strrchr(from, '/') + 1) < 0 || env_file_size(strrchr(to, '/') + 1) < 0) {
+        printf("no two names\n");
+        exit(3);
+    }
+}
+/* The chat's file renamed to .old (an unreadable header, or a former
+ * contact's file), or rewritten: .tmp written, .bin removed, .tmp to .bin */
+static void chat_paths(char bin[48], char old[48], char tmp[48])
+{
+    path_of(bin, "chat_05.bin");
+    path_of(old, "chat_05.old");
+    path_of(tmp, "chat_05.tmp");
+    /* the new entry comes to stand in another sector of the directory */
+    other_files(900, 40);
+}
+static void d_twin_old(void) { char b[48], o[48], t[48]; chat_paths(b, o, t); half_rename(b, o); }
+static void d_twin_tmp(void)
+{
+    char b[48], o[48], t[48];
+    chat_paths(b, o, t);
+    copy_of(b, t);
+    cut_remove(b);
+    other_files(950, 40);
+    half_rename(t, b);
+}
+
+/* the index: .tmp written, .bin to .old (step 1), .tmp to .bin (step 2),
+ * .old removed */
+static void old_index_save(int step)
+{
+    char bin[48], old[48], tmp[48];
+    path_of(bin, "files.bin");
+    path_of(old, "files.old");
+    path_of(tmp, "files.tmp");
+    cut_remove(old);
+    other_files(900, 40);
+    copy_of(bin, tmp);
+    /* another write of the same: its padding differs */
+    cut_file_t *f = cut_fopen(tmp, "r+b");
+    cut_fseek(f, -1, SEEK_END);
+    cut_fwrite("\x77", 1, 1, f);
+    cut_fclose(f);
+    other_files(950, 40);
+    if (step == 1) { half_rename(bin, old); return; }
+    cut_rename(bin, old);
+    other_files(990, 40);
+    half_rename(tmp, bin);
+}
+
 static void d_garbled(void) { rmsg_t *m = &W->q[W->qh]; m->env[m->len - 40] ^= 1; }
 
 typedef struct {
@@ -826,6 +910,8 @@ static const sit_t SITS[] = {
     { "a broken length in the middle",  d_length,  true,  false, "H",  false },
     { "a broken message in the middle", d_content, true,  false, "X",  false },
     { "messages an old cut hid",        d_shifted, true,  true,  NULL, false },
+    { "the file with a second name, .old",  d_twin_old, true, true, NULL, false },
+    { "the file with a second name, .tmp",  d_twin_tmp, true, true, NULL, false },
     { "65,535 messages in the chat",    d_full,    true,  false, NULL, false },
     { "a message that does not decrypt", d_garbled, false, true, "U",  true },
 };
@@ -871,6 +957,9 @@ static int situations(void)
         else if (s->lines && old < T->base.n) snprintf(why, sizeof(why), "%d of %d old messages are left", old, T->base.n);
         else if (!said) snprintf(why, sizeof(why), "nothing in the chat says so");
         else if (T->s1.n != T->s2.n) snprintf(why, sizeof(why), "another chat after a restart");
+        static fsck_t f;
+        env_fsck(&f);
+        if (!why[0] && (f.shared || f.freed || f.shorter)) snprintf(why, sizeof(why), "%.150s", f.what);
         printf("%-48s %s%s\n", s->name, why[0] ? "FAIL: " : "ok", why);
         fails += why[0] != 0;
     }
@@ -929,6 +1018,53 @@ static int own_situations(void)
     static const char *const name[2] = { "no card while a message is written", "a line that waits for nothing" };
     for (int i = 0; i < 2; i++) printf("%-48s %s%s\n", name[i], why[i][0] ? "FAIL: " : "ok", why[i]);
     return (why[0][0] != 0) + (why[1][0] != 0);
+}
+
+/* and for the Vault's index and the long names: what an old rename left */
+static int vault_situations(void)
+{
+    static const char *const name[3] = { "the index, first half of a rename done", "the index, second half of a rename done",
+                                         "the long names, a rename half done" };
+    static const case_t none = { "sit", "", p_file_there, op_rx, OWN, NULL, v_file_there, NULL, { 1 } };
+    int fails = 0;
+    T->c = &none;
+    for (int i = 0; i < 3; i++) {
+        char why[160] = "", nam[48], nmt[48];
+        world_new();
+        old_chat(1);
+        p_file_there(1);
+        op_file_name();                 /* a long one */
+        if (i < 2) {
+            old_index_save(i + 1);
+        } else {
+            path_of(nam, "files.nam");
+            path_of(nmt, "files.nmt");
+            other_files(900, 40);
+            copy_of(nam, nmt);
+            cut_remove(nam);
+            other_files(950, 40);
+            half_rename(nmt, nam);
+        }
+        world_boot();
+        /* the next changes of the index and new files on the card */
+        op_file_move();
+        with_file("f2", "third.txt", 3);
+        uint32_t id = 0;
+        sg_vault_write(&id, "A note", "its text");
+        world_boot();
+        static fsck_t f;
+        env_fsck(&f);
+        sg_files_node_t n;
+        uint32_t third = item_named("third.txt");
+        if (f.shared || f.freed || f.shorter) snprintf(why, sizeof(why), "%.150s", f.what);
+        else if (files_check(why, sizeof(why), true, false) != 0) {}
+        else if (sg_files_get(T->item, &n) != SG_FILES_OK || strlen(n.name) < 64) snprintf(why, sizeof(why), "the long name is gone");
+        else if (n.parent != T->folder) snprintf(why, sizeof(why), "the next change is not there");
+        else if (!third || !item_reads(third, 3)) snprintf(why, sizeof(why), "the next file is not there");
+        printf("%-48s %s%s\n", name[i], why[0] ? "FAIL: " : "ok", why);
+        fails += why[0] != 0;
+    }
+    return fails;
 }
 
 static const char *const MODES[] = { "cut", "error, goes on", "error, restart", "cut twice" };
@@ -992,7 +1128,7 @@ int main(int argc, char **argv)
         else if (strncmp(argv[i], "-g", 2) == 0) groups = atoi(argv[i] + 2);
         else { named++; sit |= strcmp(argv[i], "situations") == 0; }
     }
-    if (sit || (!named && (groups & 1))) fails += situations() + own_situations();
+    if (sit || (!named && (groups & 1))) fails += situations() + own_situations() + vault_situations();
     if (groups & 1) printf("%-32s %-15s %6s %6s | %5s %5s %5s %5s %5s %5s %5s %5s %5s\n", "", "", "writes", "runs", "1", "2", "3", "4", "5", "6", "7", "8", "S");
     for (int k = 0; k < NCASES; k++) {
         bool want = named == 0;

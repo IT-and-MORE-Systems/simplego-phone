@@ -1,0 +1,88 @@
+#!/bin/sh
+# Phone 38: does the power cut test find a fault? One fault of a kind that
+# was there, or could be, is planted into a copy of one source for each
+# rule of test_power_cut.c; the test must report that rule.
+#
+#   planted.sh OUT       after ./build.sh OUT (same IDF_PATH, FATFS, SODIUM)
+#
+# Prints one line per fault and PASS or FAIL.
+#
+# Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
+# SPDX-License-Identifier: AGPL-3.0
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+SC="$(cd "$HERE/../.." && pwd)/components/simplego_core"
+OUT="${1:?planted.sh OUT}"
+D="$OUT/planted"
+rm -rf "$D"; mkdir -p "$D"
+[ -f "$OUT/cut/inc.txt" ] || { echo "run build.sh $OUT first"; exit 1; }
+
+# planted NAME RULE CASE GROUPS SOURCE SED: RULE 1 to 8, or "line" (a
+# situation that must fail)
+planted()
+{
+    n="$1"; rule="$2"; case="$3"; groups="$4"; src="$5"; how="$6"
+    d="$D/$(echo "$n" | tr -c 'a-zA-Z0-9\n' '_')"
+    mkdir -p "$d"
+    b="$(basename "$src")"
+    tr -d '\r' < "$SC/$src.c" > "$d/before.c"
+    sed "$how" "$d/before.c" > "$d/$b.c"
+    if cmp -s "$d/before.c" "$d/$b.c"; then
+        echo "$n: the place was not found in $src.c" > "$d/res"
+        return
+    fi
+    # shellcheck disable=SC2046
+    if ! gcc -c -O1 -w -include "$HERE/cut/cut_port.h" $(cat "$OUT/cut/inc.txt") "$d/$b.c" -o "$d/$b.o" 2> "$d/log"; then
+        echo "$n: does not compile" > "$d/res"
+        return
+    fi
+    objs="$d/$b.o"
+    for o in "$OUT"/cut/*.o; do [ "$(basename "$o")" = "$b.o" ] || objs="$objs $o"; done
+    # shellcheck disable=SC2086
+    gcc $objs "$OUT/zstd.o" "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" -o "$d/t" -ladvapi32 2>> "$d/log"
+    # a fault may take the harness down with it: that is found, too, but it
+    # has to be the rule that is meant
+    "$d/t" $groups "$case" > "$d/out" 2>&1
+    if [ "$rule" = line ]; then
+        grep -q "FAIL:" "$d/out" && r=found || r=MISSED
+    else
+        grep -q "rule $rule:" "$d/out" && r=found || r=MISSED
+    fi
+    say="$(grep -m1 "rule $rule:\|FAIL:" "$d/out" | sed 's/^ *//' | cut -c1-90)"
+    echo "$r|$rule|$n|$say" > "$d/res"
+}
+
+planted "a message that comes again is stored again" 1 text -g1 state/smp_history \
+    's/^    if (!id || !len || len > HISTORY_RELAY_ID_MAX) return 0;/    return 0;/' &
+planted "the second tick goes out first" 2 text -g1 protocol/smp_agent \
+    's/^        \/\/ A_MSG: the chat message body.*/        send_receipt(contact, peer_snd_msg_id, body, body_len);/' &
+planted "a changed message is written without its record" 3 editl -g1 state/smp_history \
+    '/^static bool redo_make/,/^}/s/bool ok = smp_storage_save_blob_sync.*/bool ok = true;/' &
+planted "the two parts of the ratchet are stored one by one" 4 turn -g1 protocol/smp_ratchet \
+    '/^static bool journal_write/,/^}/s/bool ok = smp_storage_save_blob_sync.*/bool ok = true;/' &
+wait
+planted "an own message is sent before it is in the chat" 5 direct -g1 state/smp_outbox \
+    's/bool noted = .*/bool noted = true;/' &
+planted "the index's helper is not looked at" 6 filemv -g1 state/sg_files \
+    's/if (s == 1 && (m != 1/if (s == 5 \&\& (m != 1/' &
+planted "a note is written without its helper" 6 notec -g1 state/sg_vault \
+    's/if (file_put(0, side, SIDE_HEAD + len))/if (true)/' &
+planted "an edit that was not stored is acknowledged" 7 editl -g2 protocol/smp_agent \
+    's/return keep_at_relay("the message was not stored");/;/' &
+wait
+planted "what does not decrypt is dropped in silence" line situations -g1 core/smp_chat_rx \
+    '/^bool chat_rx_unreadable/,/^}/s/^    count_t c = /    return true; count_t c = /' &
+planted "a deleted note's file stays" 8 noted -g1 state/sg_vault \
+    's/if (!file_destroy(s_going) || /if (/' &
+planted "a copy of the chat stays from before a deletion" 8 delete -g1 state/smp_history \
+    '/^static bool redo_make/,/^}/s/^    if (!ok) return false;/    char from[PATH_LEN], to[PATH_LEN]; hist_path(slot, "bin", from); hist_path(slot, "bak", to); if (sg_cardfile_is(to, NULL) == 0) sg_cardfile_copy(from, 0, to);/' &
+wait
+
+fails=0
+for f in "$D"/*/res; do
+    IFS='|' read -r r rule n say < "$f"
+    [ "$r" = found ] || fails=$((fails + 1))
+    [ -n "$rule" ] || { echo "$r"; continue; }
+    printf '%-6s rule %-4s %-52s %s\n' "$r" "$rule" "$n" "$say"
+done
+[ $fails = 0 ] && echo PASS || echo "FAIL ($fails)"
+exit $fails

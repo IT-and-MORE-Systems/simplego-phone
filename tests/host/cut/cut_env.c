@@ -1,8 +1,10 @@
 /**
  * SimpleGo - cut_env.c
  * Power cut test: disk, stdio, heap, records, random numbers and a
- * see-through cipher (cut_env.h). The cipher changes nothing and adds a
- * tag, so a text that should be gone can be looked for on the card.
+ * see-through cipher (cut_env.h): a tag, and one byte that follows from
+ * the nonce over all of the text. So a file that is half of one write and
+ * half of another does not open, and a text that should be gone can still
+ * be looked for on the card.
  *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
@@ -442,15 +444,34 @@ static void tag_of(const uint8_t *k, const void *iv, size_t ivn, const void *aad
     mix(h, pt, n);
     memcpy(t, h, 16);
 }
+/* every byte with the same other one, which follows from the nonce: what
+ * is half of one write and half of another does not open, and a text can
+ * still be looked for on the card (holds()) */
+static void veil(const uint8_t *iv, size_t ivn, const uint8_t *in, size_t n, uint8_t *out)
+{
+    uint64_t h[2] = { 5, 6 };
+    mix(h, iv, ivn);
+    uint8_t v = (uint8_t)(h[0] ^ (h[0] >> 32));
+    memmove(out, in, n);
+    for (size_t i = 0; i < n; i++) out[i] ^= v;
+}
 int sg_aes256gcm_encrypt(const uint8_t *k, const uint8_t *iv, size_t ivn, const uint8_t *a, size_t an, const uint8_t *pt, size_t n, uint8_t *ct, uint8_t *t)
-{ tag_of(k, iv, ivn, a, an, pt, n, t); memmove(ct, pt, n); return 0; }
-int sg_aes256gcm_decrypt(const uint8_t *k, const uint8_t *iv, size_t ivn, const uint8_t *a, size_t an, const uint8_t *ct, size_t n, const uint8_t *t, uint8_t *pt)
 {
     uint8_t w[16];
-    tag_of(k, iv, ivn, a, an, ct, n, w);
-    if (memcmp(w, t, 16) != 0) return -1;
-    memmove(pt, ct, n);
+    tag_of(k, iv, ivn, a, an, pt, n, w);
+    veil(iv, ivn, pt, n, ct);
+    memcpy(t, w, 16);
     return 0;
+}
+int sg_aes256gcm_decrypt(const uint8_t *k, const uint8_t *iv, size_t ivn, const uint8_t *a, size_t an, const uint8_t *ct, size_t n, const uint8_t *t, uint8_t *pt)
+{
+    uint8_t w[16], *b = malloc(n + 1);
+    veil(iv, ivn, ct, n, b);
+    tag_of(k, iv, ivn, a, an, b, n, w);
+    int rc = memcmp(w, t, 16) == 0 ? 0 : -1;
+    if (rc == 0) memcpy(pt, b, n);
+    free(b);
+    return rc;
 }
 static int kdf(const uint8_t *s, size_t sn, const uint8_t *k, size_t kn, const uint8_t *i, size_t in, uint8_t *o, size_t on)
 {
@@ -580,9 +601,13 @@ void env_fsck(fsck_t *r)
 
 static bool holds(const uint8_t *b, size_t n, const char *m)
 {
+    /* as it is, or behind the veil of any nonce */
     size_t k = strlen(m);
     for (size_t i = 0; i + k <= n; i++) {
-        if (b[i] == (uint8_t)m[0] && memcmp(b + i, m, k) == 0) return true;
+        uint8_t v = (uint8_t)(b[i] ^ (uint8_t)m[0]);
+        size_t j = 1;
+        while (j < k && (uint8_t)(b[i + j] ^ (uint8_t)m[j]) == v) j++;
+        if (j == k) return true;
     }
     return false;
 }
