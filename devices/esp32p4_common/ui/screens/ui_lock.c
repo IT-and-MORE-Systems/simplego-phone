@@ -556,7 +556,9 @@ static void give_way_now(void (*done)(void))
     lv_obj_t *o = surface();
     lv_draw_buf_t *img = o ? ui_nav_snap_obj(o) : NULL;
     surface_drop();
-    if (!img || !ui_nav_unlock(img, done)) done();
+    /* also without a picture (a lock without a code, or no memory for one):
+     * ui_nav_unlock() shows the page and the Dock the lock took away */
+    if (!ui_nav_unlock(img, done)) done();
 }
 
 static void way_cb(lv_timer_t *t)
