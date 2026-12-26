@@ -2025,7 +2025,9 @@ static void app_rotation_step(void)
         if (st == ROT_QEND_RECEIVED || st == ROT_QUSE_SENT || st == ROT_DONE) ready_count++;
     }
 
-    if (ready_count == active_count && active_count > 0) {
+    /* Phone 38: a contact that cannot be read now is not ready either: the
+     * switch waits for a start that reads it */
+    if (ready_count == active_count && active_count > 0 && contacts_unreadable() == 0) {
         /* Only trigger the live-switch once (guard reset by smp_tasks_reset_rotation_guard) */
         if (!s_complete_logged) {
             s_complete_logged = true;

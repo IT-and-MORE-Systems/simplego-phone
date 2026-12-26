@@ -237,6 +237,12 @@ bool rotation_start(uint8_t target_server_idx)
         ESP_LOGE(TAG, "Rotation already active!");
         return false;
     }
+    /* Phone 38: a contact that cannot be read now would stay on the old
+     * relay, and its queues would be asked for on the new one */
+    if (contacts_unreadable() > 0) {
+        ESP_LOGE(TAG, "A contact cannot be read now: no change of the relay");
+        return false;
+    }
 
     smp_server_t *srv = smp_servers_get(target_server_idx);
     if (!srv) {

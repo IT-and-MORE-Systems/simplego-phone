@@ -716,6 +716,9 @@ static int sub_collect(smp_sub_item_t *items, const uint8_t *want_cq,
         if (want_rq && !(want_rq[i / 8] & (1u << (i % 8)))) continue;
         reply_queue_t *rq = reply_queue_get(i);
         if (!rq || !rq->valid) continue;
+        /* Phone 38: what came for a contact that cannot be read now would be
+         * acknowledged and half handled: the relay keeps it */
+        if (contact_unreadable(i)) continue;
         if (contact_hs_flags(i) & CONTACT_HS_RQ_GONE) {
             ESP_LOGW(TAG, "   [R%d] reply queue deleted on the relay, not subscribed", i);
             continue;
@@ -810,7 +813,7 @@ int smp_sub_live_count(void)
             !(s_retry_cq[i / 8] & bit))
             n++;
         reply_queue_t *rq = rq_too ? reply_queue_get(i) : NULL;
-        if (rq && rq->valid && !(contact_hs_flags(i) & CONTACT_HS_RQ_GONE) && !(s_retry_rq[i / 8] & bit))
+        if (rq && rq->valid && !contact_unreadable(i) && !(contact_hs_flags(i) & CONTACT_HS_RQ_GONE) && !(s_retry_rq[i / 8] & bit))
             n++;
     }
     return n;
