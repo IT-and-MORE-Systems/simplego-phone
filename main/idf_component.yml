@@ -57,10 +57,10 @@ dependencies:
   #   git: "https://github.com/IT-and-MORE-Systems/<repository>.git"
   #   version: "<commit>"
   simplego-app-sos-light:
-    override_path: "../../simplego-app-sos-light"   # commit 592e3b86cd880cf86f94190b0cf0801bb135dca3
+    override_path: "../../simplego-app-sos-light"   # commit 554aebebd64d335c901ac94808bf4f576ebb4a46
     rules:
       - if: "target == esp32p4"
   simplego-app-tradecraft:
-    override_path: "../../simplego-app-tradecraft"  # commit 9b82ae5e99027eeb7646ac2285cf6ab3a7f86379
+    override_path: "../../simplego-app-tradecraft"  # commit 541a0cb09221a175af964a0ad9e99f0e4d3a01c6
     rules:
       - if: "target == esp32p4"
