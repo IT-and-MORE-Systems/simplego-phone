@@ -293,6 +293,14 @@ typedef struct {
     bool later;
 } sg_app_pixels_t;
 
+/** SDK 3: how the lamp begins (lamp()) */
+typedef enum {
+    SG_APP_LAMP_OFF = 0,
+    SG_APP_LAMP_DARK,               /* dark until light(true): the first flash is exact */
+    SG_APP_LAMP_LIT,                /* on from the start, without a dark frame: for a page that
+                                     * ends in white and goes on as light */
+} sg_app_lamp_t;
+
 /** What the host does for an open page. ctx is handed back to every call.
  *  The pointer stays valid until close() returns. */
 typedef struct {
@@ -328,15 +336,18 @@ typedef struct {
     /* ---- SDK 3 ---- */
 
     /* The whole screen as a lamp and nothing else: no GO, no handles, no
-     * status bar, no note of the host over it. Dark until light(true), switched
-     * by light() and light_at() as full_screen() is. Every touch anywhere goes
-     * to ops.touch, which the App must have (false without it: such a lamp
-     * could not be ended). lamp(false), or release(), shows the screen again
-     * as it was, the Dock with its open side, its menu and its state. */
-    bool (*lamp)(void *ctx, bool on);
+     * status bar, no note of the host over it, switched by light() and
+     * light_at() as full_screen() is. Every touch anywhere goes to ops.touch,
+     * which the App must have (false without it: such a lamp could not be
+     * ended). A lamp that is on already stays as it is. SG_APP_LAMP_OFF, or
+     * release(), shows the screen again as it was, the Dock with its open
+     * side, its menu and its state. */
+    bool (*lamp)(void *ctx, sg_app_lamp_t how);
     /* The Dock down by px, 0: in its place, SG_APP_DOCK_AWAY: out of the
      * screen. While it is not in its place it takes no touch, and the App's
-     * parent is SG_APP_SCREEN_H high. release() brings it back. */
+     * parent is SG_APP_SCREEN_H high. release() leaves it where it is, the
+     * App brings it back while its page comes back; a page that goes has it
+     * back at once. */
     void (*dock_shift)(void *ctx, int px);
     /* Something of the App moves: a frame at each refresh of the display
      * instead of LVGL's own period. Off again when it stands. */

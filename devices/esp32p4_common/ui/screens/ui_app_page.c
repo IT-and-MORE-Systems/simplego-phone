@@ -403,20 +403,23 @@ static void cover_sync(pg_t *c, void *ctx)
     if (lamp) lv_obj_move_foreground(c->cover);
 }
 
-static void full_on(void *ctx, bool bare)
+static void full_on(void *ctx, bool bare, bool lit)
 {
     pg_t *c = pg_of(ctx);
     kb_drop(c);
     /* dark first: the white screen is drawn behind it, the App's first
-     * light() shows it exactly on time */
+     * light() shows it exactly on time. Or lit: the page on the screen is
+     * white already, it stays while the lamp's own white is drawn, and only
+     * then gets the lamp's brightness. */
     xSemaphoreTake(s_light_mu, portMAX_DELAY);
     pending_drop();
     s_li.lamp = true;
     s_li.on = true;
-    s_li.last_on_us = 0;
+    s_li.last_on_us = lit ? esp_timer_get_time() : 0;
     s_li.pct = c->light_pct ? c->light_pct : (uint8_t)ui_brightness();
     sw_start();
-    apply(false, -1);
+    if (lit) sw_note(true, s_li.last_on_us, -1);
+    else apply(false, -1);
     xSemaphoreGive(s_light_mu);
     c->full = true;
     c->bare = bare;
@@ -429,6 +432,10 @@ static void full_on(void *ctx, bool bare)
         ui_statusbar_front();           /* hidden while ui_app_page_full() */
     }
     lv_refr_now(NULL);
+    if (lit) {
+        p4_backlight_set(s_li.pct);
+        ESP_LOGI(TAG, "LAMP lit at %u %%", s_li.pct);
+    }
 }
 
 static void full_off(void *ctx)
@@ -459,16 +466,17 @@ static void h_full_screen(void *ctx, bool on)
     pg_t *c = pg_of(ctx);
     if (!c || c->full == on) return;
     if (!on) full_off(ctx);
-    else if (light_init()) full_on(ctx, false);
+    else if (light_init()) full_on(ctx, false, false);
 }
 
-static bool h_lamp(void *ctx, bool on)
+static bool h_lamp(void *ctx, sg_app_lamp_t how)
 {
     pg_t *c = pg_of(ctx);
+    const bool on = how != SG_APP_LAMP_OFF;
     if (!c || (on && !c->ops->touch)) return false;
     if (c->full == on) return !on || c->bare;
     if (!on) full_off(ctx);
-    else if (light_init()) full_on(ctx, true);
+    else if (light_init()) full_on(ctx, true, how == SG_APP_LAMP_LIT);
     return c->full == on;
 }
 
