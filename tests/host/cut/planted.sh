@@ -79,6 +79,19 @@ planted "a copy of the chat stays from before a deletion" 8 delete -g1 state/smp
     '/^static bool redo_make/,/^}/s/^    if (!ok) return false;/    char from[PATH_LEN], to[PATH_LEN]; hist_path(slot, "bin", from); hist_path(slot, "bak", to); if (sg_cardfile_is(to, NULL) == 0) sg_cardfile_copy(from, 0, to);/' &
 wait
 
+# an older firmware ran while a change was half made
+planted "a longer last message does not know the file's size" line older0 -g1 state/smp_history \
+    's/\.size = new_len != old_len ? end : 0 }/.size = tail ? end : 0 }/' &
+planted "the file's size alone says who made it grow" line older0 -g1 state/smp_history \
+    's/^    if (same) return size <= end ? REDO_APPLY/    if (same || size <= end) return size <= end ? REDO_APPLY/' &
+planted "a half made change is dropped" line older4 -g1 state/smp_history \
+    's/ \&\& !begun ? REDO_DROP : REDO_MOVE;/ ? REDO_DROP : REDO_MOVE;/' &
+planted "a change that was moved is not known as begun" line older0 -g1 state/smp_history \
+    's/^    r\.begun = true;//' &
+planted "half of the numbers put right stays" line older8 -g1 state/smp_history \
+    's/ == 0 ? REDO_THERE : REDO_APPLY;/ == 0 ? REDO_THERE : REDO_DROP;/' &
+wait
+
 # what cannot be read is not empty
 planted "what does not read is replaced by a default" read "" "" state/smp_storage \
     's/ || unread_get(name) != UNREAD_KEPT) return true;/ || true) return true;/' &

@@ -898,7 +898,8 @@ typedef struct __attribute__((packed)) {
     uint8_t key[crypto_stream_chacha20_ietf_KEYBYTES];
     /* what stood at off before and what belongs there: a record that an
      * older firmware left behind and went on without is not used */
-    uint32_t size;                      /* of the file, when what is behind the change moves; 0: it does not */
+    uint32_t size;                      /* of the file, when the bytes end elsewhere than those they replace; 0: they do not */
+    bool begun;                         /* "before" is not the old any more: redo_move */
     uint8_t head_n;
     uint8_t before[REDO_HEAD];
     uint8_t after[REDO_HEAD];
@@ -1040,19 +1041,98 @@ static bool redo_heads(uint8_t slot, redo_t *r, const uint8_t *body)
     return true;
 }
 
-/* what stands at off is the old, the new, or the beginning of the new and
- * then the old (the power went between two sectors). *read: the card said */
-static bool redo_fits(uint8_t slot, const redo_t *r, uint32_t size, bool *read)
+/* n of the bytes of r from pos on */
+static bool redo_bytes(uint8_t slot, const redo_t *r, const uint8_t *body, uint32_t pos, uint8_t *out, size_t n)
+{
+    if (r->kind == REDO_INLINE) {
+        memcpy(out, body + pos, n);
+        return true;
+    }
+    /* the cipher's blocks have 64 bytes */
+    uint8_t b[320];
+    size_t in = pos % 64;
+    uint32_t block = pos / 64;
+    if (n > sizeof(b) - 64 || !bytes_at(slot, "jnl", pos - (uint32_t)in, b, in + n)) return false;
+    jnl_crypt(r->key, &block, b, in + n);
+    memcpy(out, b + in, n);
+    sodium_memzero(b, sizeof(b));
+    return true;
+}
+
+/* whole records from pos to the end of the file, and nothing else */
+static bool records_from(uint8_t slot, uint32_t pos, uint32_t size, bool *read)
+{
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    FILE *f = fopen(path, "rb");
+    *read = f != NULL;
+    while (*read && pos < size) {
+        uint32_t rl = rec_len_at(f, pos, size, read);
+        if (!rl || pos + rl > size) break;
+        pos += rl;
+    }
+    if (f) fclose(f);
+    return *read && pos == size;
+}
+
+/* What to do with a change on record. An older firmware may have been at
+ * work in between: it does not know the record and appends its messages at
+ * the end of the file, which is where a longer change still has to go. */
+typedef enum {
+    REDO_DROP,          /* not made: it does not fit, or nothing of it is in the file and messages came behind it */
+    REDO_APPLY,
+    REDO_THERE,         /* all of it is in the file, and messages came behind it */
+    REDO_MOVE,          /* begun, and messages came behind the old end: they have to go behind the new one */
+} redo_do_t;
+
+/* *behind: where those messages begin. *read: the card said */
+static redo_do_t redo_fits(uint8_t slot, const redo_t *r, const uint8_t *body, uint32_t size, uint32_t *behind, bool *read)
 {
     uint8_t now[REDO_HEAD];
-    if (r->head_n > REDO_HEAD || r->head_n == 0) return false;
-    /* messages came behind it: what moves would go over them */
-    if (r->size && size != r->size && (size < r->size || size > r->off + r->len)) return false;
+    if (r->head_n > REDO_HEAD || r->head_n == 0) return REDO_DROP;
     *read = bytes_at(slot, "bin", r->off, now, r->head_n);
-    if (!*read) return false;
+    if (!*read) return REDO_DROP;
+    /* what stands at off is the old, the new, or the beginning of the new and
+     * then the old (the power went between two sectors) */
     int k = 0;
     while (k < r->head_n && now[k] == r->after[k]) k++;
-    return memcmp(now + k, r->before + k, (size_t)(r->head_n - k)) == 0;
+    if (memcmp(now + k, r->before + k, (size_t)(r->head_n - k)) != 0) return REDO_DROP;
+    if (!r->size || size == r->size) return REDO_APPLY;
+    if (size < r->size) return REDO_DROP;
+    const uint32_t end = r->off + r->len;
+    const bool begun = r->begun || memcmp(now, r->before, r->head_n) != 0;
+    if (end <= r->size) {
+        /* it does not reach what came behind; only half of it is worse than
+         * all or nothing. The bytes go in from the front to the back. */
+        uint8_t a[REDO_HEAD], b[REDO_HEAD];
+        if (!begun) return REDO_DROP;
+        *read = bytes_at(slot, "bin", end - r->head_n, a, r->head_n) &&
+                redo_bytes(slot, r, body, r->len - r->head_n, b, r->head_n);
+        return !*read ? REDO_DROP : memcmp(a, b, r->head_n) == 0 ? REDO_THERE : REDO_APPLY;
+    }
+    /* the file grew. By this change, as far as its bytes are there: the size
+     * comes last, or earlier after a write error */
+    uint32_t p = r->size;
+    const uint32_t to = size < end ? size : end;
+    bool same = true;
+    while (same && p < to) {
+        uint8_t a[128], b[128];
+        size_t n = to - p < sizeof(a) ? to - p : sizeof(a), i = 0;
+        *read = bytes_at(slot, "bin", p, a, n) && redo_bytes(slot, r, body, p - r->off, b, n);
+        if (!*read) return REDO_DROP;
+        while (i < n && a[i] == b[i]) i++;
+        same = i == n;
+        p += (uint32_t)i;
+    }
+    if (same) return size <= end ? REDO_APPLY : REDO_THERE;
+    /* by an older firmware, from p on; its first bytes may look like ours */
+    for (uint32_t back = 0; back < 4 && p - back >= r->size; back++) {
+        *behind = p - back;
+        if (records_from(slot, *behind, size, read))
+            return *behind == r->size && !begun ? REDO_DROP : REDO_MOVE;
+        if (!*read) return REDO_DROP;
+    }
+    return REDO_DROP;
 }
 
 /* The change becomes real with the record, then goes into the file. False:
@@ -1069,13 +1149,67 @@ static bool redo_make(uint8_t slot, hist_slot_t *s, redo_t *r, const uint8_t *bo
     r->magic = REDO_MAGIC;
     memcpy(b, r, sizeof(*r));
     if (r->kind == REDO_INLINE) memcpy(b + sizeof(*r), body, r->len);
-    s->ready = false;
+    if (s) s->ready = false;
     bool ok = smp_storage_save_blob_sync(key, b, n) == ESP_OK;
     sodium_memzero(b, n);
     heap_caps_free(b);
     if (!ok) return false;
     ok = redo_apply(slot, r, body) && redo_done(slot, r->kind);
-    s->ready = ok;
+    if (s) s->ready = ok;
+    return ok;
+}
+
+/* The change r with the messages from behind to the end of the file after
+ * it: one longer change in its place. Its record replaces the old one in one
+ * write; until then the old one counts, and its bytes are still there. */
+static bool redo_move(uint8_t slot, const redo_t *old, const uint8_t *body, uint32_t behind, uint32_t size)
+{
+    redo_t r = *old;
+    char path[PATH_LEN];
+    uint8_t *b = heap_caps_malloc(JNL_STEP, MALLOC_CAP_SPIRAM);
+    hist_path(slot, "bin", path);
+    FILE *in = b ? fopen(path, "rb") : NULL, *out = NULL;
+    bool ok = in && fseek(in, (long)behind, SEEK_SET) == 0;
+    jnl_t j;
+    memset(&j, 0, sizeof(j));
+    if (old->kind == REDO_INLINE) {
+        ok = ok && jnl_open(&j, slot) && jnl_add(&j, body, old->len);
+        memcpy(r.key, j.key, sizeof(r.key));
+    } else {
+        /* behind what ".jnl" holds, in the same stream of the cipher */
+        hist_path(slot, "jnl", path);
+        out = ok ? fopen(path, "r+b") : NULL;
+        ok = out && fseek(out, (long)old->len, SEEK_SET) == 0;
+    }
+    for (uint32_t p = behind, to = old->len; ok && p < size;) {
+        const size_t at = to % 64;
+        const size_t n = size - p < JNL_STEP - at ? size - p : JNL_STEP - at;
+        ok = fread(b + at, 1, n, in) == n;
+        if (ok && !out) {
+            ok = jnl_add(&j, b + at, n);
+        } else if (ok) {
+            uint32_t block = to / 64;
+            jnl_crypt(r.key, &block, b, at + n);
+            ok = fwrite(b + at, 1, n, out) == n;
+        }
+        p += (uint32_t)n;
+        to += (uint32_t)n;
+    }
+    if (in) fclose(in);
+    if (out) {
+        ok = ok && sg_cardfile_sync(out);
+        if (fclose(out) != 0) ok = false;
+    } else {
+        ok = jnl_close(&j, ok);
+    }
+    sodium_memzero(j.key, sizeof(j.key));
+    if (b) heap_caps_free(b);
+    r.kind = REDO_FILE;
+    r.begun = true;
+    r.len = old->len + (size - behind);
+    r.size = size;
+    ok = ok && redo_make(slot, NULL, &r, NULL);
+    sodium_memzero(&r, sizeof(r));
     return ok;
 }
 
@@ -1106,7 +1240,7 @@ static bool redo_finish(uint8_t slot)
             hist_path(slot, "jnl", jp);
             int jt = sg_cardfile_is(jp, &js);
             if (jt < 0) ok = false;
-            use = jt == 1 && js == r->len;
+            use = jt == 1 && js >= r->len;      /* longer: redo_move was interrupted */
         }
         if (ok && use) {
             /* meant for this file, not for one of another contact */
@@ -1116,15 +1250,19 @@ static bool redo_finish(uint8_t slot)
             use = f && header_read(f, &h) && sodium_memcmp(h.salt, r->salt, HISTORY_SALT_LEN) == 0;
             if (f) fclose(f);
         }
-        if (ok && use) {
-            use = redo_fits(slot, r, size, &ok);
-            if (ok && !use) ESP_LOGW(TAG, "Slot %u: an older firmware went on, an old change is dropped", slot);
-        }
-        if (ok && use) {
+        uint32_t behind = 0;
+        redo_do_t what = ok && use ? redo_fits(slot, r, b + sizeof(*r), size, &behind, &ok) : REDO_DROP;
+        if (ok && use && what == REDO_DROP) ESP_LOGW(TAG, "Slot %u: an older firmware went on, an old change is dropped", slot);
+        if (ok && what == REDO_APPLY) {
             ok = redo_apply(slot, r, b + sizeof(*r));
             if (ok) ESP_LOGW(TAG, "Slot %u: an interrupted change of a message was finished", slot);
         }
-        if (ok) ok = redo_done(slot, n >= sizeof(*r) ? r->kind : 0);
+        if (ok && what == REDO_MOVE) {
+            ok = redo_move(slot, r, b + sizeof(*r), behind, size);
+            if (ok) ESP_LOGW(TAG, "Slot %u: an interrupted change was finished before what an older firmware appended", slot);
+        } else if (ok) {
+            ok = redo_done(slot, n >= sizeof(*r) ? r->kind : 0);
+        }
     }
     sodium_memzero(b, cap);
     heap_caps_free(b);
@@ -1138,7 +1276,7 @@ static bool rec_replace(uint8_t slot, const keys_t *k, hist_slot_t *s, uint32_t 
 {
     uint32_t tail = new_len == old_len ? 0 : s->end - (off + old_len);
     uint32_t len = new_len + tail, end = s->end;
-    redo_t r = { .off = off, .len = len, .size = tail ? end : 0 };
+    redo_t r = { .off = off, .len = len, .size = new_len != old_len ? end : 0 };
     memcpy(r.salt, k->salt, HISTORY_SALT_LEN);
     bool ok;
     char path[PATH_LEN];

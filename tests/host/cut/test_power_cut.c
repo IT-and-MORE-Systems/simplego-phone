@@ -29,7 +29,9 @@
  *            error and a restart, 8 two cuts, 16 a sealed record that does
  *            not read at one start, 32 one that NVS dropped (sum; the first
  *            five without it)
- *   case     the short names in CASES, or "situations"
+ *   case     the short names in CASES, or "situations", or "older" (a change
+ *            of a message is cut, an older firmware starts and appends a
+ *            message, then this one starts again; "older3": one of them)
  *   -report  only the table, no failure (for the numbers of older code)
  *   -more    more lengths of the chat, more cuts during the start after a cut
  *
@@ -1290,6 +1292,239 @@ static int vault_situations(void)
     return fails;
 }
 
+/* A change of a message is cut at every write. Then an older firmware starts:
+ * it knows nothing of the record "hr_XX" and appends a message at the end of
+ * the file, with the header's count as its number (main 9d876c71,
+ * history_append). Then this firmware starts again, and that start is cut,
+ * or fails to write, once more. Nothing of what the older firmware stored may
+ * be damaged, and no message may be half changed. */
+typedef struct {
+    long n;
+    uint32_t no;                /* its number */
+    uint8_t b[4000], key[32];
+} older_rec_t;
+
+typedef struct { const char *what, *id; int len; void (*before)(void); } older_op_t;
+
+typedef struct {
+    const older_op_t *op;
+    older_rec_t o;
+    snap_t was, s;
+    long runs, gone, other, lines, lost, unfinished, left, j, total, at, at2;
+    int mode2, len, n;
+    char json[7000];
+} older_t;
+
+static long file_size(void)
+{
+    struct stat st;
+    return cut_stat(s_bin, &st) == 0 ? st.st_size : -1;
+}
+
+/* a message's record as the older firmware makes it */
+static void older_make(older_rec_t *o, int len)
+{
+    uint8_t h[32], mk[32];
+    size_t mkn = 0;
+    static const char info[] = "simplego-hist-v3-424242424242";
+    chat_file();                /* a restart forgets it */
+    long was = file_size();
+    history_message_t *m = cut_calloc(1, sizeof(*m));
+    m->direction = HISTORY_DIR_RECEIVED;
+    m->timestamp = 1798297777;
+    snprintf(m->msg_id, sizeof(m->msg_id), "older");
+    memset(m->text, 'o', (size_t)len);
+    m->text_len = (uint16_t)len;
+    if (smp_history_append(SLOT, m) != ESP_OK) { printf("the older firmware's message\n"); exit(3); }
+    cut_free(m);
+    o->n = file_size() - was;
+    if (o->n <= 0 || o->n > (long)sizeof(o->b)) { printf("the older firmware's record: %ld\n", o->n); exit(3); }
+    cut_file_t *f = cut_fopen(s_bin, "rb");
+    cut_fread(h, 1, 32, f);
+    cut_fseek(f, was, SEEK_SET);
+    cut_fread(o->b, 1, (size_t)o->n, f);
+    cut_fclose(f);
+    o->no = (uint32_t)(h[6] - 1);
+    smp_storage_load_blob("hist_mk", mk, 32, &mkn);
+    sg_hkdf_sha256(h + 13, 16, mk, 32, (const uint8_t *)info, strlen(info), o->key, 32);
+}
+
+/* the older firmware: one start, one message */
+static void older_run(older_rec_t *o)
+{
+    env_boot();
+    chat_file();
+    uint8_t h[32], aad[5] = { 3, 0, 0, 0, (uint8_t)o->no };
+    cut_file_t *f = cut_fopen(s_bin, "r+b");
+    cut_fread(h, 1, 32, f);
+    if (sg_aes256gcm_decrypt(o->key, o->b + 3, 12, aad, 5, o->b + 15, (size_t)o->n - 31, o->b + o->n - 16, o->b + 15) != 0) { printf("not opened\n"); exit(3); }
+    o->no = aad[4] = h[6];
+    sg_aes256gcm_encrypt(o->key, o->b + 3, 12, aad, 5, o->b + 15, (size_t)o->n - 31, o->b + 15, o->b + o->n - 16);
+    cut_fseek(f, 0, SEEK_END);
+    cut_fwrite(o->b, 1, (size_t)o->n, f);
+    h[6]++;
+    h[8]++;
+    cut_fseek(f, 0, SEEK_SET);
+    cut_fwrite(h, 1, 32, f);
+    cut_fclose(f);
+}
+
+static bool on_record(void)
+{
+    for (int i = 0; i < KV_MAX; i++) if (HE->kv[i].v && strcmp(HE->kv[i].k, "hr_05") == 0) return true;
+    return false;
+}
+
+static void older_op(older_t *t)
+{
+    if (t->op->id) relay_pump();
+    else { world_boot(); snap_take(&t->s); }    /* the first look at the chat */
+}
+
+static bool older_made(const older_t *t)
+{
+    if (!t->op->id) return true;
+    int k = snap_find(&t->s, t->op->id, 0);
+    return k >= 0 && (t->op->len ? t->s.l[k].head[0] == 'e' && (t->s.l[k].flags & HISTORY_FLAG_EDITED) : (t->s.l[k].flags & HISTORY_FLAG_DELETED) != 0);
+}
+
+/* t->at: where the change is cut; t->mode2, at2: what happens to the start
+ * after it; older: how often the older firmware starts */
+static void older_one(older_t *t, int older)
+{
+    world_rollback();
+    if (t->op->id) world_boot();
+    HE->steps = 0;
+    HE->mode = t->at & 1 ? CUT_HALF : CUT_WHOLE;
+    HE->at = t->at / 2;
+    HE->armed = true;
+    if (__builtin_setjmp(HE->jb) == 0) older_op(t);
+    HE->armed = false;
+    HE->mode = CUT_NONE;
+    const bool rec = on_record();
+    t->n = 0;
+    if (older) { older_run(&t->o); t->n++; }
+    if (t->mode2 != CUT_NONE) {
+        HE->steps = 0;
+        HE->mode = t->mode2;
+        HE->at = t->at2;
+        HE->armed = true;
+        if (__builtin_setjmp(HE->jb) == 0) { world_boot(); snap_take(&t->s); }
+        HE->armed = false;
+        HE->mode = CUT_NONE;
+        if (older > 1) { older_run(&t->o); t->n++; }
+    }
+    HE->steps = 0;
+    world_boot();
+    snap_take(&t->s);
+    t->total = HE->steps;
+    t->left += rec;
+    t->runs++;
+    snap_t *s = &t->s;
+    if (T->verbose) { printf("   -- %s, cut %ld%s, older firmware %d times with %d, then mode %d at %ld\n", t->op->what, t->at, rec ? " (on record)" : "", older, t->len, t->mode2, t->at2); snap_print("this firmware again", s); }
+    bool there = s->open, all = s->open;
+    for (int i = 0; i < t->n; i++) {
+        const line_t *l = &s->l[t->was.n + i];
+        there = there && t->was.n + i < s->n && strcmp(l->id, "older") == 0 && l->head[0] == 'o' && !(l->flags & HISTORY_FLAG_REMOVED);
+    }
+    t->gone += !there;
+    if (T->verbose && !there) printf("   ** its message is gone\n");
+    for (int i = 0; i < t->was.n; i++) {
+        const line_t *l = &t->was.l[i];
+        if (t->op->id && strcmp(l->id, t->op->id) == 0) all = all && snap_find(s, t->op->id, 0) == i;
+        else all = all && i < s->n && same_line(&s->l[i], l) && same_form(&s->l[i], l);
+    }
+    t->other += !all;
+    t->lines += s->n != t->was.n + t->n;
+    /* what was decided is finished by the start alone */
+    if (rec && !older) t->unfinished += !older_made(t);
+    /* the relay repeats the change if it was not acknowledged */
+    for (int i = 0; i < W->qn; i++) W->q[i].tries = 0;
+    relay_pump();
+    peer_text("later1", "a later message");
+    relay_pump();
+    world_boot();
+    snap_take(s);
+    t->lost += !older_made(t) || snap_find(s, "later1", 0) < 0 || (there && t->n && snap_find(s, "older", 0) < 0);
+}
+
+static int older_situations(int only)
+{
+    static const case_t none = { "sit", "", p_text, op_rx, RX, NULL, NULL, NULL, { 9 } };
+    static const older_op_t OP[] = {
+        { "the last message gets longer",        "m8", 300, NULL },
+        { "the last message gets much longer",   "m8", 5000, NULL },
+        { "the last message gets shorter",       "m8", 2, NULL },
+        { "the last message is deleted",         "m8", 0, NULL },
+        { "a message in the middle gets longer", "m4", 300, NULL },
+        { "one in the middle, much longer",      "m4", 5000, NULL },
+        { "one in the middle gets shorter",      "m4", 2, NULL },
+        { "one in the middle is deleted",        "m4", 0, NULL },
+        { "messages get their right numbers",    NULL, 0, d_shifted },
+    };
+    static const int LEN[] = { 0, 1, 120, 900 };        /* 0: no older firmware */
+    int fails = 0;
+    T->c = &none;
+    older_t *t = calloc(1, sizeof(*t));
+    for (size_t c = 0; c < sizeof(OP) / sizeof(OP[0]); c++) {
+        if (only >= 0 && (size_t)only != c) continue;
+        t->op = &OP[c];
+        t->runs = t->gone = t->other = t->lines = t->lost = t->unfinished = t->left = 0;
+        for (size_t l = 0; l < sizeof(LEN) / sizeof(LEN[0]); l++) {
+            t->len = LEN[l];
+            world_new();
+            old_chat(9);
+            snap_take(&t->was);
+            if (OP[c].before) {
+                chat_file();
+                OP[c].before();
+            } else if (OP[c].len) {
+                char *j = t->json;
+                j += sprintf(j, "{\"v\":\"1-16\",\"msgId\":\"chg\",\"event\":\"x.msg.update\",\"params\":{\"msgId\":\"%s\",\"content\":{\"type\":\"text\",\"text\":\"", OP[c].id);
+                memset(j, 'e', (size_t)OP[c].len);
+                strcpy(j + OP[c].len, "\"}}}");
+                peer_say(t->json, 2900, 0, NULL);
+            } else {
+                change("x.msg.del", OP[c].id, "");
+            }
+            world_base();
+            world_rollback();
+            world_boot();
+            if (t->len) older_make(&t->o, t->len);
+            world_rollback();
+            if (OP[c].id) world_boot();
+            HE->steps = 0;
+            older_op(t);
+            const long total = HE->steps;
+            for (t->at = 0; t->at <= 2 * total; t->at++) {
+                t->mode2 = CUT_NONE;
+                long rec = t->left;
+                older_one(t, t->len != 0);
+                if (rec == t->left || t->len == 1 || (t->len == 900 && !T->more)) continue;
+                const long again = t->total;
+                const int step = T->more ? 1 : 3;
+                static const int M[] = { CUT_WHOLE, CUT_HALF, CUT_ERR_ONE, CUT_ERR_CARD };
+                for (size_t m = 0; m < sizeof(M) / sizeof(M[0]); m++) {
+                    for (t->at2 = (t->at + (long)m) % step; t->at2 < again; t->at2 += step) {
+                        t->mode2 = M[m];
+                        older_one(t, t->len != 0);
+                        if (t->len) older_one(t, 2);
+                    }
+                }
+            }
+        }
+        long bad = t->gone + t->other + t->lines + t->lost + t->unfinished;
+        printf("older firmware: %-36s %6ld runs, %5ld on record: ", OP[c].what, t->runs, t->left);
+        if (bad) printf("FAIL: its message gone %ld, others %ld, lines %ld, not finished %ld, not changed in the end %ld\n", t->gone, t->other, t->lines, t->unfinished, t->lost);
+        else if (!t->left) { printf("FAIL: the change never was on record\n"); bad = 1; }
+        else printf("ok\n");
+        fflush(stdout);
+        fails += bad != 0;
+    }
+    free(t);
+    return fails;
+}
+
 static const char *const MODES[] = { "cut", "error, goes on", "error, restart", "cut twice", "a record unread", "a record dropped" };
 
 static int run_case(const case_t *c, int group)
@@ -1355,15 +1590,17 @@ int main(int argc, char **argv)
     env_init();
     T = calloc(1, sizeof(*T));
     int fails = 0, groups = 31, named = 0;
-    bool sit = false;
+    bool sit = false, older = false;
+    int only = -1;                  /* "older3": this one of them */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-v") == 0) T->verbose = HE->verbose = true;
         else if (strcmp(argv[i], "-report") == 0) T->report = true;
         else if (strcmp(argv[i], "-more") == 0) T->more = true;
         else if (strncmp(argv[i], "-g", 2) == 0) groups = atoi(argv[i] + 2);
-        else { named++; sit |= strcmp(argv[i], "situations") == 0; }
+        else { named++; sit |= strcmp(argv[i], "situations") == 0; older |= strncmp(argv[i], "older", 5) == 0; if (strncmp(argv[i], "older", 5) == 0 && argv[i][5]) only = atoi(argv[i] + 5); }
     }
     if (sit || (!named && (groups & 1))) fails += situations() + own_situations() + lasting_situations() + vault_situations();
+    if (older || (!named && (groups & 1))) fails += older_situations(only);
     if (groups & 1) printf("%-32s %-15s %6s %6s | %5s %5s %5s %5s %5s %5s %5s %5s %5s\n", "", "", "writes", "runs", "1", "2", "3", "4", "5", "6", "7", "8", "S");
     for (int k = 0; k < NCASES; k++) {
         bool want = named == 0;
