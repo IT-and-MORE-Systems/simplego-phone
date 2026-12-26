@@ -22,9 +22,6 @@
 #include "simplego_core.h"
 #include "smp_tasks.h"
 #include "esp_log.h"
-#if CONFIG_SIMPLEGO_FILES
-#include "sg_files.h"
-#endif
 static const char *TAG = "XFTP_RX";
 #define RLOGI(...) ESP_LOGI(TAG, __VA_ARGS__)
 #define RLOGW(...) ESP_LOGW(TAG, __VA_ARGS__)
@@ -54,6 +51,10 @@ static void rx_unlock(void) { xSemaphoreGive(s_lock); }
 #define RLOGW(...) do { printf("W XFTP_RX: " __VA_ARGS__); printf("\n"); } while (0)
 static void rx_lock(void) {}
 static void rx_unlock(void) {}
+#endif
+
+#if CONFIG_SIMPLEGO_FILES
+#include "sg_files.h"
 #endif
 
 typedef struct {
@@ -184,6 +185,7 @@ static void fail(rx_file_t *f, int err)
 static void add_part(rx_file_t *f, const char *text, int32_t no, bool complete)
 {
     if (f->info.state != SG_XFTP_RX_WAITING) return;
+    if (no >= 0 && no <= f->part_no) return;        /* it came before (Phone 38) */
     if (no != f->part_no + 1 || f->complete || no > XFTP_RX_MAX_PARTS) {
         RLOGW("description part out of order or over the limit: file refused");
         fail(f, SG_XFTP_ERR_DESCR);
@@ -242,7 +244,12 @@ int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
     switch (ev->type) {
     case CHAT_EV_FILE: {
         if (!ev->has_descr || !msg_id_ok(ev->msg_id)) break;
-        if (find_locked(contact, ev->msg_id) >= 0) break;       /* a repeat */
+        h = find_locked(contact, ev->msg_id);
+        if (h >= 0) {
+            /* a repeat: only what the file store did not take is of interest */
+            if (!s_rx[h]->keep_text || !s_rx[h]->parsed || !s_rx[h]->descr) h = -1;
+            break;
+        }
         h = slot_locked();
         if (h < 0) break;
         rx_file_t *f = xftp_alloc(sizeof(rx_file_t));
@@ -323,14 +330,28 @@ int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
     rx_unlock();
     if (text) {
 #if CONFIG_SIMPLEGO_FILES
-        if (sg_files_ready() &&
-            sg_files_chat_offer(contact, mid, &info, text, text_len, prev, prev_len) != SG_FILES_OK)
-            RLOGW("file not kept for later (no card or the store refused)");
+        int frc = sg_files_chat_offer(contact, mid, &info, text, text_len, prev, prev_len);
+        if (frc != SG_FILES_OK) {
+            RLOGW("file not kept for later (%d)", frc);
+            /* a full index stays full; the card and the memory are asked again */
+            bool later = frc == SG_FILES_ERR_IO || frc == SG_FILES_ERR_NOMEM || frc == SG_FILES_ERR_CLOSED;
+            rx_lock();
+            if (later && h >= 0 && s_rx[h] && !s_rx[h]->descr) {
+                s_rx[h]->descr = text;
+                s_rx[h]->descr_len = text_len;
+                s_rx[h]->descr_cap = text_cap;
+                s_rx[h]->keep_text = true;
+                text = NULL;
+                h = XFTP_RX_KEEP;
+            }
+            rx_unlock();
+        }
 #else
         (void)text_len;
 #endif
         xftp_free(text, text_cap);
         xftp_free(prev, prev_len);
+        if (h == XFTP_RX_KEEP) return h;
     }
 #ifdef ESP_PLATFORM
     if (notify) smp_notify_file(contact, mid);

@@ -53,11 +53,13 @@ typedef enum {
     NET_CMD_ADD_CONTACT,       // Create new contact queue on server
     NET_CMD_SUBSCRIBE_CONTACT, // Re-subscribe one contact's queues (contact_idx)
     NET_CMD_SUBSCRIBE_RETRY,   // Phone 19b: SUB the queues that got no answer
+    NET_CMD_KEPT,              // Phone 38: no ACK comes for this queue's message; the
+                               // next SUB includes it, and the relay delivers it again
 } net_cmd_type_t;
 
 typedef struct {
     net_cmd_type_t cmd;
-    // For NET_CMD_SEND_ACK:
+    // For NET_CMD_SEND_ACK, and the queue of NET_CMD_KEPT:
     uint8_t recipient_id[24];
     int recipient_id_len;
     uint8_t msg_id[SMP_MSG_ID_MAX];  // echoed exactly in ACK

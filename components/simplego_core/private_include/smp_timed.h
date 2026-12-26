@@ -32,9 +32,16 @@
  *  history and the vault. */
 typedef void (*timed_gone_fn)(int slot, const char *msg_id);
 
+typedef enum {
+    TIMED_OK = 1,
+    TIMED_FULL = 0,         /* the list is full (or no message id): not taken */
+    TIMED_NOT_STORED = -1,  /* the key store did not take it: note it again (Phone 38) */
+} timed_result_t;
+
 /** A new message with a timer: ttl seconds, delete_at 0 for a received
- *  one (its timer starts when it is read). False if the list is full. */
-bool timed_note(int slot, const char *msg_id, int32_t ttl, int64_t delete_at);
+ *  one (its timer starts when it is read). Noted again it changes nothing:
+ *  a timer that runs is not set back. */
+timed_result_t timed_note(int slot, const char *msg_id, int32_t ttl, int64_t delete_at);
 
 /** The chat of slot was read at now: the timers of its messages that had
  *  not started start (the history records get their deleteAt). */

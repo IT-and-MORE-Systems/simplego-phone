@@ -1738,10 +1738,11 @@ static uint32_t *older_offsets(uint8_t slot, const hist_slot_t *s, uint32_t n)
 }
 
 static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id,
-                                   history_update_fn fn, void *ctx)
+                                      history_update_fn fn, void *ctx)
 {
-    if (!msg_id || !msg_id[0] || !fn) return ESP_ERR_INVALID_ARG;
-    if (strnlen(msg_id, HISTORY_MSG_ID_MAX) >= HISTORY_MSG_ID_MAX) return ESP_ERR_NOT_FOUND;
+    /* msg_id NULL: the newest record */
+    if ((msg_id && !msg_id[0]) || !fn) return ESP_ERR_INVALID_ARG;
+    if (msg_id && strnlen(msg_id, HISTORY_MSG_ID_MAX) >= HISTORY_MSG_ID_MAX) return ESP_ERR_NOT_FOUND;
 
     keys_t k;
     hist_slot_t *s = NULL;
@@ -1783,9 +1784,11 @@ static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id,
         size_t pt_len = 0;
         uint8_t *pt = history_open_record(rec, (uint16_t)rl, i, slot, NULL, k.v3, &is_v3, &pt_len);
         /* Only v3 records can carry a message id */
-        if (!pt || !is_v3 || !history_unpack(pt, pt_len, true, m)) continue;
+        bool read = pt && is_v3 && history_unpack(pt, pt_len, true, m);
+        if (!read && !msg_id) break;
+        if (!read) continue;
         sodium_memzero(pt, pt_len);
-        if (strcmp(m->msg_id, msg_id) != 0) continue;
+        if (msg_id && strcmp(m->msg_id, msg_id) != 0) continue;
 
         /* Found */
         err = ESP_OK;
@@ -1801,6 +1804,7 @@ static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id,
             fclose(f);
             f = NULL;
             if (!s->ready || s->n != n || !rec_replace(slot, &k, s, off, rl, new_rec, (uint32_t)new_len)) err = ESP_FAIL;
+            if (!msg_id) s->rx_known = false;       /* it may name another message of the relay now */
             sd_unlock();
         }
         free(new_rec);
@@ -2042,6 +2046,13 @@ esp_err_t smp_history_update_by_id(uint8_t slot, const char *msg_id,
 {
     esp_err_t err = history_update_by_id(slot, msg_id, fn, ctx);
     if (err == ESP_OK) sum_refresh(slot);      /* it may have been the last one */
+    return err;
+}
+
+esp_err_t smp_history_update_last(uint8_t slot, history_update_fn fn, void *ctx)
+{
+    esp_err_t err = history_update_by_id(slot, NULL, fn, ctx);
+    if (err == ESP_OK) sum_refresh(slot);
     return err;
 }
 

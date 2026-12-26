@@ -89,9 +89,17 @@ static struct {
     size_t n;
 } s_rec[4];
 static int s_writes;
+static bool s_refuse;           /* the key store takes nothing */
+
+bool smp_storage_exists(const char *key)
+{
+    for (int i = 0; i < 4; i++) if (s_rec[i].b && strcmp(s_rec[i].key, key) == 0) return true;
+    return false;
+}
 
 esp_err_t smp_storage_save_blob(const char *key, const void *data, size_t len)
 {
+    if (s_refuse) return ESP_FAIL;
     for (int i = 0; i < 4; i++) {
         if (!s_rec[i].b || strcmp(s_rec[i].key, key) == 0) {
             free(s_rec[i].b);
@@ -238,11 +246,22 @@ int main(void)
     char id[16];
     for (int i = 0; i < TIMED_MAX; i++) {
         snprintf(id, sizeof(id), "f%d", i);
-        all &= timed_note(6, id, 30, 0);
+        all &= timed_note(6, id, 30, 0) == TIMED_OK;
     }
-    CHECK(all && !timed_note(6, "one-more", 30, 0), "TIMED_MAX entries, the next one refused");
+    CHECK(all && timed_note(6, "one-more", 30, 0) == TIMED_FULL, "TIMED_MAX entries, the next one refused");
     timed_slot_gone(6);
     CHECK(timed_count(NULL) == 0, "empty again");
+    /* Phone 38: a message the relay delivers again is noted again */
+    timed_note(8, "g1", 30, 0);
+    timed_read(8, T + 9000);
+    int64_t due = timed_next();
+    CHECK(due == T + 9030 && timed_note(8, "g1", 30, 0) == TIMED_OK && timed_next() == due && timed_count(NULL) == 1,
+          "noted again: the running timer is not set back");
+    s_refuse = true;
+    CHECK(timed_note(8, "g2", 30, 0) == TIMED_NOT_STORED, "a list that is not stored says so");
+    s_refuse = false;
+    CHECK(timed_note(8, "g2", 30, 0) == TIMED_OK && timed_count(NULL) == 2, "and takes the message the next time");
+    timed_slot_gone(8);
     bool nothing = true;
     for (int i = 0; i < 4; i++) nothing &= s_rec[i].b == NULL;
     CHECK(nothing, "an empty list leaves no record");

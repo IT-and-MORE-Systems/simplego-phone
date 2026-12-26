@@ -18,7 +18,8 @@ void app_payload_process(bool offline);
 /** The core stops: queued payloads are dropped (wiped) */
 void app_payload_drop(void);
 
-/** A received payload (CHAT_EV_APP) of contact slot: to its route */
-void app_payload_received(int slot, const char *app_id, const char *b64, size_t n);
+/** A received payload (CHAT_EV_APP) of contact slot: to its route. False:
+ *  no memory, the message has to come again (Phone 38). */
+bool app_payload_received(int slot, const char *app_id, const char *b64, size_t n);
 
 #endif /* SG_APP_PAYLOAD_INT_H */

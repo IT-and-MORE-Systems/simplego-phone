@@ -30,7 +30,10 @@
  * @param out_peer_found   OUT: true if new peer key was extracted. Pass NULL if not needed.
  * @param out_plain        OUT: allocated plaintext buffer (caller must free!)
  * @param out_plain_len    OUT: length of decrypted data
- * @return 0 on success, negative on error:
+ * @param out_ts           OUT: when the relay took the message (Unix s), 0 if
+ *                         it does not say. Pass NULL if not needed.
+ * @return 0 on success, SMP_E2E_QUOTA: no message, the relay says that the
+ *         queue was full (nothing to read), negative on error:
  *         -1 = malloc failed
  *         -2 = server decrypt failed
  *         -3 = no sender key found
@@ -46,4 +49,6 @@ int smp_e2e_decrypt_reply_message_ex(
     bool e2e_peer_valid,
     uint8_t *out_peer_public,
     bool *out_peer_found,
-    uint8_t **out_plain, size_t *out_plain_len);
+    uint8_t **out_plain, size_t *out_plain_len,
+    int64_t *out_ts);
+#define SMP_E2E_QUOTA 1

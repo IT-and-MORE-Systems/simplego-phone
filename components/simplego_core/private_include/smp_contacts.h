@@ -88,7 +88,7 @@ void subscribe_contact(smp_tls_t *ssl, uint8_t *block,
 
 // Network Task: a received frame (a MSG marks its queue as pending), a
 // frame that could not be handed on (a MSG asks for a new SUB), an ACK sent
-// (clears it), a new connection (clears all).
+// or a message that gets none (clears it), a new connection (clears all).
 void sub_note_frame(const uint8_t *resp, int content_len);
 void sub_note_dropped(const uint8_t *resp, int content_len);
 void sub_note_ack(const uint8_t *id, uint8_t len);

@@ -73,7 +73,9 @@ typedef enum {
 typedef struct {
     /* a payload of the route's App ID from contact slot; data is valid only
      * during the call (copy what is kept). Called on the core's App Task:
-     * do not block, do not call into the UI toolkit. */
+     * do not block, do not call into the UI toolkit. It can come twice: a
+     * power cut before the relay heard of the first time makes it deliver
+     * the message again (Phone 38). None is lost that way. */
     void (*on_payload)(int slot, const uint8_t *data, size_t len, void *ctx);
     /* the result of sg_app_payload_send's seq; optional (NULL) */
     void (*on_status)(int slot, uint32_t seq, sg_app_pay_status_t st, void *ctx);

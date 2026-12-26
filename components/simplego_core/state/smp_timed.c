@@ -77,8 +77,18 @@ static bool load(void)
     s_n = 0;
     size_t cap = TIMED_HDR + (size_t)TIMED_MAX * TIMED_ENT_MAX, len = 0;
     uint8_t *b = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-    if (!b) return true;
-    if (smp_storage_load_blob(TIMED_KEY, b, cap, &len) == ESP_OK && len >= TIMED_HDR && b[0] == TIMED_VERSION) {
+    if (!b) {
+        s_loaded = false;
+        return false;
+    }
+    esp_err_t err = smp_storage_load_blob(TIMED_KEY, b, cap, &len);
+    if (err != ESP_OK && smp_storage_exists(TIMED_KEY)) {
+        /* it is there and was not read: an empty list would replace it */
+        s_loaded = false;
+        heap_caps_free(b);
+        return false;
+    }
+    if (err == ESP_OK && len >= TIMED_HDR && b[0] == TIMED_VERSION) {
         int count = (int)get_be(b + 1, 2);
         s_seen = s_seen_saved = (int64_t)get_be(b + 3, 8);
         size_t p = TIMED_HDR;
@@ -103,17 +113,17 @@ static bool load(void)
     return true;
 }
 
-static void save(void)
+static bool save(void)
 {
-    if (!s_ent) return;
+    if (!s_ent) return false;
     if (s_n == 0) {
-        smp_storage_delete(TIMED_KEY);
+        if (smp_storage_exists(TIMED_KEY) && smp_storage_delete(TIMED_KEY) != ESP_OK) return false;
         s_seen_saved = s_seen;
-        return;
+        return true;
     }
     size_t cap = TIMED_HDR + (size_t)s_n * TIMED_ENT_MAX;
     uint8_t *b = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-    if (!b) return;
+    if (!b) return false;
     b[0] = TIMED_VERSION;
     put_be(b + 1, (uint64_t)s_n, 2);
     put_be(b + 3, (uint64_t)s_seen, 8);
@@ -128,10 +138,12 @@ static void save(void)
         memcpy(b + p + 14, e->id, il);
         p += 14 + il;
     }
-    if (smp_storage_save_blob(TIMED_KEY, b, p) != ESP_OK) ESP_LOGW(TAG, "the list was not stored");
-    else s_seen_saved = s_seen;
+    bool ok = smp_storage_save_blob(TIMED_KEY, b, p) == ESP_OK;
+    if (ok) s_seen_saved = s_seen;
+    else ESP_LOGW(TAG, "the list was not stored");
     sodium_memzero(b, cap);
     heap_caps_free(b);
+    return ok;
 }
 
 static int find(int slot, const char *id)
@@ -154,29 +166,30 @@ static void seen(int64_t now)
     if (now > s_seen) s_seen = now;
 }
 
-bool timed_note(int slot, const char *msg_id, int32_t ttl, int64_t delete_at)
+timed_result_t timed_note(int slot, const char *msg_id, int32_t ttl, int64_t delete_at)
 {
     if (slot < 0 || slot >= HISTORY_MAX_SLOTS || !msg_id || !msg_id[0] || ttl <= 0 ||
-        strlen(msg_id) >= HISTORY_MSG_ID_MAX || !load())
-        return false;
+        strlen(msg_id) >= HISTORY_MSG_ID_MAX)
+        return TIMED_FULL;
+    if (!load()) return TIMED_NOT_STORED;
     int i = find(slot, msg_id);
     if (i < 0) {
         if (s_n >= TIMED_MAX) {
             ESP_LOGW(TAG, "the list is full (%d): a message of contact [%d] keeps its timer in the history only",
                      TIMED_MAX, slot);
-            return false;
+            return TIMED_FULL;
         }
         i = s_n++;
     }
     timed_ent_t *e = &s_ent[i];
     e->slot = (uint8_t)slot;
     e->ttl = ttl;
-    e->delete_at = delete_at;
+    if (!e->delete_at) e->delete_at = delete_at;
     snprintf(e->id, sizeof(e->id), "%s", msg_id);
-    save();
+    if (!save()) return TIMED_NOT_STORED;
     ESP_LOGI(TAG, "a message of contact [%d] with a timer of %ld s (%s)", slot, (long)ttl,
              delete_at ? "started" : "starts when read");
-    return true;
+    return TIMED_OK;
 }
 
 typedef struct {
@@ -215,6 +228,9 @@ static bool apply_gone(history_message_t *m, void *ctx)
     sodium_memzero(m->text, sizeof(m->text));
     m->text_len = 0;
     sodium_memzero(m->reactions, sizeof(m->reactions));
+    sodium_memzero(m->own_reactions, sizeof(m->own_reactions));
+    sodium_memzero(m->quote_text, sizeof(m->quote_text));
+    m->quote_id[0] = '\0';
     m->flags = (uint8_t)(m->flags | HISTORY_FLAG_REMOVED);
     return true;
 }

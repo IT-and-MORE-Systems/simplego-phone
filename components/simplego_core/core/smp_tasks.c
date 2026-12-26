@@ -390,8 +390,8 @@ static volatile int s_handshake_contact_idx = -1;
 static volatile int s_invite_queued = 0;
 static volatile bool s_invite_abort = false;
 
-/* Invitation retry (App Task, defined further down) */
-static void app_invitation_retry_due(void);
+/* What was not acknowledged is asked for again (App Task, defined further down) */
+static void app_kept_retry_due(void);
 
 // Helper: log both internal and PSRAM heap
 static void log_heap(const char *label)
@@ -700,6 +700,10 @@ static void network_task(void *arg)
                                      cmd->recipient_id, cmd->recipient_id_len,
                                      cmd->msg_id, cmd->msg_id_len,
                                      cmd->rcv_auth_secret);
+                        sub_note_ack(cmd->recipient_id, cmd->recipient_id_len);
+                        break;
+
+                    case NET_CMD_KEPT:
                         sub_note_ack(cmd->recipient_id, cmd->recipient_id_len);
                         break;
 
@@ -2684,7 +2688,7 @@ static void app_process_deferred_work(void)
 
     app_link_work();
     app_inviter_retry_due();
-    app_invitation_retry_due();
+    app_kept_retry_due();
     if (smp_contacts_take_lost_msgs()) {
         ESP_LOGW(TAG_APP, "APP: a delivered message was dropped, subscribing again");
         s_resubscribe_pending = true;
@@ -2881,24 +2885,45 @@ static void app_hs_connected(int hs_contact, const char *how)
     s_resubscribe_contact = hs_contact;
 }
 
-/* Invitation that could not be answered (peer relay unreachable): it was
- * not acknowledged, so a new SUB makes the relay deliver it again. */
-static int64_t  s_inv_retry_at_us = -1;
-static uint32_t s_inv_retry_pause_ms = 0;
+/* What was not acknowledged: an invitation that could not be answered (peer
+ * relay unreachable) or a message that could not be stored (Phone 38: no
+ * card, a failed write). A new SUB makes the relay deliver it again; it
+ * holds what came behind it in the same queue until then. */
+static int64_t  s_kept_retry_at_us = -1;
+static uint32_t s_kept_retry_pause_ms = 0;
 
-static void app_invitation_retry_later(void)
+static void app_kept_retry_later(const char *what, const uint8_t *queue_id, int queue_id_len)
 {
-    s_inv_retry_pause_ms = smp_retry_next_ms(s_inv_retry_pause_ms, false);
-    s_inv_retry_at_us = esp_timer_get_time() + (int64_t)s_inv_retry_pause_ms * 1000;
-    ESP_LOGW(TAG_APP, "APP: invitation kept, asking the relay again in %lu s",
-             (unsigned long)(s_inv_retry_pause_ms / 1000));
+    /* a queue whose message waits for its ACK gets no SUB (smp_contacts.c):
+     * this one is not waited for any more */
+    net_cmd_t cmd = { .cmd = NET_CMD_KEPT };
+    if (queue_id_len > 0 && queue_id_len <= (int)sizeof(cmd.recipient_id)) {
+        memcpy(cmd.recipient_id, queue_id, (size_t)queue_id_len);
+        cmd.recipient_id_len = queue_id_len;
+        if (xRingbufferSend(app_to_net_buf, &cmd, sizeof(cmd), pdMS_TO_TICKS(1000)) != pdTRUE)
+            ESP_LOGE(TAG_APP, "APP: Failed to tell the Network Task of a kept message");
+    }
+    if (s_kept_retry_at_us >= 0) return;        /* asked for already: one SUB serves all */
+    s_kept_retry_pause_ms = smp_retry_next_ms(s_kept_retry_pause_ms, false);
+    s_kept_retry_at_us = esp_timer_get_time() + (int64_t)s_kept_retry_pause_ms * 1000;
+    ESP_LOGW(TAG_APP, "APP: %s kept, asking the relay again in %lu s", what,
+             (unsigned long)(s_kept_retry_pause_ms / 1000));
 }
 
-static void app_invitation_retry_due(void)
+static void app_kept_retry_due(void)
 {
-    if (s_inv_retry_at_us < 0 || esp_timer_get_time() < s_inv_retry_at_us) return;
-    s_inv_retry_at_us = -1;
+    if (s_kept_retry_at_us < 0 || esp_timer_get_time() < s_kept_retry_at_us) return;
+    s_kept_retry_at_us = -1;
     app_request_subscribe_all();
+}
+
+/* the relay's word about a message: its id and time stamp */
+static smp_rx_meta_t app_rx_meta(const uint8_t *msg_id, uint8_t len, int64_t ts)
+{
+    smp_rx_meta_t m = { .ts = ts };
+    m.relay_id_len = len <= sizeof(m.relay_id) ? len : (uint8_t)sizeof(m.relay_id);
+    memcpy(m.relay_id, msg_id, m.relay_id_len);
+    return m;
 }
 
 static void app_handle_reply_queue_msg(
@@ -2914,6 +2939,8 @@ static void app_handle_reply_queue_msg(
     uint8_t *e2e_plain = NULL;
     size_t e2e_plain_len = 0;
     int e2e_ret = -99;
+    int64_t ts = 0;
+    smp_agent_result_t res = SMP_AGENT_DONE;
 
     reply_queue_t *rq = reply_queue_get(rq_contact);
     if (rq && rq->valid) {
@@ -2927,7 +2954,7 @@ static void app_handle_reply_queue_msg(
             rq->e2e_peer_public,
             rq->e2e_peer_valid,
             new_peer, &new_peer_found,
-            &e2e_plain, &e2e_plain_len);
+            &e2e_plain, &e2e_plain_len, &ts);
 
         if (new_peer_found) {
             memcpy(rq->e2e_peer_public, new_peer, 32);
@@ -2946,17 +2973,31 @@ static void app_handle_reply_queue_msg(
         ESP_LOGI(TAG_APP, "   35a: Active slot set to [%d] BEFORE agent_process", hs_contact);
 
         bool fast_conf = false;
-        smp_agent_process_message(e2e_plain, e2e_plain_len,
-               &contacts_db.contacts[hs_contact], &fast_conf);
+        smp_rx_meta_t rx = app_rx_meta(msg_id, msgIdLen, ts);
+        res = smp_agent_process_message(e2e_plain, e2e_plain_len,
+               &contacts_db.contacts[hs_contact], &rx, &fast_conf);
         free(e2e_plain);
         if (fast_conf && !is_42d_done(hs_contact)) {
             // Fast handshake: the peer secured our reply queue with SKEY
             // and confirmed without a key. No KEY, no HELLO.
             app_hs_connected(hs_contact, "fast handshake, both queues secured by their sender");
         }
-    } else {
+    } else if (e2e_ret == -1) {
+        ESP_LOGE(TAG_APP, "   Reply Queue: no memory to decrypt");
+        res = SMP_AGENT_KEEP;
+    } else if (e2e_ret != SMP_E2E_QUOTA) {
         ESP_LOGE(TAG_APP, "   Reply Queue decrypt failed! ret=%d", e2e_ret);
+        /* a contact's message nobody can read: the chat says so (Phone 38) */
+        smp_rx_meta_t rx = app_rx_meta(msg_id, msgIdLen, 0);
+        if (is_42d_done(rq_contact) && !chat_rx_unreadable(rq_contact, &rx)) res = SMP_AGENT_KEEP;
     }
+
+    /* Phone 38: no ACK for what is not stored */
+    if (res == SMP_AGENT_KEEP) {
+        app_kept_retry_later("a message", rq ? rq->rcv_id : NULL, rq ? rq->rcv_id_len : 0);
+        return;
+    }
+    s_kept_retry_pause_ms = 0;
 
     // ACK Reply Queue with per-contact auth keys
     {
@@ -3028,6 +3069,7 @@ static void app_handle_contact_queue_msg(
 
             uint8_t *e2e_plain = NULL;
             size_t e2e_plain_len = 0;
+            int64_t ts = 0;
             uint8_t new_peer[32];
             bool new_peer_found = false;
 
@@ -3038,7 +3080,7 @@ static void app_handle_contact_queue_msg(
                 s_cq_e2e_peer_public,
                 s_cq_e2e_peer_valid,
                 new_peer, &new_peer_found,
-                &e2e_plain, &e2e_plain_len);
+                &e2e_plain, &e2e_plain_len, &ts);
 
             sodium_memzero(cq_shared, 32);
 
@@ -3050,9 +3092,15 @@ static void app_handle_contact_queue_msg(
 
             if (e2e_ret == 0 && e2e_plain) {
                 ESP_LOGI(TAG_APP, "   CQ Full pipeline: Layer 3+2 OK (%zu bytes)", e2e_plain_len);
-                smp_agent_process_message(e2e_plain, e2e_plain_len,
-                    contact, NULL);
+                smp_rx_meta_t rx = app_rx_meta(msg_id, msgIdLen, ts);
+                smp_agent_result_t res = smp_agent_process_message(e2e_plain, e2e_plain_len,
+                    contact, &rx, NULL);
                 free(e2e_plain);
+                if (res == SMP_AGENT_KEEP) {
+                    app_kept_retry_later("a message", contact->recipient_id, contact->recipient_id_len);
+                    return;
+                }
+                s_kept_retry_pause_ms = 0;
 
                 app_send_ack(contact->recipient_id, contact->recipient_id_len,
                              msg_id, msgIdLen, contact->rcv_auth_secret);
@@ -3073,10 +3121,10 @@ fallback:;
                 if (parse_agent_message(contact, plain, plain_len) < 0) {
                     /* Invitation not answered: keep it on the relay. */
                     heap_caps_free(plain);
-                    app_invitation_retry_later();
+                    app_kept_retry_later("an invitation", contact->recipient_id, contact->recipient_id_len);
                     return;
                 }
-                s_inv_retry_pause_ms = 0;
+                s_kept_retry_pause_ms = 0;
             } else {
                 ESP_LOGE(TAG_APP, "   Decrypt FAILED!");
             }

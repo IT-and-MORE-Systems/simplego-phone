@@ -202,14 +202,14 @@ void app_payload_drop(void)
     for (int i = 0; i < n; i++) pay_free(&q[i]);
 }
 
-void app_payload_received(int slot, const char *app_id, const char *b64, size_t n)
+bool app_payload_received(int slot, const char *app_id, const char *b64, size_t n)
 {
     size_t cap = n / 4 * 3 + 3;
     if (cap > SG_APP_PAYLOAD_RX_MAX) cap = SG_APP_PAYLOAD_RX_MAX;
     uint8_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!buf) {
         ESP_LOGE(TAG, "no memory for an App payload");
-        return;
+        return false;
     }
     int rc = app_route_deliver(slot, app_id, b64, n, buf, cap);
 #if CONFIG_SIMPLEGO_TEST_LINK_PASTE
@@ -227,4 +227,5 @@ void app_payload_received(int slot, const char *app_id, const char *b64, size_t 
 #endif
     sodium_memzero(buf, cap);
     heap_caps_free(buf);
+    return true;
 }

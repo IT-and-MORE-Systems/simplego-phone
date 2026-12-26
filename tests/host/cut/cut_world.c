@@ -116,7 +116,7 @@ void xftp_client_cancel_all(void) {}
 void xftp_client_resume(void) {}
 int xftp_download(const xftp_descr_t *d, const xftp_get_opts_t *o, const sg_xftp_sink_t *s, sg_xftp_stats_t *e) { (void)d; (void)o; (void)s; (void)e; return -1; }
 
-void app_payload_received(int slot, const char *id, const char *b, size_t n) { (void)slot; (void)id; (void)b; (void)n; W->payloads++; }
+bool app_payload_received(int slot, const char *id, const char *b, size_t n) { (void)slot; (void)id; (void)b; (void)n; W->payloads++; return true; }
 
 void sg_timed_boot_run(void)
 {
@@ -225,7 +225,7 @@ static void say(const uint8_t *inner, size_t jl, size_t padded, int nids, const 
     env[0] = (uint8_t)((e - 2) >> 8);
     env[1] = (uint8_t)(e - 2);
     sg_entropy_fill(m->rid, sizeof(m->rid));
-    m->ts = HE->now - 3600 + (int64_t)m->snd_id;        /* the relay took it an hour ago */
+    m->ts = 1798296400 + (int64_t)m->snd_id;        /* the relay took it an hour ago */
     m->env = keep(env, e);
     m->len = e;
     m->nids = nids;
@@ -287,8 +287,9 @@ static bool dev_receive(const rmsg_t *m)
 {
     ratchet_set_active(SLOT);
     bool fast = false;
-    smp_agent_process_message(m->env, m->len, &contacts_db.contacts[SLOT], &fast);
-    return true;
+    smp_rx_meta_t rx = { .ts = m->ts, .relay_id_len = sizeof(m->rid) };
+    memcpy(rx.relay_id, m->rid, sizeof(m->rid));
+    return smp_agent_process_message(m->env, m->len, &contacts_db.contacts[SLOT], &rx, &fast) != SMP_AGENT_KEEP;
 }
 
 void relay_pump(void)

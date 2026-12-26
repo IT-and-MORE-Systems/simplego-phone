@@ -196,6 +196,10 @@ typedef bool (*history_update_fn)(history_message_t *m, void *ctx);
 esp_err_t smp_history_update_by_id(uint8_t slot, const char *msg_id,
                                    history_update_fn fn, void *ctx);
 
+/** The same for the newest record, whatever it is (Phone 38: the device's
+ *  own line that counts on). */
+esp_err_t smp_history_update_last(uint8_t slot, history_update_fn fn, void *ctx);
+
 /** The same for a deletion: also what could not be read any more and was
  *  set aside goes when no message carries the id (Phone 38). */
 esp_err_t smp_history_remove_by_id(uint8_t slot, const char *msg_id,

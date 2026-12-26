@@ -177,6 +177,8 @@ static bool ratchet_parse_msg_header(const uint8_t *header_plain,
 
 /**
  * Full ratchet decrypt pipeline: header decrypt -> parse -> body decrypt.
+ * RD_OK: the ratchet moved in RAM only; the caller keeps what the message
+ * says, then calls ratchet_commit() (smp_ratchet.h).
  *
  * @param erm_data      Start of EncRatchetMessage data
  * @param erm_len       Length of EncRatchetMessage
@@ -185,9 +187,15 @@ static bool ratchet_parse_msg_header(const uint8_t *header_plain,
  * @param body_out      OUT: decrypted body (caller must free!)
  * @param body_out_len  OUT: decrypted body length
  * @param body_alloc_len OUT: allocated size of *body_out (caller wipes this many bytes)
- * @return true on success
  */
-static bool ratchet_decrypt_message(
+typedef enum {
+    RD_OK = 0,
+    RD_AGAIN,           /* decrypted before: the relay had no ACK for it */
+    RD_UNREADABLE,      /* not with this ratchet, now or later */
+    RD_LATER,           /* not tried (memory, storage): it has to come again */
+} rd_t;
+
+static rd_t ratchet_decrypt_message(
     const uint8_t *client_msg, size_t original_len,
     size_t erm_offset,
     uint8_t **body_out, size_t *body_out_len, size_t *body_alloc_len)
@@ -200,6 +208,7 @@ static bool ratchet_decrypt_message(
 
     // Parse EncRatchetMessage structure
     // v3: 2-byte emHeader length prefix
+    if (erm_offset + 2 + 36 > original_len) return RD_UNREADABLE;
     uint16_t em_header_len = (erm[0] << 8) | erm[1];
     const uint8_t *em_header = &erm[2];
 
@@ -215,18 +224,24 @@ static bool ratchet_decrypt_message(
         } else {
             eh_body_len = em_header[34];
         }
+        /* the encrypted header lies within the message */
+        size_t eh_off = eh_ver >= 3 ? 36 : 35;
+        if (eh_off + eh_body_len > em_header_len || erm_offset + 2 + em_header_len > original_len) {
+            ESP_LOGE(TAG, "EncRatchetMessage: header longer than the message");
+            return RD_UNREADABLE;
+        }
     }
 
     size_t header_plain_size = (size_t)eh_body_len + 16;
     uint8_t *header_plain = smp_big_alloc(header_plain_size);
-    if (!header_plain) return false;
+    if (!header_plain) return RD_LATER;
 
     if (!ratchet_header_try_decrypt(em_header, em_header_len,
                                      header_plain, &decrypt_mode,
                                      &eh_body_offset, &eh_body_len)) {
         sodium_memzero(header_plain, header_plain_size);
         free(header_plain);
-        return false;
+        return RD_UNREADABLE;
     }
 
     // Parse MsgHeader
@@ -235,7 +250,7 @@ static bool ratchet_decrypt_message(
     if (!ratchet_parse_msg_header(header_plain, peer_dh, &hdr_pn, &hdr_ns)) {
         sodium_memzero(header_plain, header_plain_size);
         free(header_plain);
-        return false;
+        return RD_UNREADABLE;
     }
 
     // Session 46 Teil E: Parse PQ KEM fields from decrypted header
@@ -262,7 +277,7 @@ static bool ratchet_decrypt_message(
         ESP_LOGE(TAG, "emBody exceeds message bounds");
         sodium_memzero(header_plain, header_plain_size);
         free(header_plain);
-        return false;
+        return RD_UNREADABLE;
     }
     size_t body_data_len = original_len - body_offset_in_msg;
 
@@ -272,7 +287,7 @@ static bool ratchet_decrypt_message(
         ESP_LOGE(TAG, "emAuthTag exceeds message bounds");
         sodium_memzero(header_plain, header_plain_size);
         free(header_plain);
-        return false;
+        return RD_UNREADABLE;
     }
 
     ESP_LOGD(TAG, "Body decrypt: len=%zu", body_data_len);
@@ -282,7 +297,7 @@ static bool ratchet_decrypt_message(
     if (!body_plain) {
         sodium_memzero(header_plain, header_plain_size);
         free(header_plain);
-        return false;
+        return RD_LATER;
     }
 
     size_t body_plain_len = 0;
@@ -296,18 +311,17 @@ static bool ratchet_decrypt_message(
     sodium_memzero(header_plain, header_plain_size);
     free(header_plain);
 
-    if (ret == 0 && !ratchet_commit()) ret = RATCHET_ERR_MEM;
     if (ret != 0) {
         ESP_LOGE(TAG, "Ratchet body decrypt FAILED (%d)", ret);
         sodium_memzero(body_plain, body_plain_size);
         free(body_plain);
-        return false;
+        return ret == RATCHET_ERR_AGAIN ? RD_AGAIN : ret == RATCHET_ERR_MEM ? RD_LATER : RD_UNREADABLE;
     }
 
     *body_out = body_plain;
     *body_out_len = body_plain_len;
     *body_alloc_len = body_plain_size;
-    return true;
+    return RD_OK;
 }
 
 // ============================================================================
@@ -397,9 +411,10 @@ static bool confirmation_decrypt(const uint8_t *client_msg, uint16_t original_le
     size_t body_alloc_len = 0;
 
     smp_notify_ui_status("Decrypting peer info...");
-    if (!ratchet_decrypt_message(client_msg, original_len, cm_offset, &body, &body_len,
-                                 &body_alloc_len))
+    if (ratchet_decrypt_message(client_msg, original_len, cm_offset, &body, &body_len,
+                                &body_alloc_len) != RD_OK)
         return false;
+    ratchet_commit();
 
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "      +----------------------------------------------+");
@@ -559,28 +574,79 @@ out:
 // PHEmpty Handler ('_') - A_HELLO / A_MSG
 // ============================================================================
 
+/* The relay keeps the message: it is taken back here and comes again */
+static smp_agent_result_t keep_at_relay(const char *why)
+{
+    ESP_LOGE(TAG, "Not acknowledged, it comes again: %s", why);
+    ratchet_rollback();
+    return SMP_AGENT_KEEP;
+}
+
+/* A message of a connected contact that nobody can read: said in the chat */
+static smp_agent_result_t unreadable(int idx, const smp_rx_meta_t *rx)
+{
+    if (contact_hs_get(idx) != CONTACT_HS_DONE) return SMP_AGENT_DONE;
+    return chat_rx_unreadable(idx, rx) ? SMP_AGENT_DONE : keep_at_relay("the chat did not take the line about it");
+}
+
+/* The receipt of a chat message: SHA-256 over the decrypted body */
+static void send_receipt(contact_t *contact, uint64_t peer_snd_msg_id, const uint8_t *body, size_t body_len)
+{
+    uint8_t msg_hash[32];
+    sg_sha256(body, body_len, msg_hash);
+    ESP_LOGI(TAG, "[MSG] Receipt data: peer_sndMsgId=%llu, hash=%02x%02x%02x%02x...",
+             (unsigned long long)peer_snd_msg_id,
+             msg_hash[0], msg_hash[1], msg_hash[2], msg_hash[3]);
+    // Send receipt (reconnects if needed)
+    if (contact) peer_send_receipt(contact, peer_snd_msg_id, msg_hash);
+    else ESP_LOGW(TAG, "[WARN]  Cannot send receipt: contact is NULL");
+    sodium_memzero(msg_hash, sizeof(msg_hash));
+}
+
 /**
  * Handle a ratchet-decrypted AgentMessage 'M': the chat message body, a
  * receipt, EREADY or a queue rotation message. had_send_chain: the ratchet
- * had a send chain before this message. Returns true if the sender
- * expects a delivery receipt.
+ * had a send chain before this message.
+ *
+ * The order (Phone 38): what the message says is stored, then the ratchet's
+ * step, and only then anything is sent for it: the receipt, and the ACK by
+ * the caller. A power cut in between makes the relay deliver it again. If
+ * something cannot be stored, the step is taken back and nothing is sent.
  */
-static bool extract_chat_text(const uint8_t *body, size_t body_len, int contact_idx,
-                              contact_t *contact, bool had_send_chain)
+static smp_agent_result_t handle_agent_msg(const uint8_t *body, size_t body_len, int contact_idx,
+                                           contact_t *contact, bool had_send_chain, const smp_rx_meta_t *rx)
 {
-    if (body_len < 11 || body[0] != 'M') return false;
-
-    uint8_t pmh_len = body[9];
-    int inner_off = 10 + pmh_len;
-
-    if (inner_off >= (int)body_len) return false;
+    int inner_off = body_len >= 11 && body[0] == 'M' ? 10 + body[9] : 0;
+    if (inner_off == 0 || inner_off >= (int)body_len) {
+        ESP_LOGW(TAG, "Malformed agent message from contact [%d]", contact_idx);
+        smp_agent_result_t r = unreadable(contact_idx, rx);
+        return r == SMP_AGENT_DONE && !ratchet_commit() ? keep_at_relay("the ratchet was not stored") : r;
+    }
+    // The peer's sndMsgId: bytes [1-8] of AgentMessage 'M' (Int64 BE)
+    uint64_t peer_snd_msg_id = 0;
+    for (int i = 1; i <= 8; i++) peer_snd_msg_id = (peer_snd_msg_id << 8) | body[i];
 
     uint8_t inner_tag = body[inner_off];
-
+    chat_rx_out_t out = { 0 };
     if (inner_tag == 'M') {
         // A_MSG: the chat message body (JSON, JSON batch or compressed)
-        return chat_rx_msg_body(contact_idx, &body[inner_off + 1],
-                                body_len - (size_t)inner_off - 1);
+        if (!chat_rx_msg_body(contact_idx, &body[inner_off + 1], body_len - (size_t)inner_off - 1, rx, &out))
+            return keep_at_relay("the message was not stored");
+    } else if (inner_tag == 'V') {
+        // Session 37: Update delivery high-water mark on SD history
+        // SimpleX receipts come in order, so mark all up to current count
+        esp_err_t err = smp_history_delivered_all((uint8_t)contact_idx);
+        if (err != ESP_OK) return keep_at_relay("the receipt was not stored");
+    }
+    if (!ratchet_commit()) return keep_at_relay("the ratchet was not stored");
+    uint64_t *ids = last_ext_snd_ids();
+    if (ids) ids[contact_idx] = peer_snd_msg_id;
+
+    if (inner_tag == 'M') {
+        // A receipt only where the apps expect one: a new message, a call or
+        // a group invitation (not edits, reactions, profiles)
+        if (out.receipt) send_receipt(contact, peer_snd_msg_id, body, body_len);
+        chat_rx_after(contact_idx, &out);
     } else if (inner_tag == 'H') {
         ESP_LOGD(TAG, "HELLO inside ratchet (late)");
 
@@ -594,7 +660,7 @@ static bool extract_chat_text(const uint8_t *body, size_t body_len, int contact_
         // Session 32: Delivery Receipt ('V' = RCVD)
         // Format: 'V' + count(1) + [msg_id(8B BE) + hash_len(1) + hash(N)]...
         int voff = inner_off + 1;
-        if (voff >= (int)body_len) return false;
+        if (voff >= (int)body_len) return SMP_AGENT_DONE;
 
         uint8_t receipt_count = body[voff++];
         ESP_LOGI(TAG, "");
@@ -619,10 +685,6 @@ static bool extract_chat_text(const uint8_t *body, size_t body_len, int contact_
             // Session 32: Push "vv" to UI
             smp_notify_receipt_received(contact_idx, rcpt_msg_id);
         }
-
-        // Session 37: Update delivery high-water mark on SD history
-        // SimpleX receipts come in order, so mark all up to current count
-        smp_history_delivered_all((uint8_t)contact_idx);
     }
 
     // ---- Queue Rotation Messages ----
@@ -699,7 +761,7 @@ static bool extract_chat_text(const uint8_t *body, size_t body_len, int contact_
                 break;
         }
     }
-    return false;
+    return SMP_AGENT_DONE;
 }
 
 /*
@@ -759,11 +821,12 @@ static bool handle_inviter_confirmation(const uint8_t *client_msg, uint16_t orig
     uint8_t *body = NULL;
     size_t body_len = 0, body_alloc_len = 0;
     smp_notify_ui_status("Decrypting peer info...");
-    if (!ratchet_decrypt_message(client_msg, original_len, 1 + 4 + used,
-                                 &body, &body_len, &body_alloc_len)) {
+    if (ratchet_decrypt_message(client_msg, original_len, 1 + 4 + used,
+                                &body, &body_len, &body_alloc_len) != RD_OK) {
         ESP_LOGE(TAG, "Confirmation of contact [%d] does not decrypt", idx);
         return false;
     }
+    ratchet_commit();
     if (body_len < 1 || body[0] != 'D') {
         ESP_LOGW(TAG, "Confirmation of contact [%d] without its queue, refused", idx);
         sodium_memzero(body, body_alloc_len);
@@ -780,8 +843,8 @@ static bool handle_inviter_confirmation(const uint8_t *client_msg, uint16_t orig
 /**
  * Handle PHEmpty: the fast confirmation and A_MSG (ratchet decrypt).
  */
-static bool handle_empty(const uint8_t *client_msg, uint16_t original_len,
-                          contact_t *contact, bool *fast_confirmed)
+static smp_agent_result_t handle_empty(const uint8_t *client_msg, uint16_t original_len,
+                                       contact_t *contact, const smp_rx_meta_t *rx, bool *fast_confirmed)
 {
     ESP_LOGD(TAG, "PHEmpty - AgentMsgEnvelope");
 
@@ -790,7 +853,7 @@ static bool handle_empty(const uint8_t *client_msg, uint16_t original_len,
 
     if (agent_len < 3) {
         ESP_LOGW(TAG, "Agent message too short (%d)", agent_len);
-        return false;
+        return unreadable(s_agent_contact_idx, rx);
     }
 
     uint16_t agent_ver = (agent[0] << 8) | agent[1];
@@ -806,18 +869,18 @@ static bool handle_empty(const uint8_t *client_msg, uint16_t original_len,
         if (st == CONTACT_HS_DONE &&
             (contact_hs_flags(idx) & CONTACT_HS_RQ_SND_SECURE)) {
             ESP_LOGI(TAG, "Repeated confirmation for connected contact [%d], ignored", idx);
-            return true;
+            return SMP_AGENT_DONE;
         }
         if (st == CONTACT_HS_CONF_RECEIVED) {
             ESP_LOGI(TAG, "Repeated confirmation for contact [%d], our answer is retried", idx);
-            return true;
+            return SMP_AGENT_DONE;
         }
         if (st == CONTACT_HS_WAIT_INVITATION &&
             (contact_hs_flags(idx) & CONTACT_HS_INVITER) &&
             (contact_hs_flags(idx) & CONTACT_HS_RQ_SND_SECURE)) {
             ESP_LOGI(TAG, "[FAST] Confirmation for our invitation: joining party secured our queue");
-            return handle_inviter_confirmation(client_msg, original_len, contact, idx,
-                                               fast_confirmed);
+            handle_inviter_confirmation(client_msg, original_len, contact, idx, fast_confirmed);
+            return SMP_AGENT_DONE;
         }
         if (!(contact_hs_flags(idx) & CONTACT_HS_RQ_SND_SECURE) ||
             st != CONTACT_HS_CONF_SENT) {
@@ -826,25 +889,24 @@ static bool handle_empty(const uint8_t *client_msg, uint16_t original_len,
                      (contact_hs_flags(idx) & CONTACT_HS_RQ_SND_SECURE)
                          ? "sender-securable" : "not sender-securable",
                      contact_hs_name(st));
-            return false;
+            return SMP_AGENT_DONE;
         }
         ESP_LOGI(TAG, "[FAST] Confirmation without key: peer secured our reply queue (SKEY)");
-        if (!confirmation_decrypt(client_msg, original_len, 1))
-            return false;
-        if (fast_confirmed) *fast_confirmed = true;
-        return true;
+        if (confirmation_decrypt(client_msg, original_len, 1) && fast_confirmed) *fast_confirmed = true;
+        return SMP_AGENT_DONE;
 
     } else if (agent_tag == 'M') {
         // A_MSG - Ratchet decrypt -> Chat text
         ESP_LOGI(TAG, "A_MSG - ratchet decrypt starting...");
-
+        int idx = s_agent_contact_idx;
         const uint8_t *erm = agent + 3;
         int erm_len = agent_len - 3;
 
-        if (erm_len < 20 || !ratchet_is_initialized()) {
-            ESP_LOGW(TAG, "Cannot ratchet decrypt (len=%d, init=%d)",
-                     erm_len, ratchet_is_initialized());
-            return false;
+        if (!ratchet_is_initialized()) {
+            /* stored and not loaded: the storage did not answer now */
+            if (ratchet_is_stored((uint8_t)idx)) return keep_at_relay("the ratchet was not read");
+            ESP_LOGW(TAG, "Contact [%d] has no ratchet", idx);
+            return unreadable(idx, rx);
         }
 
         // Use the shared ratchet pipeline
@@ -854,60 +916,32 @@ static bool handle_empty(const uint8_t *client_msg, uint16_t original_len,
         size_t body_len = 0;
         size_t body_alloc_len = 0;
         bool had_send_chain = ratchet_has_send_chain();
-
-        if (ratchet_decrypt_message(erm, erm_len, 0, &body, &body_len, &body_alloc_len)) {
-            ESP_LOGD(TAG, "Ratchet decrypt OK (%zu bytes)", body_len);
-
-            // The peer's sndMsgId: bytes [1-8] of AgentMessage 'M' (Int64 BE)
-            uint64_t peer_snd_msg_id = 0;
-            if (body_len >= 11 && body[0] == 'M') {
-                for (int i = 1; i <= 8; i++) {
-                    peer_snd_msg_id = (peer_snd_msg_id << 8) | body[i];
-                }
-                uint64_t *ids = last_ext_snd_ids();
-                if (ids) ids[s_agent_contact_idx] = peer_snd_msg_id;
-            }
-
-            bool wants_receipt = extract_chat_text(body, body_len, s_agent_contact_idx,
-                                                   contact, had_send_chain);
-            
-            // Auftrag 49b: Trigger delivery receipt for chat messages (✓✓)
-            if (body_len >= 11 && body[0] == 'M') {
-                // A receipt only where the apps expect one: a new message,
-                // a call or a group invitation (not edits, reactions, profiles)
-                if (wants_receipt) {
-                    // Compute SHA256 hash of the decrypted body
-                    uint8_t msg_hash[32];
-                    sg_sha256(body, body_len, msg_hash);
-                    
-                    ESP_LOGI(TAG, "[MSG] Receipt data: peer_sndMsgId=%llu, hash=%02x%02x%02x%02x...",
-                             (unsigned long long)peer_snd_msg_id,
-                             msg_hash[0], msg_hash[1], msg_hash[2], msg_hash[3]);
-                    
-                    // Send receipt (reconnects if needed)
-                    if (contact) {
-                        peer_send_receipt(contact, peer_snd_msg_id, msg_hash);
-                    } else {
-                        ESP_LOGW(TAG, "[WARN]  Cannot send receipt: contact is NULL");
-                    }
-                    sodium_memzero(msg_hash, sizeof(msg_hash));
-                }
-            }
-
-            sodium_memzero(body, body_alloc_len);
-            free(body);
-            return true;
+        switch (ratchet_decrypt_message(erm, erm_len > 0 ? (size_t)erm_len : 0, 0, &body, &body_len, &body_alloc_len)) {
+        case RD_OK:
+            break;
+        case RD_AGAIN:
+            /* stored before the ratchet moved: only the ACK got lost */
+            ESP_LOGI(TAG, "Contact [%d]: handled before, acknowledged again", idx);
+            return SMP_AGENT_DONE;
+        case RD_LATER:
+            return keep_at_relay("no memory or storage to decrypt it");
+        default:
+            return unreadable(idx, rx);
         }
-        return false;
+        ESP_LOGD(TAG, "Ratchet decrypt OK (%zu bytes)", body_len);
+        smp_agent_result_t r = handle_agent_msg(body, body_len, idx, contact, had_send_chain, rx);
+        sodium_memzero(body, body_alloc_len);
+        free(body);
+        return r;
 
     } else if (agent_tag == 'R') {
         // AgentRatchetKey: encrypted with the queue key only
         handle_ratchet_key(agent + 3, (size_t)(agent_len - 3), contact);
-        return true;
+        return SMP_AGENT_DONE;
 
     } else {
         ESP_LOGD(TAG, "Agent v%u, tag='%c'", agent_ver, agent_tag);
-        return true;
+        return SMP_AGENT_DONE;
     }
 }
 
@@ -915,16 +949,13 @@ static bool handle_empty(const uint8_t *client_msg, uint16_t original_len,
 // Public API
 // ============================================================================
 
-bool smp_agent_process_message(
+smp_agent_result_t smp_agent_process_message(
     const uint8_t *plaintext, size_t plaintext_len,
     contact_t *contact,
+    const smp_rx_meta_t *rx,
     bool *fast_confirmed)
 {
     if (fast_confirmed) *fast_confirmed = false;
-    if (plaintext_len < 3) {
-        ESP_LOGW(TAG, "Plaintext too short (%zu bytes)", plaintext_len);
-        return false;
-    }
 
     // 35e: Compute contact index from pointer for UI routing
     if (contact) {
@@ -934,12 +965,17 @@ bool smp_agent_process_message(
         }
     }
 
+    if (plaintext_len < 3) {
+        ESP_LOGW(TAG, "Plaintext too short (%zu bytes)", plaintext_len);
+        return unreadable(s_agent_contact_idx, rx);
+    }
+
     // unPad: 2-byte length prefix
     uint16_t original_len = (plaintext[0] << 8) | plaintext[1];
     const uint8_t *client_msg = plaintext + 2;
     if (original_len < 1 || original_len > plaintext_len - 2) {
         ESP_LOGW(TAG, "unPad: bad length %u of %zu", original_len, plaintext_len);
-        return false;
+        return unreadable(s_agent_contact_idx, rx);
     }
 
     ESP_LOGD(TAG, "unPad: originalLength=%u, padding=%zu",
@@ -954,14 +990,14 @@ bool smp_agent_process_message(
             // our queue with KEY. Our reply queues are sender-securable, so
             // current apps never send it.
             ESP_LOGW(TAG, "Confirmation with sender key (standard handshake) not supported, ignored");
-            return false;
+            return SMP_AGENT_DONE;
 
         case AGENT_TAG_EMPTY:
-            return handle_empty(client_msg, original_len, contact, fast_confirmed);
+            return handle_empty(client_msg, original_len, contact, rx, fast_confirmed);
 
         default:
             ESP_LOGE(TAG, "Unknown PrivHeader: 0x%02x '%c'",
                      priv_tag, (priv_tag >= 0x20 && priv_tag < 0x7f) ? priv_tag : '?');
-            return false;
+            return unreadable(s_agent_contact_idx, rx);
     }
 }

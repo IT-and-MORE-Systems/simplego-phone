@@ -215,10 +215,12 @@ int smp_e2e_decrypt_reply_message_ex(
     bool e2e_peer_valid,
     uint8_t *out_peer_public,
     bool *out_peer_found,
-    uint8_t **out_plain, size_t *out_plain_len)
+    uint8_t **out_plain, size_t *out_plain_len,
+    int64_t *out_ts)
 {
     *out_plain = NULL;
     *out_plain_len = 0;
+    if (out_ts) *out_ts = 0;
     if (out_peer_found) *out_peer_found = false;
 
     // === Layer 1: Server-level decrypt ===
@@ -253,6 +255,25 @@ int smp_e2e_decrypt_reply_message_ex(
 
     // Debug: envelope header
     ESP_LOGD(TAG, "len_prefix=%u, prefix_len=%d, envelope_len=%zu", raw_len_prefix, prefix_len, envelope_len);
+
+    if (envelope_len + (size_t)prefix_len > (size_t)plain_len) {
+        ESP_LOGE(TAG, "Message longer than its block");
+        free(server_plain);
+        return -4;
+    }
+    /* rcvMsgBody = timestamp msgFlags SP sentMsgBody / "QUOTA" SP timestamp
+     * (simplex-messaging.md): the time is 8 bytes, seconds since 1970, then
+     * one flag, a space, and the client version of the envelope */
+    if (envelope_len >= 6 && memcmp(envelope, "QUOTA ", 6) == 0) {
+        ESP_LOGW(TAG, "The relay's notice: the queue was full");
+        free(server_plain);
+        return SMP_E2E_QUOTA;
+    }
+    if (out_ts && envelope_len >= 12 && envelope[9] == ' ') {
+        uint64_t t = 0;
+        for (int i = 0; i < 8; i++) t = (t << 8) | envelope[i];
+        if (t <= INT64_MAX) *out_ts = (int64_t)t;
+    }
 
     // === Layer 2: E2E envelope parse + decrypt ===
     int offset = 12;

@@ -30,7 +30,9 @@ extern "C" {
 #define XFTP_RX_PREVIEW_MAX   14000    /* the data URI, upstream maxImagePreviewSize */
 
 /* A chat event of contact; returns the file's handle, or -1 (not a file
- * event, or refused). */
+ * event, or refused). XFTP_RX_KEEP (Phone 38): the file is complete and the
+ * file store did not take it; the same event has to come again. */
+#define XFTP_RX_KEEP  (-2)
 int xftp_rx_on_chat_event(int contact, const chat_event_t *ev);
 
 /* The parsed description of a READY file (valid while the file stays). */
