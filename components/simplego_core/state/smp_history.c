@@ -1979,6 +1979,53 @@ static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id,
     return err;
 }
 
+esp_err_t smp_history_walk(uint8_t slot, history_walk_t *w, int max, bool (*fn)(const history_message_t *m, void *ctx), void *ctx)
+{
+    keys_t k;
+    hist_slot_t *s = NULL;
+    esp_err_t err = slot_begin(slot, false, &k, &s);
+    if (err != ESP_OK) return err;
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    bool any = s->ready && s->n && k.have_salt;
+    uint8_t *rec = any ? heap_caps_malloc(REC_MAX, MALLOC_CAP_SPIRAM) : NULL;
+    history_message_t *m = any ? heap_caps_malloc(sizeof(*m), MALLOC_CAP_SPIRAM) : NULL;
+    FILE *f = rec && m ? fopen(path, "rb") : NULL;
+    if (any && !f) err = rec && m ? ESP_FAIL : ESP_ERR_NO_MEM;
+    if (f && (!w->off || w->n != s->n || w->end != s->end)) {
+        /* the first call, or the chat changed meanwhile: to its place again */
+        bool io = true;
+        w->off = HISTORY_HEADER_SIZE;
+        for (uint32_t i = 0; io && i < w->idx && i < s->n; i++) w->off += rec_len_at(f, w->off, s->end, &io);
+        w->n = s->n;
+        w->end = s->end;
+        if (!io) err = ESP_FAIL;
+    }
+    for (; f && err == ESP_OK && max > 0 && w->idx < s->n; max--) {
+        uint32_t rl = rec_read(f, w->off, s->end, rec);
+        if (!rl) {
+            err = ESP_FAIL;
+            break;
+        }
+        bool v3 = false;
+        size_t n = 0;
+        uint8_t *pt = history_open_record(rec, (uint16_t)rl, w->idx, slot, k.legacy, k.v3, &v3, &n);
+        if (pt && v3 && history_unpack(pt, n, true, m) && !fn(m, ctx)) {
+            err = ESP_ERR_INVALID_STATE;
+            break;
+        }
+        w->off += rl;
+        w->idx++;
+    }
+    if (err == ESP_OK && (!any || w->idx >= s->n)) err = ESP_ERR_NOT_FOUND;
+    if (f) fclose(f);
+    sd_unlock();
+    keys_wipe(&k);
+    if (rec) { sodium_memzero(rec, REC_MAX); heap_caps_free(rec); }
+    if (m) { sodium_memzero(m, sizeof(*m)); heap_caps_free(m); }
+    return err;
+}
+
 /* What was set aside cannot be read here: it goes when a message is to be
  * deleted that is not in the chat, it may be in there */
 static void aside_gone(uint8_t slot)

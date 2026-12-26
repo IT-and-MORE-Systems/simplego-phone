@@ -55,6 +55,10 @@ int timed_run(int64_t now, timed_gone_fn gone);
 /** The earliest deleteAt of a started timer, 0 if none. */
 int64_t timed_next(void);
 
+/** Phone 38: one piece of making a lost list again from the chats; nothing
+ *  to do in a normal run. Once per turn of the App Task. */
+void timed_scan(void);
+
 /** The contact of slot was deleted: its entries go. */
 void timed_slot_gone(int slot);
 

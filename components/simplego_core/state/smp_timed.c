@@ -9,6 +9,12 @@
  * "last seen" is the latest wall-clock time the list was written at: after
  * a power cut, before the clock is set again, what was due by then goes.
  *
+ * Phone 38: the record is there on every profile, also with no message in
+ * it. One that is missing (NVS drops a damaged entry) or a list of an older
+ * firmware that said "none" by having no record is made again from the
+ * chats, whose messages carry ttl and delete_at too: a piece per turn of the
+ * App Task, and "tmd_scan" says how far that is.
+ *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
  */
@@ -29,6 +35,8 @@ bool smp_tasks_stopping(void);      /* the host tests have their own */
 #include <string.h>
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "nvs.h"                    /* ESP_ERR_NVS_NOT_FOUND */
 #include "sodium.h"
 
 static const char *TAG = "SMP_TIMED";
@@ -52,6 +60,15 @@ static int s_n;
 static bool s_loaded;
 static int64_t s_seen;          /* last seen wall-clock time */
 static int64_t s_seen_saved;
+
+#define SCAN_KEY       "tmd_scan"
+#define SCAN_PIECE     32       /* messages per turn */
+#define SCAN_TRIES     30       /* a chat that does not read is asked again, every 2 s */
+static int s_scan = -1;         /* the chat that is looked through, -1: none */
+static history_walk_t s_walk;
+static uint8_t s_scan_failed;
+static int64_t s_scan_next_us;
+static bool save(void);
 
 static void put_be(uint8_t *p, uint64_t v, int n)
 {
@@ -82,13 +99,25 @@ static bool load(void)
         return false;
     }
     esp_err_t err = smp_storage_load_blob(TIMED_KEY, b, cap, &len);
-    if (err != ESP_OK && smp_storage_exists(TIMED_KEY)) {
+    bool missing = err == ESP_ERR_NVS_NOT_FOUND || smp_storage_gone(TIMED_KEY);
+    uint8_t at = 0;
+    if (missing) {
+        /* first the note that it is made again, then the empty list */
+        s_loaded = smp_storage_save_blob_sync(SCAN_KEY, &at, 1) == ESP_OK && save();
+        s_scan = s_loaded ? 0 : -1;
+        memset(&s_walk, 0, sizeof(s_walk));
+        heap_caps_free(b);
+        if (s_loaded) ESP_LOGW(TAG, "no list: it is made again from the chats");
+        return s_loaded;
+    }
+    if (err != ESP_OK || len < TIMED_HDR || b[0] != TIMED_VERSION) {
         /* it is there and was not read: an empty list would replace it */
         s_loaded = false;
+        sodium_memzero(b, cap);
         heap_caps_free(b);
         return false;
     }
-    if (err == ESP_OK && len >= TIMED_HDR && b[0] == TIMED_VERSION) {
+    {
         int count = (int)get_be(b + 1, 2);
         s_seen = s_seen_saved = (int64_t)get_be(b + 3, 8);
         size_t p = TIMED_HDR;
@@ -110,17 +139,16 @@ static bool load(void)
     }
     sodium_memzero(b, cap);
     heap_caps_free(b);
+    if (smp_storage_load_blob(SCAN_KEY, &at, 1, &len) == ESP_OK && len == 1) {
+        s_scan = at;
+        memset(&s_walk, 0, sizeof(s_walk));
+    }
     return true;
 }
 
 static bool save(void)
 {
     if (!s_ent) return false;
-    if (s_n == 0) {
-        if (smp_storage_exists(TIMED_KEY) && smp_storage_delete(TIMED_KEY) != ESP_OK) return false;
-        s_seen_saved = s_seen;
-        return true;
-    }
     size_t cap = TIMED_HDR + (size_t)s_n * TIMED_ENT_MAX;
     uint8_t *b = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!b) return false;
@@ -190,6 +218,37 @@ timed_result_t timed_note(int slot, const char *msg_id, int32_t ttl, int64_t del
     ESP_LOGI(TAG, "a message of contact [%d] with a timer of %ld s (%s)", slot, (long)ttl,
              delete_at ? "started" : "starts when read");
     return TIMED_OK;
+}
+
+static bool scan_msg(const history_message_t *m, void *ctx)
+{
+    (void)ctx;
+    if (m->ttl <= 0 || (m->flags & HISTORY_FLAG_REMOVED) || !m->msg_id[0]) return true;
+    return timed_note(s_scan, m->msg_id, m->ttl, m->delete_at) != TIMED_NOT_STORED;
+}
+
+void timed_scan(void)
+{
+    if (!load() || s_scan < 0 || esp_timer_get_time() < s_scan_next_us) return;
+    while (s_scan < HISTORY_MAX_SLOTS && !sg_contact_is_active(s_scan)) s_scan++;
+    if (s_scan >= HISTORY_MAX_SLOTS) {
+        if (smp_storage_delete(SCAN_KEY) != ESP_OK && smp_storage_exists(SCAN_KEY)) return;
+        s_scan = -1;
+        ESP_LOGI(TAG, "the list is made again: %d message(s) with a timer", s_n);
+        return;
+    }
+    esp_err_t err = smp_history_walk((uint8_t)s_scan, &s_walk, SCAN_PIECE, scan_msg, NULL);
+    if (err == ESP_OK) return;
+    if (err != ESP_ERR_NOT_FOUND) {
+        s_scan_next_us = esp_timer_get_time() + 2000000;
+        if (!smp_storage_sd_available() || ++s_scan_failed < SCAN_TRIES) return;
+        ESP_LOGE(TAG, "chat [%d] does not read: its timers stay unknown", s_scan);
+    }
+    s_scan_failed = 0;
+    s_scan++;
+    memset(&s_walk, 0, sizeof(s_walk));
+    uint8_t at = (uint8_t)s_scan;
+    smp_storage_save_blob_sync(SCAN_KEY, &at, 1);
 }
 
 typedef struct {
@@ -314,6 +373,8 @@ void timed_test_reset(void)
     s_ent = NULL;
     s_n = 0;
     s_loaded = false;
+    s_scan = -1;
+    s_scan_next_us = 0;
     s_seen = s_seen_saved = 0;
 }
 #endif

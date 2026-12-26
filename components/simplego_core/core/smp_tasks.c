@@ -2550,6 +2550,7 @@ static void app_save_contacts(void)
 static void app_pending_delete(void)
 {
     contact_delete_pending();        /* Phone 38: contacts the user deleted */
+    timed_scan();                    /* and a lost list of disappearing messages is made again */
     /* Session 48: NVS cleanup for aborted pending contact.
      * Memory deactivation already happened in smp_abort_pending_contact().
      * This just cleans up the NVS keys (requires Internal SRAM stack). */

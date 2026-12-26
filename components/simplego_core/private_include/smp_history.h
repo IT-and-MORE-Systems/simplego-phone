@@ -192,6 +192,17 @@ esp_err_t smp_history_delivered_all(uint8_t slot);
  * Returns ESP_ERR_NOT_FOUND if no message carries the id; any other error:
  * not changed, or changed and shown after the next use (Phone 38).
  */
+/** Phone 38: the chat's messages in order, at most max per call, so that a
+ *  long chat holds up nothing. w: zeros at first, then as it came back; it
+ *  finds its place again when the chat changed between two calls. ESP_OK:
+ *  there is more, ESP_ERR_NOT_FOUND: that was the last one; anything else:
+ *  ask again later. fn (storage lock held, no history call from it) returns
+ *  false to be given the same message again (ESP_ERR_INVALID_STATE).
+ *  Records that do not open are left out. */
+typedef struct { uint32_t idx, off, n, end; } history_walk_t;
+esp_err_t smp_history_walk(uint8_t slot, history_walk_t *w, int max,
+                           bool (*fn)(const history_message_t *m, void *ctx), void *ctx);
+
 typedef bool (*history_update_fn)(history_message_t *m, void *ctx);
 esp_err_t smp_history_update_by_id(uint8_t slot, const char *msg_id,
                                    history_update_fn fn, void *ctx);

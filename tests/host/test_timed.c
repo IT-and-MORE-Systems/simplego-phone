@@ -14,6 +14,9 @@
 #include "smp_timed.h"
 #include "smp_history.h"
 #include "smp_storage.h"
+#include "simplego_core.h"
+#include "esp_timer.h"
+#include "nvs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,6 +127,18 @@ esp_err_t smp_storage_load_blob(const char *key, void *buf, size_t buf_len, size
             return ESP_OK;
         }
     }
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+esp_err_t smp_storage_save_blob_sync(const char *key, const void *data, size_t len) { return smp_storage_save_blob(key, data, len); }
+bool smp_storage_gone(const char *key) { (void)key; return false; }
+bool smp_storage_sd_available(void) { return true; }
+int64_t esp_timer_get_time(void) { return 0; }
+
+/* a missing list is made again from the chats: tests/host/cut/test_unreadable.c */
+bool sg_contact_is_active(int idx) { (void)idx; return false; }
+esp_err_t smp_history_walk(uint8_t slot, history_walk_t *w, int max, bool (*fn)(const history_message_t *m, void *ctx), void *ctx)
+{
+    (void)slot; (void)w; (void)max; (void)fn; (void)ctx;
     return ESP_ERR_NOT_FOUND;
 }
 
@@ -262,9 +277,10 @@ int main(void)
     s_refuse = false;
     CHECK(timed_note(8, "g2", 30, 0) == TIMED_OK && timed_count(NULL) == 2, "and takes the message the next time");
     timed_slot_gone(8);
-    bool nothing = true;
-    for (int i = 0; i < 4; i++) nothing &= s_rec[i].b == NULL;
-    CHECK(nothing, "an empty list leaves no record");
+    /* Phone 38: the record stays, or a list NVS dropped would look the same */
+    bool empty = false;
+    for (int i = 0; i < 4; i++) empty |= s_rec[i].b && strcmp(s_rec[i].key, "tmd_idx") == 0 && s_rec[i].n == 11 && s_rec[i].b[2] == 0;
+    CHECK(empty, "an empty list is a record that names no message");
 
     printf("%d ok, %d failed\n", s_ok, s_fail);
     return s_fail ? 1 : 0;
