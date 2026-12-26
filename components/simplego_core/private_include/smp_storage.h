@@ -111,8 +111,24 @@ bool smp_storage_sd_available(void);
  * @param buf_len  Buffer capacity
  * @param out_len  Actual bytes read (can be NULL if not needed)
  * @return ESP_OK on success, ESP_ERR_NVS_NOT_FOUND if key doesn't exist
+ *
+ * Phone 38: what cannot be read is not empty. Read again up to three times;
+ * any other error means that something is there and cannot be read, and then
+ * saving to the key is refused until it was read (smp_storage_replace). NVS
+ * itself drops an entry with a wrong checksum: ESP_ERR_INVALID_CRC in this
+ * run, "not found" from the next start on. So where it matters, "not found"
+ * alone does not prove that something never existed.
  */
 // esp_err_t smp_storage_load_blob(key, buf, buf_len, out_len): simplego_core.h
+
+/**
+ * A value that must not get lost with one damaged entry, stored under key
+ * and once more under a second name. Load: from either; the other one is
+ * then written again, unless it just cannot be read now.
+ * ESP_ERR_NVS_NOT_FOUND only if neither is there.
+ */
+esp_err_t smp_storage_save_pair(const char *key, const void *data, size_t len);
+esp_err_t smp_storage_load_pair(const char *key, void *buf, size_t buf_len, size_t *out_len);
 
 /**
  * Delete a key from NVS.
@@ -126,9 +142,14 @@ esp_err_t smp_storage_delete(const char *key);
  * Check if a key exists in NVS.
  *
  * @param key  NVS key to check
- * @return true if key exists and has data
+ * @return true if key exists and has data, or if that cannot be told now
+ *         (a read error): only false means that there is none
  */
 bool smp_storage_exists(const char *key);
+
+/** Phone 38: the last read of key in this run found it damaged and dropped
+ *  by NVS: there was something, and it will not come back. */
+bool smp_storage_gone(const char *key);
 
 // ============== Profile records (Phone 15) ==============
 //
@@ -147,6 +168,8 @@ esp_err_t smp_storage_rec_raw_set(const char *stored, const void *v, size_t len)
 esp_err_t smp_storage_rec_raw_get(const char *stored, uint8_t **out, size_t *len);
 esp_err_t smp_storage_rec_raw_erase(const char *stored);
 int smp_storage_rec_list(char (**names)[16]);
+/** Is there any profile's record? 0: none, 1: yes, -1: not known */
+int smp_storage_rec_count(void);
 
 /** Plaintext blobs of an older firmware in "simplego" (migration) */
 int smp_storage_plain_list(char (**names)[16]);

@@ -53,7 +53,8 @@ static struct {
  * record of the open profile (docs/security/profiles-and-keys.md, 7). */
 bool smp_storage_is_device_key(const char *key)
 {
-    static const char *const dev[] = { "tr_mode", "tz_offset", "dev_s", "ks", "pin_n", "test_rt", "test_wbs" };
+    static const char *const dev[] = { "tr_mode", "tz_offset", "dev_s", "ks", "pin_n", "test_rt", "test_wbs",
+                                       "tr_mode2", "dev_s2", "ks2", "lock_k", "ks_new" };      /* Phone 38 */
     for (size_t i = 0; i < sizeof(dev) / sizeof(dev[0]); i++) {
         if (strcmp(key, dev[i]) == 0) return true;
     }
@@ -245,6 +246,44 @@ static esp_err_t rec_ref(const char *key, rec_ref_t *r)
     return ESP_OK;
 }
 
+/* Phone 38: what could not be read. A default must not take its place: the
+ * record may read again at the next start. KEPT: it is there, saving is
+ * refused. GONE: NVS found a wrong checksum and dropped it; the first read
+ * still knows that there was something. */
+enum { UNREAD_NO, UNREAD_KEPT, UNREAD_GONE };
+#define UNREAD_MAX  24
+#define READ_TRIES  3
+static struct { char name[16]; uint8_t why; } s_unread[UNREAD_MAX];
+static uint8_t s_unread_at;
+static portMUX_TYPE s_unread_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static uint8_t unread_get(const char *name)
+{
+    uint8_t why = UNREAD_NO;
+    portENTER_CRITICAL(&s_unread_mux);
+    for (int i = 0; i < UNREAD_MAX; i++) {
+        if (s_unread[i].why && strcmp(s_unread[i].name, name) == 0) why = s_unread[i].why;
+    }
+    portEXIT_CRITICAL(&s_unread_mux);
+    return why;
+}
+
+static void unread_set(const char *name, uint8_t why)
+{
+    int at = -1, room = -1;
+    portENTER_CRITICAL(&s_unread_mux);
+    for (int i = 0; i < UNREAD_MAX; i++) {
+        if (!s_unread[i].why) room = i;
+        else if (strcmp(s_unread[i].name, name) == 0) at = i;
+    }
+    if (at < 0 && why) {
+        at = room >= 0 ? room : s_unread_at++ % UNREAD_MAX;
+        snprintf(s_unread[at].name, sizeof(s_unread[at].name), "%s", name);
+    }
+    if (at >= 0) s_unread[at].why = why;
+    portEXIT_CRITICAL(&s_unread_mux);
+}
+
 /* Phone 27: a record of a few KB (a waiting long text) is buffered in
  * PSRAM, not in the internal heap; free() takes either */
 static void *buf_alloc(size_t n)
@@ -303,7 +342,8 @@ static esp_err_t save_blob_here(const char *key, const void *data, size_t len) {
     return ESP_OK;
 }
 
-static esp_err_t load_blob_here(const char *key, void *buf, size_t buf_len, size_t *out_len) {
+/* *there: the size was known, so there is or was something */
+static esp_err_t load_blob_here(const char *key, void *buf, size_t buf_len, size_t *out_len, bool *there) {
     if (!key || !buf || buf_len == 0) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -316,6 +356,7 @@ static esp_err_t load_blob_here(const char *key, void *buf, size_t buf_len, size
     if (ret != ESP_OK) {
         return ret;
     }
+    *there = true;
     if (!r.sealed) {
         if (required_size > buf_len) {
             ESP_LOGE(TAG, "Buffer too small for '%s': need %zu, have %zu", key, required_size, buf_len);
@@ -368,13 +409,14 @@ static esp_err_t delete_here(const char *key) {
     return ret;
 }
 
-static bool exists_here(const char *key) {
-    if (!key) return false;
-    rec_ref_t r;
-    if (rec_ref(key, &r) != ESP_OK) return false;
+static esp_err_t exists_here(const char *key, bool *there) {
     size_t required_size = 0;
+    rec_ref_t r;
+    *there = false;
+    if (!key || rec_ref(key, &r) != ESP_OK) return ESP_OK;
     esp_err_t ret = nvs_get_blob(r.h, r.name, NULL, &required_size);
-    return (ret == ESP_OK && required_size > 0);
+    *there = ret == ESP_OK ? required_size > 0 : ret != ESP_ERR_NVS_NOT_FOUND;
+    return ret == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : ret;
 }
 
 // ============== Write-Before-Send (Evgeny's Pattern) ==============
@@ -526,9 +568,9 @@ typedef struct {
 } nvs_args_t;
 
 static esp_err_t j_save(void *a) { nvs_args_t *x = a; return save_blob_here(x->key, x->data, x->len); }
-static esp_err_t j_load(void *a) { nvs_args_t *x = a; return load_blob_here(x->key, x->buf, x->len, x->out_len); }
+static esp_err_t j_load(void *a) { nvs_args_t *x = a; return load_blob_here(x->key, x->buf, x->len, x->out_len, &x->flag); }
 static esp_err_t j_delete(void *a) { nvs_args_t *x = a; return delete_here(x->key); }
-static esp_err_t j_exists(void *a) { nvs_args_t *x = a; x->flag = exists_here(x->key); return ESP_OK; }
+static esp_err_t j_exists(void *a) { nvs_args_t *x = a; return exists_here(x->key, &x->flag); }
 static esp_err_t j_sync(void *a) { nvs_args_t *x = a; return save_blob_sync_here(x->key, x->data, x->len); }
 static esp_err_t j_raw_set(void *a) { nvs_args_t *x = a; return rec_raw_set_here(x->key, x->data, x->len); }
 static esp_err_t j_raw_get(void *a) { nvs_args_t *x = a; return rec_raw_get_here(x->key, x->out, x->out_len); }
@@ -536,16 +578,120 @@ static esp_err_t j_raw_erase(void *a) { nvs_args_t *x = a; return rec_raw_erase_
 static esp_err_t j_plain_get(void *a) { nvs_args_t *x = a; return plain_get_here(x->key, x->out, x->out_len); }
 static esp_err_t j_plain_erase(void *a) { nvs_args_t *x = a; return plain_erase_here(x->key); }
 
+/* the record's stored name; false: it has none now (no profile is open) */
+static bool stored_name(const char *key, char name[16])
+{
+    rec_ref_t r;
+    if (!key || rec_ref(key, &r) != ESP_OK) return false;
+    memcpy(name, r.name, sizeof(r.name));
+    return true;
+}
+
+bool smp_storage_gone(const char *key)
+{
+    char name[16];
+    return stored_name(key, name) && unread_get(name) == UNREAD_GONE;
+}
+
+static bool may_save(const char *key, char name[16])
+{
+    name[0] = '\0';
+    if (!stored_name(key, name) || unread_get(name) != UNREAD_KEPT) return true;
+    ESP_LOGE(TAG, "'%s' could not be read: not replaced", key);
+    return false;
+}
+
+void smp_storage_replace(const char *key)
+{
+    char name[16];
+    if (stored_name(key, name)) unread_set(name, UNREAD_NO);
+}
+
+static esp_err_t save_with(esp_err_t (*job)(void *), const char *key, const void *data, size_t len)
+{
+    char name[16];
+    if (!may_save(key, name)) return ESP_ERR_INVALID_STATE;
+    nvs_args_t a = { .key = key, .data = data, .len = len };
+    esp_err_t ret = on_internal_stack(job, &a);
+    if (ret == ESP_OK) unread_set(name, UNREAD_NO);
+    return ret;
+}
+
 esp_err_t smp_storage_save_blob(const char *key, const void *data, size_t len)
 {
-    nvs_args_t a = { .key = key, .data = data, .len = len };
-    return on_internal_stack(j_save, &a);
+    return save_with(j_save, key, data, len);
 }
 
 esp_err_t smp_storage_load_blob(const char *key, void *buf, size_t buf_len, size_t *out_len)
 {
     nvs_args_t a = { .key = key, .buf = buf, .len = buf_len, .out_len = out_len };
-    return on_internal_stack(j_load, &a);
+    char name[16];
+    esp_err_t ret = ESP_FAIL;
+    for (int t = 0; t < READ_TRIES; t++) {
+        if (t) vTaskDelay(pdMS_TO_TICKS(10));
+        ret = on_internal_stack(j_load, &a);
+        /* what the caller did wrong, or a record it does not know, stays so;
+         * and what NVS dropped does not come back */
+        if (ret == ESP_OK || ret == ESP_ERR_NVS_NOT_FOUND || ret == ESP_ERR_INVALID_ARG ||
+            ret == ESP_ERR_INVALID_STATE || ret == ESP_ERR_INVALID_SIZE) break;
+    }
+    if (ret == ESP_ERR_INVALID_ARG || ret == ESP_ERR_INVALID_STATE || ret == ESP_ERR_INVALID_SIZE ||
+        !stored_name(key, name)) return ret;
+    if (ret == ESP_OK) {
+        unread_set(name, UNREAD_NO);
+        return ret;
+    }
+    if (ret == ESP_ERR_NVS_NOT_FOUND) {
+        if (!a.flag && unread_get(name) == UNREAD_NO) return ret;
+        unread_set(name, UNREAD_GONE);
+        ESP_LOGE(TAG, "'%s' was damaged and is gone", key);
+        return ESP_ERR_INVALID_CRC;
+    }
+    unread_set(name, UNREAD_KEPT);
+    ESP_LOGE(TAG, "'%s' cannot be read: %s", key, esp_err_to_name(ret));
+    return ret;
+}
+
+#define PAIR_MAX 1100      /* the vault's list of notes */
+static bool second_name(const char *key, char out[SMP_STORAGE_MAX_KEY_LEN + 1])
+{
+    return key && snprintf(out, SMP_STORAGE_MAX_KEY_LEN + 1, "%s2", key) <= SMP_STORAGE_MAX_KEY_LEN;
+}
+
+esp_err_t smp_storage_save_pair(const char *key, const void *data, size_t len)
+{
+    char two[SMP_STORAGE_MAX_KEY_LEN + 1];
+    if (len > PAIR_MAX || !second_name(key, two)) return ESP_ERR_INVALID_ARG;
+    esp_err_t ret = smp_storage_save_blob_sync(key, data, len);
+    if (ret == ESP_OK && smp_storage_save_blob_sync(two, data, len) != ESP_OK) {
+        ESP_LOGW(TAG, "'%s': its second copy was not stored", key);     /* the next load makes it */
+    }
+    return ret;
+}
+
+esp_err_t smp_storage_load_pair(const char *key, void *buf, size_t buf_len, size_t *out_len)
+{
+    char two[SMP_STORAGE_MAX_KEY_LEN + 1];
+    size_t n1 = 0, n2 = 0;
+    if (!second_name(key, two)) return ESP_ERR_INVALID_ARG;
+    esp_err_t e1 = smp_storage_load_blob(key, buf, buf_len, &n1);
+    if (e1 == ESP_ERR_INVALID_ARG || e1 == ESP_ERR_INVALID_STATE) return e1;
+    if (e1 != ESP_OK) {
+        esp_err_t e2 = smp_storage_load_blob(two, buf, buf_len, &n2);
+        if (e2 != ESP_OK) return e1 != ESP_ERR_NVS_NOT_FOUND ? e1 : e2;
+        ESP_LOGW(TAG, "'%s' from its second copy", key);
+        smp_storage_save_blob_sync(key, buf, n2);       /* refused while the first is there and does not read */
+        if (out_len) *out_len = n2;
+        return ESP_OK;
+    }
+    if (out_len) *out_len = n1;
+    uint8_t *b = n1 && n1 <= PAIR_MAX ? malloc(n1) : NULL;
+    if (!b) return ESP_OK;
+    esp_err_t e2 = smp_storage_load_blob(two, b, n1, &n2);
+    if (e2 != ESP_OK || n2 != n1 || memcmp(b, buf, n1) != 0) smp_storage_save_blob_sync(two, buf, n1);
+    sodium_memzero(b, n1);
+    free(b);
+    return ESP_OK;
 }
 
 esp_err_t smp_storage_delete_blob(const char *key)
@@ -557,19 +703,35 @@ esp_err_t smp_storage_delete_blob(const char *key)
 esp_err_t smp_storage_delete(const char *key)
 {
     nvs_args_t a = { .key = key };
-    return on_internal_stack(j_delete, &a);
+    esp_err_t ret = on_internal_stack(j_delete, &a);
+    if (ret == ESP_OK || ret == ESP_ERR_NVS_NOT_FOUND) smp_storage_replace(key);
+    return ret;
 }
 
 bool smp_storage_exists(const char *key)
 {
     nvs_args_t a = { .key = key };
-    return on_internal_stack(j_exists, &a) == ESP_OK && a.flag;
+    char name[16];
+    for (int t = 0; t < READ_TRIES; t++) {
+        if (t) vTaskDelay(pdMS_TO_TICKS(10));
+        if (on_internal_stack(j_exists, &a) != ESP_OK) continue;
+        return a.flag || (stored_name(key, name) && unread_get(name) != UNREAD_NO);
+    }
+    return true;                /* not known: never "there is none" */
 }
 
 esp_err_t smp_storage_save_blob_sync(const char *key, const void *data, size_t len)
 {
-    nvs_args_t a = { .key = key, .data = data, .len = len };
-    return on_internal_stack(j_sync, &a);
+    return save_with(j_sync, key, data, len);
+}
+
+int smp_storage_rec_count(void)
+{
+    if (!storage.nvs_ready) return -1;
+    nvs_iterator_t it = NULL;
+    esp_err_t ret = nvs_entry_find(NVS_DEFAULT_PART_NAME, SG_PROFILE_REC_NS, NVS_TYPE_ANY, &it);
+    nvs_release_iterator(it);
+    return ret == ESP_OK ? 1 : ret == ESP_ERR_NVS_NOT_FOUND ? 0 : -1;
 }
 
 esp_err_t smp_storage_rec_raw_set(const char *stored, const void *v, size_t len)
