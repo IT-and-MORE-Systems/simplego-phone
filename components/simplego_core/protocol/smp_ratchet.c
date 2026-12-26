@@ -814,6 +814,7 @@ static bool pq_scratch_new_keypair(pq_recv_scratch_t *s) {
  *
  * Uses pq_crypto_task for keygen, encapsulation and decapsulation.
  */
+#define PQ_SM_NO_CT (-13)       /* the header itself lacks what it has to bring */
 static int pq_recv_process(pq_kem_state_t *pq,
                            uint8_t kem_tag,
                            const uint8_t *kem_pk,
@@ -920,7 +921,7 @@ out2:
         }
         if (kem_ct == NULL || kem_pk == NULL) {
             ESP_LOGE(TAG, "PQ-SM: Accepted without ciphertext or peer key");
-            return -13;
+            return PQ_SM_NO_CT;
         }
 
         pq_recv_scratch_t *s = pq_scratch_alloc();
@@ -1565,11 +1566,18 @@ int ratchet_decrypt_body(ratchet_decrypt_mode_t mode,
                                      s_recv_pq_hdr.kem_pk_valid ? s_recv_pq_hdr.kem_pk : NULL,
                                      s_recv_pq_hdr.kem_ct_valid ? s_recv_pq_hdr.kem_ct : NULL,
                                      kem_ss, &kem_ss_valid);
+        s_recv_pq_valid = false;
+        if (pq_ret != 0 && s_recv_pq_hdr.kem_tag == PQ_KEM_ACCEPTED && pq_ret != PQ_SM_NO_CT) {
+            /* no memory, or the KEM did not answer in time: the sender's
+             * secret is in this message's keys, without it nothing can be
+             * read. Not the message's fault: asked for again (Phone 38) */
+            ESP_LOGE(TAG, "PQ-SM returned %d, the message waits", pq_ret);
+            { rc = RATCHET_ERR_MEM; goto wipe; }
+        }
         if (pq_ret != 0) {
             ESP_LOGW(TAG, "PQ-SM returned %d, continuing with DH-only", pq_ret);
             kem_ss_valid = false;
         }
-        s_recv_pq_valid = false;
     }
 
     kdf_root(ratchet_state.root_key, dh_secret_recv,
@@ -1585,7 +1593,7 @@ int ratchet_decrypt_body(ratchet_decrypt_mode_t mode,
     // DH Ratchet Step 2: Sending Chain
     if (!x448_generate_keypair(&new_dh_self)) {
         ESP_LOGE(TAG, "X448 keygen failed!");
-        { rc = -2; goto wipe; }
+        { rc = RATCHET_ERR_MEM; goto wipe; }        /* no random bytes or no memory */
     }
 
     if (!x448_dh(peer_new_pub, new_dh_self.private_key, dh_secret_send)) {
@@ -1789,11 +1797,15 @@ void ratchet_rollback(void) {
  * there at a start is the state; the other records are written again from
  * it. A state whose KEM part did not change is the one record "rat_XX".
  *
- * The old records stay complete, so an older firmware goes on with them. */
+ * The old records stay complete, so an older firmware goes on with them.
+ * If it did while a journal was left, the journal is older than they are:
+ * it names the "rat_XX" it follows, and counts only while that one or its
+ * own is stored. */
 #define JOURNAL_MAGIC 0x52
 typedef struct {
     uint8_t magic;
     uint8_t version;                                /* 1 */
+    uint8_t after[32];                              /* rat_hash() when it was written */
     uint8_t classical[RATCHET_CLASSICAL_SIZE];
     pq_kem_state_t pq;
 } ratchet_journal_t;
@@ -1801,6 +1813,20 @@ _Static_assert(sizeof(ratchet_journal_t) < SMP_STORAGE_MAX_BLOB_SIZE, "one recor
 
 static void rat_key(uint8_t idx, char *key, size_t n) { snprintf(key, n, "rat_%02u", idx); }
 static void journal_key(uint8_t idx, char *key, size_t n) { snprintf(key, n, "rj_%02x", idx); }
+
+/* of the classical record as it is stored, zeros: there is none */
+static bool rat_hash(uint8_t idx, uint8_t h[32]) {
+    char key[16];
+    uint8_t b[RATCHET_CLASSICAL_SIZE];
+    size_t n = 0;
+    memset(h, 0, 32);
+    rat_key(idx, key, sizeof(key));
+    if (!smp_storage_exists(key)) return true;
+    bool ok = smp_storage_load_blob(key, b, sizeof(b), &n) == ESP_OK;
+    if (ok) sg_sha256(b, n, h);
+    sodium_memzero(b, sizeof(b));
+    return ok;
+}
 
 /* The parts of the KEM state that have a record of their own: the flags
  * always, a key or secret while it is valid */
@@ -1869,6 +1895,11 @@ static bool journal_write(uint8_t idx) {
     memcpy(&j->pq, &ratchet_state.pq, sizeof(j->pq));
     char key[16];
     journal_key(idx, key, sizeof(key));
+    if (!rat_hash(idx, j->after)) {
+        sodium_memzero(j, sizeof(*j));
+        heap_caps_free(j);
+        return false;
+    }
     bool ok = smp_storage_save_blob_sync(key, j, sizeof(*j)) == ESP_OK;
     sodium_memzero(j, sizeof(*j));
     heap_caps_free(j);
@@ -1922,7 +1953,17 @@ static int journal_load(uint8_t idx) {
     size_t n = 0;
     bool ok = smp_storage_load_blob(key, j, sizeof(*j), &n) == ESP_OK && n == sizeof(*j) &&
               j->magic == JOURNAL_MAGIC && j->version == 1;
+    bool stale = false;
     if (ok) {
+        uint8_t now[32], own[32];
+        ok = rat_hash(idx, now);
+        sg_sha256(j->classical, sizeof(j->classical), own);
+        stale = ok && sodium_memcmp(now, j->after, sizeof(now)) != 0 && sodium_memcmp(now, own, sizeof(now)) != 0;
+    }
+    if (ok && stale) {
+        ESP_LOGW(TAG, "Ratchet [%02x]: an older firmware went on, its journal is dropped", idx);
+        ok = smp_storage_delete(key) == ESP_OK;
+    } else if (ok) {
         sodium_memzero(&ratchet_state, sizeof(ratchet_state));
         memcpy(&ratchet_state, j->classical, RATCHET_CLASSICAL_SIZE);
         memcpy(&ratchet_state.pq, &j->pq, sizeof(j->pq));
@@ -1931,7 +1972,7 @@ static int journal_load(uint8_t idx) {
     }
     sodium_memzero(j, sizeof(*j));
     heap_caps_free(j);
-    return ok ? 1 : -1;
+    return !ok ? -1 : stale ? 0 : 1;
 }
 
 static void stored_note(void) {

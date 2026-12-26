@@ -2795,6 +2795,27 @@ static void app_hs_connected(int hs_contact, const char *how)
  * holds what came behind it in the same queue until then. */
 static int64_t  s_kept_retry_at_us = -1;
 static uint32_t s_kept_retry_pause_ms = 0;
+/* the queues that wait: the pause grows until one of them gets on, whatever
+ * the others do. With more than these the pause does not grow back early */
+#define KEPT_MAX 8
+static struct { uint8_t id[32], len; } s_kept_q[KEPT_MAX];
+
+static int kept_at(const uint8_t *id, int len)
+{
+    for (int i = 0; len > 0 && i < KEPT_MAX; i++) {
+        if (s_kept_q[i].len == len && memcmp(s_kept_q[i].id, id, (size_t)len) == 0) return i;
+    }
+    return -1;
+}
+
+/* a message of this queue was handled */
+static void app_kept_done(const uint8_t *id, int len)
+{
+    int i = id ? kept_at(id, len) : -1;
+    if (i < 0) return;
+    memset(&s_kept_q[i], 0, sizeof(s_kept_q[i]));
+    s_kept_retry_pause_ms = 0;
+}
 
 static void app_kept_retry_later(const char *what, const uint8_t *queue_id, int queue_id_len)
 {
@@ -2806,6 +2827,11 @@ static void app_kept_retry_later(const char *what, const uint8_t *queue_id, int 
         cmd.recipient_id_len = queue_id_len;
         if (xRingbufferSend(app_to_net_buf, &cmd, sizeof(cmd), pdMS_TO_TICKS(1000)) != pdTRUE)
             ESP_LOGE(TAG_APP, "APP: Failed to tell the Network Task of a kept message");
+        for (int i = 0; kept_at(queue_id, queue_id_len) < 0 && i < KEPT_MAX; i++) {
+            if (s_kept_q[i].len) continue;
+            memcpy(s_kept_q[i].id, queue_id, (size_t)queue_id_len);
+            s_kept_q[i].len = (uint8_t)queue_id_len;
+        }
     }
     if (s_kept_retry_at_us >= 0) return;        /* asked for already: one SUB serves all */
     s_kept_retry_pause_ms = smp_retry_next_ms(s_kept_retry_pause_ms, false);
@@ -2901,7 +2927,7 @@ static void app_handle_reply_queue_msg(
         app_kept_retry_later("a message", rq ? rq->rcv_id : NULL, rq ? rq->rcv_id_len : 0);
         return;
     }
-    s_kept_retry_pause_ms = 0;
+    if (rq) app_kept_done(rq->rcv_id, rq->rcv_id_len);
 
     // ACK Reply Queue with per-contact auth keys
     {
@@ -3004,14 +3030,19 @@ static void app_handle_contact_queue_msg(
                     app_kept_retry_later("a message", contact->recipient_id, contact->recipient_id_len);
                     return;
                 }
-                s_kept_retry_pause_ms = 0;
+                app_kept_done(contact->recipient_id, contact->recipient_id_len);
 
                 app_send_ack(contact->recipient_id, contact->recipient_id_len,
                              msg_id, msgIdLen, contact->rcv_auth_secret);
                 return;
             }
-            ESP_LOGW(TAG_APP, "   CQ E2E failed (ret=%d), falling back to Layer 3 only", e2e_ret);
             if (e2e_plain) free(e2e_plain);
+            if (e2e_ret == -1) {
+                ESP_LOGE(TAG_APP, "   CQ: no memory to decrypt");
+                app_kept_retry_later("a message", contact->recipient_id, contact->recipient_id_len);
+                return;
+            }
+            ESP_LOGW(TAG_APP, "   CQ E2E failed (ret=%d), falling back to Layer 3 only", e2e_ret);
         }
 
 fallback:;
@@ -3028,13 +3059,15 @@ fallback:;
                     app_kept_retry_later("an invitation", contact->recipient_id, contact->recipient_id_len);
                     return;
                 }
-                s_kept_retry_pause_ms = 0;
+                app_kept_done(contact->recipient_id, contact->recipient_id_len);
             } else {
                 ESP_LOGE(TAG_APP, "   Decrypt FAILED!");
             }
             heap_caps_free(plain);
         } else {
             ESP_LOGE(TAG_APP, "   Failed to allocate decrypt buffer!");
+            app_kept_retry_later("a message", contact->recipient_id, contact->recipient_id_len);
+            return;
         }
 
         app_send_ack(contact->recipient_id, contact->recipient_id_len,
