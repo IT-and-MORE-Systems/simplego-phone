@@ -57,6 +57,7 @@ typedef struct {
     bool peer_bad;                  /* a message of the device did not decrypt */
     bool relay_up;                  /* the contact's relay can be reached */
     bool offline;
+    bool old_device;                /* no start with this firmware yet (sg_profile_has_copies) */
     uint32_t seq;
     int notices;                    /* messages shown to the user interface */
     int payloads;

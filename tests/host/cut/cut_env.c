@@ -22,6 +22,7 @@
 #include "esp_err.h"
 #include "smp_storage.h"
 #include "sg_profile_keys.h"
+#include "nvs.h"
 #include "sg_crypto.h"
 
 cut_env_t *HE;
@@ -352,7 +353,7 @@ int cut_log(const char *lvl, const char *tag, const char *fmt, ...)
     return 0;
 }
 
-/* ---- the sealed records: one write each ---- */
+/* ---- the NVS: one write per record ---- */
 
 static kv_t *kv(const char *k, bool make)
 {
@@ -365,11 +366,23 @@ static kv_t *kv(const char *k, bool make)
     if (!e) { printf("no room for a record\n"); exit(3); }
     return e;
 }
-esp_err_t smp_storage_save_blob(const char *k, const void *d, size_t n)
+/* The namespaces are one table: no device key is a record's name. */
+esp_err_t nvs_open(const char *ns, nvs_open_mode_t m, nvs_handle_t *h) { (void)ns; (void)m; *h = 1; return ESP_OK; }
+void nvs_close(nvs_handle_t h) { (void)h; }
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_OK; }
+static uint8_t *s_back;
+static size_t s_back_n;
+esp_err_t nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n)
 {
-    if (!k || !d || n == 0 || strlen(k) > 15) return ESP_ERR_INVALID_ARG;
-    if (n > SMP_STORAGE_MAX_BLOB_SIZE) return ESP_ERR_INVALID_SIZE;
-    if (HE->other_side) return ESP_OK;
+    (void)h;
+    if (strlen(k) > 15) return ESP_ERR_INVALID_ARG;
+    if (HE->other_side) {
+        /* not stored; it is read back once (smp_storage_save_blob_sync) */
+        s_back = realloc(s_back, n);
+        memcpy(s_back, d, n);
+        s_back_n = n;
+        return ESP_OK;
+    }
     bool here;
     if (!env_step(STEP_RECORD, &here)) return ESP_FAIL;
     if (!here || HE->mode == CUT_WHOLE) {
@@ -378,25 +391,49 @@ esp_err_t smp_storage_save_blob(const char *k, const void *d, size_t n)
         snprintf(e->k, sizeof(e->k), "%s", k);
         e->v = HE->va + HE->va_n;
         e->n = (uint32_t)n;
+        e->gone = 0;
         memcpy(e->v, d, n);
         HE->va_n += n;
     }
     if (here) env_cut();
     return ESP_OK;
 }
-esp_err_t smp_storage_save_blob_sync(const char *k, const void *d, size_t n) { return smp_storage_save_blob(k, d, n); }
-esp_err_t smp_storage_load_blob(const char *k, void *b, size_t cap, size_t *n)
+static bool unread(const char *k)
 {
-    kv_t *e = HE->other_side ? NULL : kv(k, false);
+    if (HE->rd == RD_GOOD || (!HE->rd_all && strcmp(HE->rd_key, k) != 0)) return false;
+    HE->rd_failed++;
+    if (HE->rd == RD_ONCE) HE->rd = RD_GOOD;
+    return true;
+}
+esp_err_t nvs_get_blob(nvs_handle_t h, const char *k, void *b, size_t *n)
+{
+    (void)h;
+    if (HE->other_side) {
+        if (!b || !s_back_n || *n < s_back_n) return ESP_ERR_NVS_NOT_FOUND;
+        memcpy(b, s_back, s_back_n);
+        *n = s_back_n;
+        s_back_n = 0;
+        return ESP_OK;
+    }
+    kv_t *e = kv(k, false);
+    if (unread(k)) return HE->rd == RD_NOMEM ? ESP_ERR_NO_MEM : 0x10b;
     if (!e) return ESP_ERR_NVS_NOT_FOUND;
-    if (e->n > cap) return ESP_ERR_INVALID_SIZE;
+    if (!b) { *n = e->n; return ESP_OK; }
+    if (e->gone) {
+        /* readVariableLengthItemData, then the next read finds the index
+         * without its data and drops that, too */
+        esp_err_t r = e->gone == 1 ? ESP_ERR_NVS_NOT_FOUND : ESP_FAIL;
+        if (e->gone++ > 1) memset(e, 0, sizeof(*e));
+        return r;
+    }
+    if (e->n > *n) return 0x110c;
     memcpy(b, e->v, e->n);
-    if (n) *n = e->n;
+    *n = e->n;
     return ESP_OK;
 }
-bool smp_storage_exists(const char *k) { return !HE->other_side && kv(k, false) != NULL; }
-esp_err_t smp_storage_delete(const char *k)
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *k)
 {
+    (void)h;
     if (HE->other_side) return ESP_OK;
     kv_t *e = kv(k, false);
     if (!e) return ESP_ERR_NVS_NOT_FOUND;
@@ -406,6 +443,52 @@ esp_err_t smp_storage_delete(const char *k)
     if (here) env_cut();
     return ESP_OK;
 }
+struct cut_nvs_it { int i; };
+static struct cut_nvs_it s_it;
+esp_err_t nvs_entry_next(nvs_iterator_t *it)
+{
+    for ((*it)->i++; (*it)->i < KV_MAX; (*it)->i++) if (HE->kv[(*it)->i].v) return ESP_OK;
+    *it = NULL;
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+esp_err_t nvs_entry_find(const char *p, const char *ns, nvs_type_t t, nvs_iterator_t *it)
+{
+    (void)p; (void)ns; (void)t;
+    if (HE->rd && HE->rd_all) { *it = NULL; return ESP_ERR_NO_MEM; }
+    s_it.i = -1;
+    *it = &s_it;
+    return nvs_entry_next(it);
+}
+esp_err_t nvs_entry_info(nvs_iterator_t it, nvs_entry_info_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    snprintf(o->key, sizeof(o->key), "%s", HE->kv[it->i].k);
+    o->type = NVS_TYPE_BLOB;
+    return ESP_OK;
+}
+void nvs_release_iterator(nvs_iterator_t it) { (void)it; }
+esp_err_t nvs_get_stats(const char *p, nvs_stats_t *st) { (void)p; memset(st, 0, sizeof(*st)); return ESP_OK; }
+
+void env_unread(rd_t how, const char *key, bool all)
+{
+    HE->rd = how;
+    HE->rd_all = all;
+    snprintf(HE->rd_key, sizeof(HE->rd_key), "%s", key ? key : "");
+    HE->rd_failed = 0;
+}
+bool env_damage(const char *key)
+{
+    kv_t *e = kv(key, false);
+    if (e) e->gone = 1;
+    return e != NULL;
+}
+bool env_has(const char *key) { return kv(key, false) != NULL; }
+
+/* smp_storage.c is the device's own; only the card is the test's */
+int sg_platform_sd_mount(void);
+void sg_platform_sd_unmount(void);
+int sg_platform_sd_mount(void) { return HE->no_card ? -1 : 0; }
+void sg_platform_sd_unmount(void) {}
 bool smp_storage_sd_available(void) { return !HE->no_card; }
 bool sg_platform_storage_lock(uint32_t ms) { (void)ms; return true; }
 void sg_platform_storage_unlock(void) {}
@@ -514,6 +597,10 @@ bool sg_profile_file_name(const char *l, char out[13])
     return true;
 }
 static const uint8_t s_kfile[32] = "the key of the profile's files";
+/* the records keep their names here, so the test can say which one it means */
+bool sg_profile_rec_name(const char *l, char out[16]) { return l && snprintf(out, 16, "%s", l) < 16; }
+int sg_profile_rec_seal(const char *st, const void *pt, size_t n, uint8_t *out) { return sg_profile_file_seal(st, pt, n, out); }
+int sg_profile_rec_open(const char *st, const uint8_t *in, size_t n, void *pt) { return sg_profile_file_open(st, in, n, pt); }
 int sg_profile_file_seal(const char *n83, const void *pt, size_t n, uint8_t *out)
 {
     rnd_buf(out, 24);

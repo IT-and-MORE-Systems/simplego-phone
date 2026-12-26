@@ -26,7 +26,9 @@
  *
  * test_power_cut [-v] [-report] [-more] [-gN] [case...]
  *   -gN      which kinds: 1 one cut, 2 an error and the device goes on, 4 an
- *            error and a restart, 8 two cuts (sum; all without it)
+ *            error and a restart, 8 two cuts, 16 a sealed record that does
+ *            not read at one start, 32 one that NVS dropped (sum; the first
+ *            five without it)
  *   case     the short names in CASES, or "situations"
  *   -report  only the table, no failure (for the numbers of older code)
  *   -more    more lengths of the chat, more cuts during the start after a cut
@@ -78,6 +80,7 @@ typedef struct {
     long all_runs, all_bad[9];
     char why[9][200];
     int shown;
+    struct { char k[16]; uint16_t rules; } rec_bad[64];     /* the rules that were broken without this record */
     bool verbose, report, more;
     const case_t *c;
     int others;
@@ -640,15 +643,21 @@ static void run_one(cut_mode_t mode, long at, bool go_on, long at2)
 {
     memset(T->hit, 0, sizeof(T->hit));
     world_rollback();
+    const bool rd = mode >= CUT_RD_ERR;
+    const char *key = rd ? HE->kv0[at].k : "";
+    if (rd && mode == CUT_RD_GONE) env_damage(key);
+    if (rd && mode != CUT_RD_GONE && !go_on) env_unread(mode == CUT_RD_MEM ? RD_NOMEM : RD_ALWAYS, key, false);
     world_boot();
+    if (rd && mode != CUT_RD_GONE && go_on) env_unread(mode == CUT_RD_MEM ? RD_NOMEM : RD_ALWAYS, key, false);
     char why[160];
     HE->steps = 0;
-    HE->mode = mode;
+    HE->mode = rd ? CUT_NONE : mode;
     HE->at = at;
-    HE->armed = true;
+    HE->armed = !rd;
     if (__builtin_setjmp(HE->jb) == 0) T->c->op();
     HE->armed = false;
     HE->mode = CUT_NONE;
+    env_unread(RD_GOOD, NULL, false);
     W->offline = false;
     T->error = mode != CUT_WHOLE && mode != CUT_HALF;
     if (go_on) {
@@ -668,7 +677,8 @@ static void run_one(cut_mode_t mode, long at, bool go_on, long at2)
         HE->armed = false;
         HE->mode = CUT_NONE;
     }
-    if (T->verbose) printf("   -- %s%s at write %ld%s\n", mode == CUT_WHOLE ? "cut after" : mode == CUT_HALF ? "cut in" : "error", go_on ? " (goes on)" : "", at, at2 >= 0 ? ", then once more" : "");
+    if (T->verbose && rd) printf("   -- \"%s\" %s%s\n", key, mode == CUT_RD_GONE ? "dropped" : "does not read", go_on ? " (after the start)" : "");
+    else if (T->verbose) printf("   -- %s%s at write %ld%s\n", mode == CUT_WHOLE ? "cut after" : mode == CUT_HALF ? "cut in" : "error", go_on ? " (goes on)" : "", at, at2 >= 0 ? ", then once more" : "");
     world_boot();
     snap_take(&T->s0);
     if (T->verbose) snap_print("after the start", &T->s0);
@@ -699,6 +709,13 @@ static void run_one(cut_mode_t mode, long at, bool go_on, long at2)
     }
     T->runs++;
     for (int i = 0; i < 9; i++) T->bad[i] += T->hit[i];
+    for (int i = 0; i < 9 && rd; i++) {
+        if (!T->hit[i]) continue;
+        int k = 0;
+        while (k < 63 && T->rec_bad[k].k[0] && strcmp(T->rec_bad[k].k, key) != 0) k++;
+        snprintf(T->rec_bad[k].k, sizeof(T->rec_bad[k].k), "%s", key);
+        T->rec_bad[k].rules |= (uint16_t)(1u << i);
+    }
 }
 
 static long reference(void)
@@ -1273,7 +1290,7 @@ static int vault_situations(void)
     return fails;
 }
 
-static const char *const MODES[] = { "cut", "error, goes on", "error, restart", "cut twice" };
+static const char *const MODES[] = { "cut", "error, goes on", "error, restart", "cut twice", "a record unread", "a record dropped" };
 
 static int run_case(const case_t *c, int group)
 {
@@ -1299,7 +1316,13 @@ static int run_case(const case_t *c, int group)
         memset(T->bad, 0, sizeof(T->bad));
         T->bad[0] = T->ref_differs;
         T->runs = 0;
-        for (long k = 0; k < T->total; k++) {
+        /* Phone 38, addendum 1: what cannot be read is not empty */
+        for (long k = 0; k < KV_MAX && group >= 4; k++) {
+            if (!HE->kv0[k].v) continue;
+            if (group == 5) { run_one(CUT_RD_GONE, k, false, -1); continue; }
+            for (int late = 0; late < 2; late++) { run_one(CUT_RD_ERR, k, late, -1); run_one(CUT_RD_MEM, k, late, -1); }
+        }
+        for (long k = 0; k < T->total && group < 4; k++) {
             if (group == 0) { run_one(CUT_WHOLE, k, false, -1); run_one(CUT_HALF, k, false, -1); }
             else if (group == 1) { run_one(CUT_ERR_ONE, k, true, -1); run_one(CUT_ERR_ALL, k, true, -1); run_one(CUT_ERR_CARD, k, true, -1); }
             else if (group == 2) { run_one(CUT_ERR_ONE, k, false, -1); run_one(CUT_ERR_ALL, k, false, -1); run_one(CUT_ERR_CARD, k, false, -1); }
@@ -1317,6 +1340,12 @@ static int run_case(const case_t *c, int group)
     for (int i = 1; i < 9; i++) printf(" %5ld", T->all_bad[i]);
     printf(" %5ld  %s\n", T->all_bad[0], sum ? "" : "ok");
     for (int i = 0; i < 9 && sum && !T->report; i++) if (T->why[i][0]) printf("       rule %c: %s\n", i ? '0' + i : 'S', T->why[i]);
+    for (int k = 0; k < 64 && T->rec_bad[k].k[0]; k++) {
+        printf("       without \"%s\": rule", T->rec_bad[k].k);
+        for (int i = 0; i < 9; i++) if (T->rec_bad[k].rules >> i & 1) printf(" %c", i ? '0' + i : 'S');
+        printf("\n");
+    }
+    memset(T->rec_bad, 0, sizeof(T->rec_bad));
     fflush(stdout);
     return sum ? 1 : 0;
 }
@@ -1325,7 +1354,7 @@ int main(int argc, char **argv)
 {
     env_init();
     T = calloc(1, sizeof(*T));
-    int fails = 0, groups = 15, named = 0;
+    int fails = 0, groups = 31, named = 0;
     bool sit = false;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-v") == 0) T->verbose = HE->verbose = true;
@@ -1339,7 +1368,7 @@ int main(int argc, char **argv)
     for (int k = 0; k < NCASES; k++) {
         bool want = named == 0;
         for (int i = 1; i < argc; i++) want |= strcmp(argv[i], CASES[k].key) == 0;
-        for (int g = 0; want && g < 4; g++) if (groups & (1 << g)) fails += run_case(&CASES[k], g);
+        for (int g = 0; want && g < 6; g++) if (groups & (1 << g)) fails += run_case(&CASES[k], g);
     }
     if (T->report) return 0;
     printf("%s\n", fails ? "FAIL" : "PASS");

@@ -26,12 +26,19 @@ typedef enum {
     CUT_ERR_ONE,        /* write k fails, the later ones work */
     CUT_ERR_ALL,        /* from write k on every write fails (card and key store) */
     CUT_ERR_CARD,       /* from write k on every write to the card fails */
+    /* no write is touched: record k (in kv0) does not read during the step */
+    CUT_RD_ERR,         /* the flash does not answer */
+    CUT_RD_MEM,         /* no memory for it */
+    CUT_RD_GONE,        /* a bit is wrong: NVS drops it */
 } cut_mode_t;
 
 typedef enum { STEP_SECTOR, STEP_RECORD, STEP_NET } cut_step_t;
 
 #define KV_MAX 512
-typedef struct { char k[16]; uint32_t n; uint8_t *v; } kv_t;
+/* gone: its checksum is wrong. NVS drops it at the first read and says "not
+ * found"; the size is known until the second one */
+typedef struct { char k[16]; uint32_t n; uint8_t *v; uint8_t gone; } kv_t;
+typedef enum { RD_GOOD = 0, RD_ONCE, RD_ALWAYS, RD_NOMEM } rd_t;
 
 typedef struct {
     /* the plan */
@@ -54,6 +61,11 @@ typedef struct {
     uint8_t *va;                    /* their bytes */
     size_t va_n, va_mark, va_cap;
     bool other_side;                /* the peer's ratchet works: nothing of it is stored */
+    /* reading a record: rd_key fails ("": every one), also over a restart */
+    rd_t rd;
+    char rd_key[16];
+    bool rd_all;
+    long rd_failed;
     /* a reproducible run */
     uint64_t rng;
     int64_t now;
@@ -82,6 +94,11 @@ long env_file_size(const char *name83);
 /* damage: the clusters of a file marked as free (what an old power cut
  * did); the sector at offset off of a file neither reads nor writes */
 void env_free_chain(const char *name83);
+/* this record does not read from now on (all: none does); RD_GOOD ends it */
+void env_unread(rd_t how, const char *key, bool all);
+/* one wrong bit in the record: NVS drops it when it is read */
+bool env_damage(const char *key);
+bool env_has(const char *key);
 void env_bad_sector(const char *name83, uint32_t off, int which);
 int env_list(char (*out)[13], int cap);
 

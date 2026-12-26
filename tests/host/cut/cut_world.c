@@ -34,6 +34,8 @@
 #include "pq_crypto_task.h"
 #include "xftp_client.h"
 #include "smp_own_msg.h"
+#include "reply_queue.h"
+#include "sg_transport_core.h"
 
 world_t *W, *W0;
 contacts_db_t contacts_db;
@@ -86,8 +88,15 @@ const char *contact_hs_name(contact_hs_state_t s) { (void)s; return "done"; }
 void handshake_set_active(uint8_t i) { (void)i; }
 bool invite_keys_load(int i, e2e_params_t *p) { (void)i; (void)p; return false; }
 bool invite_on_conn_info_reply(contact_t *c, int i, uint16_t v, const uint8_t *b, size_t n) { (void)c; (void)i; (void)v; (void)b; (void)n; return false; }
-bool save_contact_single(int i) { return smp_storage_save_blob("cnt_05", &contacts_db.contacts[i], sizeof(contact_t)) == ESP_OK; }
-bool sg_contact_is_active(int i) { return i == SLOT; }
+/* the contact list is the device's own (smp_contact_store.c), as sg_contact_* in simplego_core.c */
+bool sg_contact_is_active(int i) { return i >= 0 && i < MAX_CONTACTS && (contacts_db.contacts[i].active || contact_unreadable(i)); }
+int sg_contact_count(void) { int n = 0; for (int i = 0; i < MAX_CONTACTS; i++) n += sg_contact_is_active(i); return n; }
+reply_queue_db_t *reply_queue_db;
+void smp_clear_42d(int i);
+void smp_clear_42d(int i) { (void)i; }
+void sg_core_slot_freed(int i) { (void)i; }
+bool sg_profile_has_copies(void);
+bool sg_profile_has_copies(void) { return !W->old_device; }
 
 rotation_contact_state_t rotation_get_contact_state(int i) { (void)i; return 0; }
 bool rotation_handle_qend(int i, const uint8_t *p, int n) { (void)i; (void)p; (void)n; return false; }
@@ -293,7 +302,8 @@ static bool dev_receive(const rmsg_t *m)
 
 void relay_pump(void)
 {
-    while (!relay_empty()) {
+    /* the queue of a contact that cannot be read is not subscribed */
+    while (!relay_empty() && contacts_db.contacts[SLOT].active) {
         rmsg_t *m = &W->q[W->qh];
         if (!dev_receive(m)) {
             if (++m->tries >= 4) return;        /* refused again and again: it stays */
@@ -315,7 +325,8 @@ void relay_pump(void)
 static void own_start(void) { own_msg_start(); }
 uint64_t handshake_get_last_msg_id(void) { return 0; }
 
-void user_text(const char *text) { outbox_submit(SLOT, ++W->seq, text, W->offline); }
+/* the page of a contact that cannot be read has no field to type in */
+void user_text(const char *text) { if (!contact_unreadable(SLOT)) outbox_submit(SLOT, ++W->seq, text, W->offline); }
 
 void user_reads(void)
 {
@@ -333,6 +344,8 @@ void app_turn(void)
 {
     smp_history_process_pending();
     chat_local_process();
+    contact_delete_pending();
+    timed_scan();
     timed_run(sg_wall_now(), NULL);
     outbox_connected();
     outbox_flush(W->offline);
@@ -355,10 +368,10 @@ int outbox_waiting(void) { return outbox_count(SLOT); }
 void world_boot(void)
 {
     env_boot();
-    contacts_db.contacts = cut_calloc(MAX_CONTACTS, sizeof(contact_t));
-    contacts_db.contacts[SLOT].active = 1;
-    contacts_db.num_contacts = 1;
-    snprintf(contacts_db.contacts[SLOT].name, 32, "Contact");
+    smp_storage_init();
+    contacts_db = (contacts_db_t){ 0 };
+    contacts_init_psram();
+    load_contacts_from_nvs();
     ratchet_multi_init();
     chat_rx_init();
     sg_files_open();
@@ -391,6 +404,10 @@ void world_new(void)
     memset(HE->bad_sec, 0, sizeof(HE->bad_sec));
     env_format();
     world_boot();
+    contacts_db.contacts[SLOT].active = 1;
+    contacts_db.num_contacts = 1;
+    snprintf(contacts_db.contacts[SLOT].name, 32, "Contact");
+    save_contacts_to_nvs();
 
     x448_keypair_t s1, s2, r1, r2, dhrs;
     x448_generate_keypair(&s1); x448_generate_keypair(&s2);
@@ -431,6 +448,7 @@ void world_rollback(void)
     HE->stopping = false;
     HE->no_card = HE->card_gone = false;
     memset(HE->bad_sec, 0, sizeof(HE->bad_sec));
+    env_unread(RD_GOOD, NULL, false);
     env_rollback();
     *W = *W0;
     HE->rng = 777;

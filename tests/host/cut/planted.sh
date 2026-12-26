@@ -17,7 +17,7 @@ rm -rf "$D"; mkdir -p "$D"
 [ -f "$OUT/cut/inc.txt" ] || { echo "run build.sh $OUT first"; exit 1; }
 
 # planted NAME RULE CASE GROUPS SOURCE SED: RULE 1 to 8, or "line" (a
-# situation that must fail)
+# situation that must fail), or "read" (test_unreadable must fail)
 planted()
 {
     n="$1"; rule="$2"; case="$3"; groups="$4"; src="$5"; how="$6"
@@ -30,24 +30,26 @@ planted()
         echo "$n: the place was not found in $src.c" > "$d/res"
         return
     fi
+    x=; [ "$b" = smp_storage ] && x=-Dsmp_storage_sd_available=smp_storage_sd_of_the_device
+    main=test_power_cut; [ "$rule" = read ] && main=test_unreadable
     # shellcheck disable=SC2046
-    if ! gcc -c -O1 -w -include "$HERE/cut/cut_port.h" $(cat "$OUT/cut/inc.txt") "$d/$b.c" -o "$d/$b.o" 2> "$d/log"; then
+    if ! gcc -c -O1 -w $x -include "$HERE/cut/cut_port.h" $(cat "$OUT/cut/inc.txt") "$d/$b.c" -o "$d/$b.o" 2> "$d/log"; then
         echo "$n: does not compile" > "$d/res"
         return
     fi
     objs="$d/$b.o"
-    for o in "$OUT"/cut/*.o; do [ "$(basename "$o")" = "$b.o" ] || objs="$objs $o"; done
+    for o in "$OUT"/cut/*.o; do case "$(basename "$o")" in "$b.o") ;; test_*.o) [ "$(basename "$o")" = "$main.o" ] && objs="$objs $o";; *) objs="$objs $o";; esac; done
     # shellcheck disable=SC2086
     gcc $objs "$OUT/zstd.o" "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" -o "$d/t" -ladvapi32 2>> "$d/log"
     # a fault may take the harness down with it: that is found, too, but it
     # has to be the rule that is meant
     "$d/t" $groups "$case" > "$d/out" 2>&1
-    if [ "$rule" = line ]; then
-        grep -q "FAIL:" "$d/out" && r=found || r=MISSED
+    if [ "$rule" = line ] || [ "$rule" = read ]; then
+        grep -q "^FAIL \|FAIL:" "$d/out" && r=found || r=MISSED
     else
         grep -q "rule $rule:" "$d/out" && r=found || r=MISSED
     fi
-    say="$(grep -m1 "rule $rule:\|FAIL:" "$d/out" | sed 's/^ *//' | cut -c1-90)"
+    say="$(grep -m1 "rule $rule:\|FAIL:\|^FAIL " "$d/out" | sed 's/^ *//' | cut -c1-90)"
     echo "$r|$rule|$n|$say" > "$d/res"
 }
 
@@ -75,6 +77,26 @@ planted "a deleted note's file stays" 8 noted -g1 state/sg_vault \
     's/if (!file_destroy(s_going) || /if (/' &
 planted "a copy of the chat stays from before a deletion" 8 delete -g1 state/smp_history \
     '/^static bool redo_make/,/^}/s/^    if (!ok) return false;/    char from[PATH_LEN], to[PATH_LEN]; hist_path(slot, "bin", from); hist_path(slot, "bak", to); if (sg_cardfile_is(to, NULL) == 0) sg_cardfile_copy(from, 0, to);/' &
+wait
+
+# what cannot be read is not empty
+planted "what does not read is replaced by a default" read "" "" state/smp_storage \
+    's/ || unread_get(name) != UNREAD_KEPT) return true;/ || true) return true;/' &
+planted "a contact that does not read is left out" read "" "" state/smp_contact_store \
+    's/ contact_set_unreadable(i);$/ {}/' &
+planted "a mode that does not read is direct" read "" "" net/sg_transport_mode \
+    's/\*m = SG_TRANSPORT_TOR_STRICT;/*m = SG_TRANSPORT_DIRECT;/' &
+planted "a missing list of timers is an empty one" read "" "" state/smp_timed \
+    's/s_scan = s_loaded ? 0 : -1;/s_scan = -1; smp_storage_delete(SCAN_KEY);/' &
+wait
+planted "a chat whose salt is gone is a former contact's" read "" "" state/smp_history \
+    's/int there = salt_from_file(slot, salt);/int there = 0;/' &
+planted "a missing key for the chats is made anew at once" read "" "" state/smp_history \
+    's/^    if (sg_contact_count() == 0) return true;/    return true;/' &
+planted "waiting messages go with a contact that does not read" 5 status -g16 core/smp_own_msg \
+    's/^    if (contact_unreadable(slot)) return -1;//' &
+planted "a waiting message that does not read is dropped" 5 status -g16 state/smp_outbox \
+    's/^    if (err != ESP_OK \&\& err != ESP_ERR_NVS_NOT_FOUND \&\& err != ESP_ERR_INVALID_SIZE.*/    if (false) {/' &
 wait
 
 fails=0

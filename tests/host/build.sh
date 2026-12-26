@@ -35,6 +35,7 @@
 #                 refused forms) and what setting it does (state by state)
 # test_sub_batch  SUBs of 1 to 256 queues batched into blocks, answers in any
 #                 order, ERR and MSG answers, a missing answer and its retry
+# test_efuse_guard  Phone 38: an image that burns eFuses knows its board
 # test_timed      disappearing messages: timers start when read, only what
 #                 is due goes, a restart, no clock, a full list (Phone 18s)
 # test_outbox     a message sent without a connection waits (PENDING) and
@@ -81,6 +82,10 @@
 #                 ESP-IDF's FatFs on a RAM disk, with a relay that repeats
 #                 what was not acknowledged. FATFS: its folder (default: the
 #                 one of IDF_PATH; the Phone is built with ESP-IDF 6.1.1)
+# test_unreadable Phone 38: what cannot be read is not empty: the records with
+#                 the device's own smp_storage.c, contacts, transport mode,
+#                 home relay, servers, disappearing messages and the chats'
+#                 key, each not readable at one start or dropped by NVS
 # test_entropy_sources  sntrup761, libsodium X25519 and wolfCrypt (X448,
 #                 X25519, TLS random) draw only from the installed source
 #
@@ -162,6 +167,8 @@ gcc -O1 -Wall -Wextra -I "$R/components/simplego_core/include" -I "$R/components
 gcc -O1 -Wall -Wextra -I "$R/components/simplego_core/include" -I "$R/components/simplego_core/private_include" \
     "$R/components/simplego_core/protocol/smp_cmd.c" "$R/components/simplego_core/protocol/smp_sub_batch.c" \
     "$HERE/test_sub_batch.c" -o "$OUT/test_sub_batch"
+# Phone 38: the board an image that burns eFuses is for (main/efuse_guard.h)
+gcc -O1 -Wall -Wextra "$HERE/test_efuse_guard.c" -o "$OUT/test_efuse_guard"
 # Phone 18s: disappearing messages (state/smp_timed.c), history and records in memory
 gcc -O1 -Wall -Wextra -DSMP_TIMED_TEST_HOOKS -I "$R/components/simplego_core/include" \
     -I "$R/components/simplego_core/private_include" -idirafter "$HERE/stub" \
@@ -373,13 +380,16 @@ CUT_INC="-DSODIUM_STATIC -I $HERE/cut -I $FATFS $SI -I $SC/include -I $SC/privat
 mkdir -p "$OUT/cut"
 rm -f "$OUT"/cut/*.o
 echo "$CUT_INC" > "$OUT/cut/inc.txt"          # cut/planted.sh builds single sources again
-for f in state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store state/sg_cardfile \
+for f in state/smp_storage state/smp_contact_store state/smp_home_relay state/smp_servers net/sg_transport_mode protocol/smp_presets \
+         protocol/smp_cmd state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store state/sg_cardfile \
          protocol/smp_ratchet protocol/smp_ratchet_sync protocol/smp_agent protocol/smp_chat \
          core/smp_chat_rx core/sg_info core/smp_msg_act core/smp_chat_local core/smp_own_msg \
          util/sg_name util/sg_ftype util/sg_meta util/sg_meta_mp4 util/sg_meta_zip util/sg_inflate util/sg_send \
          util/sg_seccode xftp/xftp_rx xftp/xftp_descr xftp/xftp_policy; do
+    # whether a card is there is the test's to say
+    x=; [ "$f" = state/smp_storage ] && x=-Dsmp_storage_sd_available=smp_storage_sd_of_the_device
     # shellcheck disable=SC2086
-    gcc -c -O1 -w -include "$HERE/cut/cut_port.h" $CUT_INC "$SC/$f.c" -o "$OUT/cut/$(basename "$f").o" &
+    gcc -c -O1 -w $x -include "$HERE/cut/cut_port.h" $CUT_INC "$SC/$f.c" -o "$OUT/cut/$(basename "$f").o" &
 done
 # shellcheck disable=SC2086
 gcc -c -O1 -w -include "$HERE/cut/cut_port.h" $CUT_INC "$J/cJSON.c" -o "$OUT/cut/cJSON.o" &
@@ -387,12 +397,18 @@ for f in ff ffunicode; do
     # shellcheck disable=SC2086
     gcc -c -O1 -w $CUT_INC "$FATFS/$f.c" -o "$OUT/cut/$f.o" &
 done
-for f in cut_env cut_world test_power_cut; do
+for f in cut_env cut_world test_power_cut test_unreadable; do
     # shellcheck disable=SC2086
     gcc -c -O1 -Wall -Wextra -Wno-array-parameter $CUT_INC "$HERE/cut/$f.c" -o "$OUT/cut/$f.o" &
 done
 wait
-gcc "$OUT"/cut/*.o "$OUT/zstd.o" "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" -o "$OUT/test_power_cut" -ladvapi32
+# test_unreadable is the same world with another main()
+for t in test_power_cut test_unreadable; do
+    o=
+    for f in "$OUT"/cut/*.o; do case "$f" in */test_*.o) [ "$f" = "$OUT/cut/$t.o" ] || continue;; esac; o="$o $f"; done
+    # shellcheck disable=SC2086
+    gcc $o "$OUT/zstd.o" "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" -o "$OUT/$t" -ladvapi32
+done
 
 # Picture decoding (components/sg_image): the libjpeg-turbo decoder in 8 bits,
 # LodePNG's decoder, sg_image; every heap block counted (sg_image_host_alloc)
@@ -428,4 +444,4 @@ gcc -O1 -Wall -Wextra $XFTP_INC $XFTP_SRC "$HERE/xftp_lab.c" $XFTP_TLS "$OUT/zst
     "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" "$OUT/libwolf_host.a" -DXFTP_LAB_IMAGE -I "$IMG/include" $IMG_OBJ \
     -D__USE_MINGW_ANSI_STDIO=1 -o "$OUT/xftp_lab" -lws2_32 -lcrypt32 -ladvapi32 -pthread
 
-echo "built: $OUT/test_power_cut $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
+echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
