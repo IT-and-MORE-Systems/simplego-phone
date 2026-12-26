@@ -72,8 +72,11 @@ config SIMPLEGO_APP_TRADECRAFT
     bool "Tradecraft in the image"
     default y if SIMPLEGO_DEVICE_ESP32P4_WS43
     default n
+    # its variables go to PSRAM (its linker fragment), not to the internal RAM
+    select SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY if SPIRAM
     help
-        The Tradecraft App (simplego-app-tradecraft), see SOS Light.
+        The Tradecraft App (simplego-app-tradecraft), see SOS Light. It turns on
+        external .bss, which also moves lwIP's few KB to PSRAM.
 
 endmenu
 
