@@ -106,10 +106,6 @@ void handshake_set_active(uint8_t idx) {
 static char s_last_chat_msg_id[17];
 static char s_next_chat_msg_id[17];     /* handshake_use_chat_msg_id: one-shot */
 
-const char *handshake_last_chat_msg_id(void) {
-    return s_last_chat_msg_id;
-}
-
 void handshake_use_chat_msg_id(const char *msg_id) {
     if (msg_id && strlen(msg_id) == sizeof(s_next_chat_msg_id) - 1) {
         memcpy(s_next_chat_msg_id, msg_id, sizeof(s_next_chat_msg_id));

@@ -74,6 +74,7 @@ typedef struct {
     long runs, bad[9];
     bool hit[9];                    /* in this run */
     bool ref_differs;
+    bool error;                     /* this run: writes fail, the power stays */
     long all_runs, all_bad[9];
     char why[9][200];
     int shown;
@@ -565,7 +566,9 @@ static void look_last(const snap_t *s)
             }
         }
         if (l->dir == HISTORY_DIR_SENT && g->st == HISTORY_STATUS_PENDING) bad(5, "\"%s\" waits for ever", l->head);
-        if (l->dir == HISTORY_DIR_SENT && g->st == HISTORY_STATUS_FAILED && l->st != HISTORY_STATUS_FAILED)
+        /* after a write error "not sent" may be true, after a cut it is not */
+        if (l->dir == HISTORY_DIR_SENT && g->st == HISTORY_STATUS_FAILED && l->st != HISTORY_STATUS_FAILED &&
+            (!T->error || went_out(g->id)))
             bad(5, "\"%s\" is marked as not sent", l->head);
         if (l->dir && l->ts != g->ts) bad(1, "\"%s\" has another time", l->head);
     }
@@ -629,6 +632,8 @@ static void run_one(cut_mode_t mode, long at, bool go_on, long at2)
     if (__builtin_setjmp(HE->jb) == 0) T->c->op();
     HE->armed = false;
     HE->mode = CUT_NONE;
+    W->offline = false;
+    T->error = mode != CUT_WHOLE && mode != CUT_HALF;
     if (go_on) {
         /* the card works again: the relay is asked once more in the same run */
         for (int i = 0; i < W->qn; i++) W->q[i].tries = 0;
@@ -869,6 +874,60 @@ static int situations(void)
     return fails;
 }
 
+/* the same for the device's own messages */
+static int own_situations(void)
+{
+    char why[2][160] = { "", "" };
+    static const case_t none = { "sit", "", p_text, op_rx, RX, NULL, NULL, NULL, { 9 } };
+    T->c = &none;
+
+    world_new();
+    old_chat(9);
+    HE->no_card = true;
+    int out = W->on;
+    user_text("written without a card");
+    user_text("and another");
+    app_turn();
+    bool early = W->on != out;
+    HE->no_card = false;
+    app_settle();
+    peer_read();
+    world_boot();
+    app_settle();
+    snap_take(&T->s1);
+    if (T->verbose) snap_print("no card while it is written", &T->s1);
+    int a = -1, b = -1;
+    for (int i = 0; i < T->s1.n; i++) {
+        if (strcmp(T->s1.l[i].head, "written without a card") == 0) a = i;
+        if (strcmp(T->s1.l[i].head, "and another") == 0) b = i;
+    }
+    if (early) snprintf(why[0], sizeof(why[0]), "it went out and was in no chat");
+    else if (a < 0 || b != a + 1 || a != T->s1.n - 2) snprintf(why[0], sizeof(why[0]), "the two are not in the chat, in order");
+    else if (T->s1.l[a].st != HISTORY_STATUS_SENT || T->s1.l[b].st != HISTORY_STATUS_SENT) snprintf(why[0], sizeof(why[0]), "the chat does not say that they went out");
+    else if (W->on != out + 2) snprintf(why[0], sizeof(why[0]), "%d went out, not 2", W->on - out);
+
+    world_new();
+    old_chat(9);
+    history_message_t *m = cut_calloc(1, sizeof(*m));
+    m->direction = HISTORY_DIR_SENT;
+    m->delivery_status = HISTORY_STATUS_PENDING;
+    m->timestamp = HE->now;
+    snprintf(m->msg_id, sizeof(m->msg_id), "b2xkZXIgZmlybXdh");
+    m->text_len = (uint16_t)snprintf(m->text, sizeof(m->text), "waits for nothing");
+    smp_history_append(SLOT, m);
+    cut_free(m);
+    world_boot();
+    user_reads();
+    snap_take(&T->s1);
+    int k = snap_find(&T->s1, "b2xkZXIgZmlybXdh", 0);
+    if (k < 0) snprintf(why[1], sizeof(why[1]), "it is not in the chat");
+    else if (T->s1.l[k].st != HISTORY_STATUS_FAILED) snprintf(why[1], sizeof(why[1]), "it waits for ever");
+
+    static const char *const name[2] = { "no card while a message is written", "a line that waits for nothing" };
+    for (int i = 0; i < 2; i++) printf("%-48s %s%s\n", name[i], why[i][0] ? "FAIL: " : "ok", why[i]);
+    return (why[0][0] != 0) + (why[1][0] != 0);
+}
+
 static const char *const MODES[] = { "cut", "error, goes on", "error, restart", "cut twice" };
 
 static int run_case(const case_t *c, int group)
@@ -930,7 +989,7 @@ int main(int argc, char **argv)
         else if (strncmp(argv[i], "-g", 2) == 0) groups = atoi(argv[i] + 2);
         else { named++; sit |= strcmp(argv[i], "situations") == 0; }
     }
-    if (sit || (!named && (groups & 1))) fails += situations();
+    if (sit || (!named && (groups & 1))) fails += situations() + own_situations();
     if (groups & 1) printf("%-32s %-15s %6s %6s | %5s %5s %5s %5s %5s %5s %5s %5s %5s\n", "", "", "writes", "runs", "1", "2", "3", "4", "5", "6", "7", "8", "S");
     for (int k = 0; k < NCASES; k++) {
         bool want = named == 0;

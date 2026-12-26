@@ -1,25 +1,36 @@
 /**
  * SimpleGo - smp_outbox.h
- * Messages that wait for their contact's relay (Phone 18t)
+ * The device's own messages on their way to their contact's relay
+ * (Phone 18t, Phone 38)
  *
- * A chat message that could not be sent because the connection was not
- * there, before anything of it was encrypted (the ratchet did not move for
- * it), waits here as PENDING instead of failing. It is sent after the next
- * successful connection to the contact's relay, oldest first; the chat
- * shows it with the clock of a message being sent.
+ * Every typed message goes through here in the same order, so a power cut
+ * between two steps loses nothing (Phone 38):
+ *   1. it is stored here;
+ *   2. it gets its line in the chat, PENDING (the clock);
+ *   3. it is sent, if the relay is there and nothing older waits;
+ *   4. its line says sent or failed;
+ *   5. it leaves the outbox.
+ * So PENDING in the chat means that it lies here, and what went out is in
+ * the chat. A message whose line the card does not take is not sent before
+ * it does. After a start outbox_lines() gives a stored message without a
+ * line its line; one whose line says sent, failed or removed goes.
+ *
+ * A message that cannot be sent because the connection is not there,
+ * before anything of it was encrypted (the ratchet did not move for it),
+ * waits here. It is sent after the next successful connection to the
+ * contact's relay, oldest first.
  *
  * Storage: the open profile's sealed records (smp_storage, like the rest of
  * the profile's secret state): an index per contact slot "obx_XX" (the
  * order) and one record per message "obm_XXYY" (Phone 23b: a reply or a
  * forwarded message as its own record kind with the quoted id and the
- * mark; a plain message as before). Written before the message
- * counts as queued, so a restart or a lock loses nothing; nothing of it
- * stays in RAM.
+ * mark; a plain message as before). Nothing of a message stays in RAM.
  *
  * At most OUTBOX_MAX messages per contact, and (Phone 27) at most
  * OUTBOX_BYTES_MAX bytes of waiting text over all contacts, so long texts
  * cannot fill the device's key store: the next one is refused at once (the
- * caller shows it as failed), never dropped or cut silently.
+ * caller shows it as failed), never dropped or cut silently. A message
+ * that goes out at once may stand above that while it does (Phone 38).
  *
  * App Task only.
  *
@@ -70,20 +81,12 @@ int outbox_count(int slot);
 /** Bytes of waiting text, all slots (Phone 27). */
 uint32_t outbox_bytes(void);
 
-/** The next slot at or after from (wrapping) with a pending message, -1
- *  if none has one. */
-int outbox_next_slot(int from);
+/** The message msg_id waits for slot (Phone 38). */
+bool outbox_has(int slot, const char *msg_id);
 
-/** Store m as the newest pending message of slot (session set by the
- *  outbox). OUTBOX_OK once it is written. */
-outbox_result_t outbox_add(int slot, const outbox_msg_t *m);
-
-/** The oldest pending message of slot into *out; false if none. *out's
- *  ui_seq is 0 if it was queued in an earlier run. */
-bool outbox_peek(int slot, outbox_msg_t *out);
-
-/** The oldest pending message of slot was sent: remove it. */
-void outbox_pop(int slot);
+/** The user removed the waiting message msg_id from the chat: it is not
+ *  sent any more, and its text goes (Phone 38). */
+void outbox_remove(int slot, const char *msg_id);
 
 /** The contact of slot was deleted: every pending message goes. */
 void outbox_delete(int slot);
@@ -99,23 +102,40 @@ typedef enum {
     OUTBOX_SEND_FAILED,           /* refused, or failed after it was encrypted */
 } outbox_send_t;
 
-/* The core's side (smp_tasks.c; the host test has its own). x: what the
- * message carries besides its text (Phone 23b), never NULL. */
+/* a message's line in its chat (Phone 38) */
+typedef enum {
+    OUTBOX_LINE_ERR = -1,         /* the card did not say */
+    OUTBOX_LINE_NONE = 0,         /* there is none */
+    OUTBOX_LINE_WAITS,            /* PENDING */
+    OUTBOX_LINE_DONE,             /* sent, delivered or failed */
+    OUTBOX_LINE_REMOVED,          /* the user removed it from the chat */
+} outbox_line_t;
+
+/* what the screen is told about a message of this run */
+typedef enum {
+    OUTBOX_TOLD_WAITS = 0,
+    OUTBOX_TOLD_SENT,
+    OUTBOX_TOLD_FAILED,
+    OUTBOX_TOLD_FULL,             /* refused: OUTBOX_MAX wait already, or the waiting text
+                                   * would pass OUTBOX_BYTES_MAX */
+} outbox_told_t;
+
+/* The core's side (smp_own_msg.c; the host test has its own) */
 typedef struct {
-    /* send text to slot's contact now; msg_id: the chat message id to use
-     * (NULL: a new one) */
+    /* send text to slot's contact now with the chat message id msg_id; x:
+     * what it carries besides its text (Phone 23b), never NULL */
     outbox_send_t (*send)(int slot, const char *text, const char *msg_id, const outbox_extra_t *x);
-    /* sent: the UI's mark (seq 0: unknown), receipts, the history
-     * (waited_id: the id of its PENDING record, NULL: none yet) */
-    void (*sent)(int slot, uint32_t seq, const char *text, const char *waited_id, const outbox_extra_t *x);
-    /* it waits: the UI keeps "sending", a PENDING record in the history */
-    void (*pending)(int slot, uint32_t seq, const char *text, const char *msg_id, int64_t ts,
-                    const outbox_extra_t *x);
-    /* not sent: the UI's failed mark, the history (waited_id as for sent);
-     * full: refused because OUTBOX_MAX wait already or the waiting text
-     * would pass OUTBOX_BYTES_MAX */
-    void (*failed)(int slot, uint32_t seq, const char *text, const char *waited_id, bool full,
-                   const outbox_extra_t *x);
+    /* the message's line in the chat */
+    outbox_line_t (*line)(int slot, const char *msg_id);
+    /* write its line, PENDING; false: the card did not take it */
+    bool (*note)(int slot, const outbox_msg_t *m);
+    /* its line says sent or failed; waited: it was not sent at once, so the
+     * open chat shows its old state. False: the card did not take it */
+    bool (*done)(int slot, const char *msg_id, bool sent, bool waited);
+    /* not stored, so never sent: a line that says failed */
+    void (*refused)(int slot, const char *text, const outbox_extra_t *x);
+    /* the screen's mark, receipts (seq 0: typed in an earlier run) */
+    void (*told)(int slot, uint32_t seq, outbox_told_t what);
     bool (*new_msg_id)(char out[OUTBOX_ID_MAX]);
     int64_t (*now_ms)(void);      /* monotonic */
     int64_t (*unix_time)(void);
@@ -124,8 +144,13 @@ typedef struct {
 
 void outbox_set_ops(const outbox_ops_t *ops);
 
+/** After the history was started: every waiting message has its line in
+ *  the chat (Phone 38: a power cut may have come between the two). True
+ *  if one was added. */
+bool outbox_lines(void);
+
 /** A message typed for slot: sent at once, or (no relay connection,
- *  offline, or older messages of slot still wait) stored as pending, or,
+ *  offline, or older messages of slot still wait) kept as pending, or,
  *  beyond OUTBOX_MAX, refused at once. */
 void outbox_submit(int slot, uint32_t seq, const char *text, bool offline);
 
@@ -142,7 +167,8 @@ void outbox_store_ex(int slot, uint32_t seq, const char *text, const outbox_extr
 
 /** Once per App Task turn: the oldest waiting message of the next contact,
  *  if its pause is over (5 s doubling to 60 s after a relay that was not
- *  reachable). Nothing while offline. */
+ *  reachable). Offline nothing is sent; lines the card did not take are
+ *  tried again (the same pauses). */
 void outbox_flush(bool offline);
 
 /** A new relay connection: waiting messages are tried at once. */

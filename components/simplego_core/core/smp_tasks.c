@@ -30,6 +30,7 @@
 #include "smp_ack.h"       // smp_send_ack()
 #include "smp_peer.h"      // peer_send_chat_message()
 #include "smp_outbox.h"    // messages that wait for their contact's relay
+#include "smp_own_msg.h"
 #include "smp_msg_act.h"   // Phone 23b: replies, forwards, edits, deletions, reactions
 #include "sg_app_payload_int.h" // Phone 27: App payloads
 #include "sg_test_payload.h"   // Phone 27: test builds' msgtest and apptest
@@ -67,8 +68,6 @@
 #include "sg_time.h"
 
 
-/* Phone 18t: the outbox's side in the core (defined with the send queue) */
-static const outbox_ops_t s_outbox_ops;
 
 static const char *TAG = "SMP_TASKS";
 static const char *TAG_APP = "SMP_APP";  // App Task logging
@@ -1281,6 +1280,8 @@ static void history_remove_queued(void)
         portEXIT_CRITICAL(&s_remove_lock);
         if (slot < 0) return;
         esp_err_t err = smp_history_remove_by_id((uint8_t)slot, id, apply_remove, NULL);
+        /* Phone 38: a message that still waits is not sent any more */
+        if (err == ESP_OK) outbox_remove(slot, id);
         sodium_memzero(id, sizeof(id));
         if (err == ESP_OK) ESP_LOGI(TAG_APP, "a message of contact [%d] removed from the chat", slot);
         else ESP_LOGW(TAG_APP, "removing a message of contact [%d]: %s", slot, esp_err_to_name(err));
@@ -1324,6 +1325,7 @@ static void history_load(int slot, bool read)
         int loaded = 0;
         esp_err_t err = smp_history_load_recent(
             (uint8_t)slot, smp_history_batch, HISTORY_MAX_LOAD, &loaded);
+        if (err == ESP_OK) own_msg_check(slot, smp_history_batch, loaded);
         for (int i = 0; err == ESP_OK && i < loaded; i++) {
             if (s_display_marks) chat_rx_display_text(&smp_history_batch[i]);
             else chat_rx_reactions_emoji(&smp_history_batch[i]);
@@ -1377,18 +1379,18 @@ static void app_init_run(uint8_t **local_block_out)
 
     invite_init();   /* invitation and join state, in PSRAM */
     chat_rx_init();
-    outbox_set_ops(&s_outbox_ops);
-    outbox_load();   /* Phone 18t: messages that wait for their contact's relay */
+    own_msg_start();   /* Phone 18t: messages that wait for their contact's relay */
 #if CONFIG_SIMPLEGO_FILES
     sg_outfile_load();   /* Phone 18f: files that wait to be sent */
 #endif
     esp_err_t hist_ret = smp_history_init();
     if (hist_ret != ESP_OK)
         ESP_LOGW(TAG_APP, "History init failed -- SD not available?");
+    bool lines = own_msg_lines();      /* Phone 38: each of them has its line in the chat */
     /* read before the UI was built (sg_chat_summaries_load): no second
      * read, no event that would rebuild the chat list */
-    if (hist_ret == ESP_OK && !smp_history_summaries_read() &&
-        smp_history_summaries_reload() && core_events_on()) {
+    if (hist_ret == ESP_OK && !smp_history_summaries_read() && smp_history_summaries_reload()) lines = true;
+    if (lines && core_events_on()) {
         sg_event_t evt = {0};
         evt.type = SG_EVT_CHATS_CHANGED;
         core_emit(&evt);
@@ -2715,112 +2717,13 @@ static void app_process_deferred_work(void)
     }
 }
 
-/* ---- Phone 18t: messages that wait for their contact's relay ---- */
+/* ---- Typed texts: the outbox (smp_outbox.h, smp_own_msg.c) ---- */
 
-static void app_history_outgoing(int slot, const char *text, const char *msg_id,
-                                 uint8_t status, int64_t ts, const outbox_extra_t *x)
-{
-    /* Phone 23b: in PSRAM, not on the App Task's stack */
-    history_message_t *h = heap_caps_calloc(1, sizeof(*h), MALLOC_CAP_SPIRAM);
-    if (!h) {
-        ESP_LOGE(TAG_APP, "No memory for an own message of contact [%d]", slot);
-        return;
-    }
-    h->direction = HISTORY_DIR_SENT;
-    h->delivery_status = status;
-    h->timestamp = ts;
-    h->text_len = (uint16_t)strlen(text);
-    if (msg_id) snprintf(h->msg_id, sizeof(h->msg_id), "%s", msg_id);
-    if (h->text_len > HISTORY_MAX_TEXT - 1)
-        h->text_len = HISTORY_MAX_TEXT - 1;
-    memcpy(h->text, text, h->text_len);
-    h->text[h->text_len] = '\0';
-    msg_act_history_fields(slot, x, h);         /* a reply's quote, the forwarded mark */
-    smp_history_append((uint8_t)slot, h);
-    sodium_memzero(h, sizeof(*h));
-    heap_caps_free(h);
-}
-
-static bool hist_set_status(history_message_t *m, void *ctx)
-{
-    uint8_t st = *(const uint8_t *)ctx;
-    if (m->delivery_status == st) return false;
-    m->delivery_status = st;
-    return true;
-}
-
-/* The stored status of a message that waited; the open chat shows it */
-static void app_history_set_status(int slot, const char *msg_id, uint8_t st)
-{
-    if (smp_history_update_by_id((uint8_t)slot, msg_id, hist_set_status, &st) == ESP_OK &&
-        smp_get_active_contact() == slot && !smp_history_show_new(slot)) {
-        smp_request_load_history(slot);
-    }
-}
-
-static outbox_send_t ob_send(int slot, const char *text, const char *msg_id, const outbox_extra_t *x)
-{
-    switch (msg_act_send_text(slot, text, msg_id, x)) {
-    case PEER_SEND_OK:            return OUTBOX_SEND_OK;
-    case PEER_SEND_NO_CONNECTION: return OUTBOX_SEND_NO_CONNECTION;
-    default:                      return OUTBOX_SEND_FAILED;
-    }
-}
-
-static void ob_sent(int slot, uint32_t seq, const char *text, const char *waited_id, const outbox_extra_t *x)
-{
-    ESP_LOGI(TAG_APP, "   [OK] Message sent! seq=%lu", (unsigned long)seq);
-    if (seq) {
-        smp_notify_ui_delivery_status(seq, MSG_STATUS_SENT, slot);
-        smp_register_msg_mapping(slot, seq, handshake_get_last_msg_id());
-    }
-    if (waited_id) {
-        app_history_set_status(slot, waited_id, HISTORY_STATUS_SENT);
-    } else {
-        /* The chat message id: the peer's reactions refer to it */
-        app_history_outgoing(slot, text, handshake_last_chat_msg_id(), HISTORY_STATUS_SENT,
-                             time(NULL), x);
-    }
-}
-
-static void ob_pending(int slot, uint32_t seq, const char *text, const char *msg_id, int64_t ts,
-                       const outbox_extra_t *x)
-{
-    ESP_LOGI(TAG_APP, "   [WAIT] contact [%d]: message waits for its relay seq=%lu", slot,
-             (unsigned long)seq);
-    if (seq) smp_notify_ui_delivery_status(seq, MSG_STATUS_SENDING, slot);
-    app_history_outgoing(slot, text, msg_id, HISTORY_STATUS_PENDING, ts, x);
-}
-
-static void ob_failed(int slot, uint32_t seq, const char *text, const char *waited_id, bool full,
-                      const outbox_extra_t *x)
-{
-    ESP_LOGE(TAG_APP, "   Send failed! seq=%lu", (unsigned long)seq);
-    if (seq) smp_notify_ui_delivery_status(seq, MSG_STATUS_FAILED, slot);
-    if (full) smp_notify_ui_status("Too many messages wait to be sent: not sent");
-    // Persist failed message to SD - survives restart with red X
-    if (waited_id) app_history_set_status(slot, waited_id, HISTORY_STATUS_FAILED);
-    else app_history_outgoing(slot, text, NULL, HISTORY_STATUS_FAILED, time(NULL), x);
-}
-
-static int64_t ob_now_ms(void) { return esp_timer_get_time() / 1000; }
-static int64_t ob_unix(void) { return (int64_t)time(NULL); }
-static bool ob_active(int slot)
+static bool own_active(int slot)
 {
     return slot >= 0 && slot < MAX_CONTACTS && contacts_db.contacts &&
            contacts_db.contacts[slot].active;
 }
-
-static const outbox_ops_t s_outbox_ops = {
-    .send = ob_send,
-    .sent = ob_sent,
-    .pending = ob_pending,
-    .failed = ob_failed,
-    .new_msg_id = chat_rx_new_msg_id,
-    .now_ms = ob_now_ms,
-    .unix_time = ob_unix,
-    .contact_active = ob_active,
-};
 
 static void app_process_send_queue(void)
 {
@@ -2833,12 +2736,13 @@ static void app_process_send_queue(void)
          * (Phone 23b: a forward names its contact) */
         int msg_idx = out.slot >= 0 ? out.slot : s_active_contact_idx;
 
-        if (!ob_active(msg_idx)) {
+        if (!own_active(msg_idx)) {
             ESP_LOGE(TAG_APP, "   [FAIL] Active contact [%d] is not active!", msg_idx);
             smp_notify_ui_delivery_status(seq, MSG_STATUS_FAILED, msg_idx);
         } else {
-            /* sent now, or it waits (no relay connection, nothing of it
-             * encrypted), or refused (smp_outbox.h) */
+            /* stored, its line in the chat, then sent now, or it waits (no
+             * relay connection, nothing of it encrypted), or refused
+             * (smp_outbox.h) */
             outbox_submit_ex(msg_idx, seq, out.text, &out.extra, app_offline());
         }
         outgoing_free(&out);
@@ -2852,7 +2756,7 @@ static void app_send_queue_store(void)
     QueueHandle_t q = s_send_queue;
     while (q && xQueueReceive(q, &out, 0) == pdTRUE) {
         int slot = out.slot >= 0 ? out.slot : s_active_contact_idx;
-        if (ob_active(slot)) outbox_store_ex(slot, out.ui_seq, out.text, &out.extra);
+        if (own_active(slot)) outbox_store_ex(slot, out.ui_seq, out.text, &out.extra);
         outgoing_free(&out);
     }
 }

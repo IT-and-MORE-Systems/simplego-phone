@@ -106,8 +106,7 @@ peer_send_result_t peer_send_chat_message_ex(contact_t *contact, const char *mes
 peer_send_result_t peer_send_chat_json(contact_t *contact, const char *json, size_t len);
 
 /** Phone 23b: the same for a body that carries its own chat message id
- *  msg_id (16 characters): handshake_last_chat_msg_id() is then that id,
- *  as for a text sent with it. */
+ *  msg_id (16 characters). */
 peer_send_result_t peer_send_chat_json_as(contact_t *contact, const char *json, size_t len,
                                           const char *msg_id);
 

@@ -1,11 +1,11 @@
-/* Host test (Phone 18t): messages that wait for their contact's relay
- * (components/simplego_core/state/smp_outbox.c).
+/* Host test (Phone 18t, Phone 38): the device's own messages on their way
+ * to their contact's relay (components/simplego_core/state/smp_outbox.c).
  *
  * The outbox runs as on the device: outbox_submit() for every typed
  * message, outbox_flush() once per App Task turn, outbox_connected() after
  * "Relay connected". Around it: the profile's records as an in-memory store
- * (smp_storage_*), a peer that receives what is sent and refuses to
- * connect while the transport is down, a virtual clock.
+ * (smp_storage_*), the chat's lines, a peer that receives what is sent
+ * and refuses to connect while the transport is down, a virtual clock.
  *
  * Checks: a message sent while the transport refuses to connect is
  * PENDING, it is sent once the connection is back, the peer receives it
@@ -13,7 +13,10 @@
  * the store kept) while messages wait sends them after the reconnect; the
  * 33rd waiting message is refused at once and visibly, the first 32 arrive;
  * a message that fails after it was encrypted is not kept; a deleted
- * contact's messages go; nothing waits in RAM only.
+ * contact's messages go; nothing waits in RAM only. Phone 38: nothing goes
+ * out before its line is in the chat, one whose line cannot be marked is
+ * not sent again, a removed one is not sent, and after a restart chat and
+ * outbox agree. (Cuts between the single writes: cut/test_power_cut.c.)
  *
  * Build: see build.sh. Prints one line per case and PASS or FAIL. */
 #include "smp_outbox.h"
@@ -26,6 +29,10 @@
 static int g_fail;
 
 static void check(bool ok, const char *name) {
+    if (!name) {                    /* a rule that always holds */
+        if (!ok) { printf("a rule of the callbacks is broken\n"); g_fail++; }
+        return;
+    }
     printf("%-62s %s\n", name, ok ? "ok" : "FAILED");
     if (!ok) g_fail++;
 }
@@ -103,16 +110,44 @@ static int g_sent_ev, g_pending_ev, g_failed_ev, g_full_ev, g_sent_waited;
 static uint32_t g_last_sent_seq;
 static int g_id_counter;
 
-static outbox_extra_t g_pending_x, g_sent_x;
+static outbox_extra_t g_pending_x;
+
+/* the chat: one line per message, as the history keeps it */
+enum { L_WAITS = 1, L_SENT, L_FAILED, L_REMOVED };
+static struct { int slot, st; char id[OUTBOX_ID_MAX]; char text[24]; } g_line[LOG_MAX];
+static int g_lines;
+static bool g_card_out;             /* the card takes nothing and says nothing */
+static bool g_card_fails_mark;      /* it does not take a changed line */
+
+static int line_of(int slot, const char *id) {
+    for (int i = g_lines - 1; i >= 0; i--)
+        if (g_line[i].slot == slot && strcmp(g_line[i].id, id) == 0) return i;
+    return -1;
+}
+static int line_text(const char *text) {
+    for (int i = g_lines - 1; i >= 0; i--) if (strcmp(g_line[i].text, text) == 0) return i;
+    return -1;
+}
+/* a contact is deleted: its chat goes with it */
+static void chat_gone(int slot) {
+    for (int i = 0; i < g_lines; i++) if (g_line[i].slot == slot) g_line[i].st = L_REMOVED;
+}
+static int lines_waiting(void) {
+    int n = 0;
+    for (int i = 0; i < g_lines; i++) n += g_line[i].st == L_WAITS;
+    return n;
+}
 
 static outbox_send_t t_send(int slot, const char *text, const char *msg_id, const outbox_extra_t *x) {
     g_tries++;
+    int l = line_of(slot, msg_id);
+    check(l >= 0 && g_line[l].st == L_WAITS, NULL);         /* never before its line is there */
     if (!g_link_up) return OUTBOX_SEND_NO_CONNECTION;
     if (g_fail_after_encrypt) { g_fail_after_encrypt = false; return OUTBOX_SEND_FAILED; }
     if (g_peer_n < LOG_MAX) {
         g_peer[g_peer_n].slot = slot;
         snprintf(g_peer[g_peer_n].text, sizeof(g_peer[0].text), "%s", text);
-        snprintf(g_peer[g_peer_n].id, sizeof(g_peer[0].id), "%s", msg_id ? msg_id : "");
+        snprintf(g_peer[g_peer_n].id, sizeof(g_peer[0].id), "%s", msg_id);
         g_peer[g_peer_n].x = *x;
         g_peer[g_peer_n].len = strlen(text);
         g_peer[g_peer_n].sum = fnv(text);
@@ -120,24 +155,46 @@ static outbox_send_t t_send(int slot, const char *text, const char *msg_id, cons
     }
     return OUTBOX_SEND_OK;
 }
-static void t_sent(int slot, uint32_t seq, const char *text, const char *waited_id, const outbox_extra_t *x) {
-    (void)slot; (void)text;
-    g_sent_x = *x;
-    g_sent_ev++;
-    g_last_sent_seq = seq;
-    if (waited_id) g_sent_waited++;
+static outbox_line_t t_line(int slot, const char *id) {
+    if (g_card_out) return OUTBOX_LINE_ERR;
+    int l = line_of(slot, id);
+    if (l < 0) return OUTBOX_LINE_NONE;
+    return g_line[l].st == L_WAITS ? OUTBOX_LINE_WAITS : g_line[l].st == L_REMOVED ? OUTBOX_LINE_REMOVED : OUTBOX_LINE_DONE;
 }
-static void t_pending(int slot, uint32_t seq, const char *text, const char *msg_id, int64_t ts,
-                      const outbox_extra_t *x) {
-    (void)slot; (void)seq; (void)text; (void)msg_id; (void)ts;
-    g_pending_x = *x;
-    g_pending_ev++;
+static bool line_put(int slot, const char *id, const char *text, int st) {
+    if (g_card_out) return false;
+    if (g_lines == LOG_MAX) { memmove(g_line, g_line + 1, sizeof(g_line) - sizeof(g_line[0])); g_lines--; }
+    g_line[g_lines].slot = slot;
+    g_line[g_lines].st = st;
+    snprintf(g_line[g_lines].id, sizeof(g_line[0].id), "%s", id);
+    snprintf(g_line[g_lines++].text, sizeof(g_line[0].text), "%.23s", text);
+    return true;
 }
-static void t_failed(int slot, uint32_t seq, const char *text, const char *waited_id, bool full,
-                     const outbox_extra_t *x) {
-    (void)slot; (void)seq; (void)text; (void)waited_id; (void)x;
-    g_failed_ev++;
-    if (full) g_full_ev++;
+static bool t_note(int slot, const outbox_msg_t *m) {
+    check(line_of(slot, m->msg_id) < 0, NULL);              /* never twice */
+    if (!line_put(slot, m->msg_id, m->text, L_WAITS)) return false;
+    g_pending_x = m->extra;
+    return true;
+}
+static bool t_done(int slot, const char *id, bool sent, bool waited) {
+    int l = line_of(slot, id);
+    if (g_card_out || g_card_fails_mark) return false;
+    if (l >= 0) g_line[l].st = sent ? L_SENT : L_FAILED;
+    if (sent && waited) g_sent_waited++;
+    return l >= 0;
+}
+static void t_refused(int slot, const char *text, const outbox_extra_t *x) {
+    (void)x;
+    line_put(slot, "", text, L_FAILED);
+}
+static void t_told(int slot, uint32_t seq, outbox_told_t what) {
+    (void)slot;
+    switch (what) {
+    case OUTBOX_TOLD_WAITS: g_pending_ev++; break;
+    case OUTBOX_TOLD_SENT:  g_sent_ev++; g_last_sent_seq = seq; break;
+    case OUTBOX_TOLD_FULL:  g_full_ev++;    /* fall through */
+    default:                g_failed_ev++; break;
+    }
 }
 static bool t_new_id(char out[OUTBOX_ID_MAX]) {
     snprintf(out, OUTBOX_ID_MAX, "id%014d", ++g_id_counter);
@@ -148,7 +205,7 @@ static int64_t t_unix(void) { return 1765000000 + g_now / 1000; }
 static bool t_active(int slot) { return slot >= 0 && slot < SG_MAX_CONTACTS && g_active[slot]; }
 
 static const outbox_ops_t OPS = {
-    .send = t_send, .sent = t_sent, .pending = t_pending, .failed = t_failed,
+    .send = t_send, .line = t_line, .note = t_note, .done = t_done, .refused = t_refused, .told = t_told,
     .new_msg_id = t_new_id, .now_ms = t_now, .unix_time = t_unix, .contact_active = t_active,
 };
 
@@ -181,12 +238,13 @@ int main(void) {
     g_active[3] = g_active[7] = 1;
     char t[32];
 
-    /* 0. sent at once while the relay is there: nothing stored */
+    /* 0. sent at once while the relay is there: stored first, nothing left */
     reset_counts();
     int w0 = kv_writes;
     type(3, 1, "hello");
-    check(g_peer_n == 1 && g_sent_ev == 1 && outbox_count(3) == 0 && kv_writes == w0,
-          "relay reachable: sent at once, nothing stored");
+    check(g_peer_n == 1 && g_sent_ev == 1 && g_pending_ev == 0 && outbox_count(3) == 0 && kv_writes > w0 &&
+              kv_count() == 0 && g_line[line_text("hello")].st == L_SENT,
+          "relay reachable: stored, sent at once, nothing left behind");
 
     /* 1. the transport refuses to connect: PENDING, then sent once, in order */
     reset_counts();
@@ -297,6 +355,7 @@ int main(void) {
     type(7, 400, "gone1");
     type(7, 401, "gone2");
     outbox_delete(7);
+    chat_gone(7);
     g_link_up = true;
     outbox_connected();
     turns(3);
@@ -304,6 +363,7 @@ int main(void) {
     g_link_up = false;
     type(7, 402, "late");
     g_active[7] = 0;                         /* deleted without outbox_delete */
+    chat_gone(7);
     g_link_up = true;
     outbox_connected();
     turns(3);
@@ -335,11 +395,11 @@ int main(void) {
           strcmp(g_peer[1].text, "fwd") == 0 && g_peer[1].x.forwarded && !g_peer[1].x.quote_id[0] &&
           strcmp(g_peer[2].text, "plain") == 0 && !g_peer[2].x.forwarded && !g_peer[2].x.quote_id[0],
           "after a restart: reply, forward, plain sent in order with what they carry");
-    check(!g_sent_x.forwarded && !g_sent_x.quote_id[0] && g_sent_waited == 3, "sent events carry it too");
+    check(g_sent_waited == 3 && lines_waiting() == 0, "and their lines say so");
     reset_counts();
     outbox_submit_ex(7, 503, "now", &fx, false);
-    check(g_peer_n == 1 && g_peer[0].x.forwarded && g_sent_x.forwarded && outbox_count(7) == 0,
-          "a forward sent at once: marked, nothing stored");
+    check(g_peer_n == 1 && g_peer[0].x.forwarded && g_pending_x.forwarded && outbox_count(7) == 0,
+          "a forward sent at once: marked, nothing left behind");
 
     /* 9. Phone 27: a long text waits whole; the waiting text of all
      * contacts is capped at OUTBOX_BYTES_MAX, past it refused visibly */
@@ -385,7 +445,99 @@ int main(void) {
     }
     free(lt);
 
-    check(kv_count() == 0, "nothing left in the store once all went out");
+    /* 10. Phone 38: the card takes no line */
+    reset_counts();
+    g_link_up = true;
+    g_card_out = true;
+    type(3, 700, "no card 1");
+    type(3, 701, "no card 2");
+    turns(120);
+    check(g_tries == 0 && g_failed_ev == 0 && g_pending_ev == 2 && outbox_count(3) == 2,
+          "the card takes no line: not sent, it waits");
+    g_card_out = false;
+    turns(65);
+    check(g_peer_n == 2 && strcmp(g_peer[0].text, "no card 1") == 0 && strcmp(g_peer[1].text, "no card 2") == 0 &&
+              line_text("no card 2") == line_text("no card 1") + 1 && outbox_count(3) == 0,
+          "the card is back: their lines in order, then sent, once each");
+
+    /* 11. it went out, but the card does not take the mark */
+    reset_counts();
+    g_card_fails_mark = true;
+    type(3, 710, "no mark");
+    type(3, 711, "behind it");
+    turns(120);
+    check(g_peer_n == 1 && g_sent_ev == 1 && outbox_count(3) == 2, "sent, the card does not take the mark: not sent again");
+    type(7, 712, "another contact");
+    check(peer_count(7, "another contact") == 1, "another contact's message goes out all the same");
+    turns(65);
+    g_card_fails_mark = false;
+    turns(65);
+    check(g_peer_n == 3 && peer_count(3, "behind it") == 1 && outbox_count(3) == 0 && outbox_count(7) == 0 &&
+              g_line[line_text("no mark")].st == L_SENT && lines_waiting() == 0,
+          "the card takes it again: marked, the one behind it goes out");
+
+    /* 12. a restart: chat and outbox agree again */
+    reset_counts();
+    g_offline = true;
+    type(3, 720, "has a line");
+    type(3, 721, "lost its line");
+    type(3, 722, "went out");
+    type(3, 723, "was removed");
+    int lost = line_text("lost its line");
+    memset(&g_line[lost], 0, sizeof(g_line[0]));
+    g_line[line_text("went out")].st = L_SENT;
+    g_line[line_text("was removed")].st = L_REMOVED;
+    outbox_reset();
+    outbox_set_ops(&OPS);
+    outbox_load();
+    check(outbox_lines() && !outbox_lines() && line_text("lost its line") == g_lines - 1 && outbox_count(3) == 2,
+          "restart: a missing line is added, once; what is done or removed goes");
+    g_offline = false;
+    turns(3);
+    check(g_peer_n == 2 && peer_count(3, "has a line") == 1 && peer_count(3, "lost its line") == 1 && outbox_count(3) == 0,
+          "restart: only the two that wait are sent");
+
+    /* 13. removed from the chat while it waits */
+    reset_counts();
+    g_offline = true;
+    type(3, 730, "stays");
+    type(3, 731, "goes");
+    int l = line_text("goes");
+    g_line[l].st = L_REMOVED;
+    check(outbox_has(3, g_line[l].id), "a waiting message is found by its id");
+    outbox_remove(3, g_line[l].id);
+    check(!outbox_has(3, g_line[l].id) && outbox_count(3) == 1, "removed from the chat: it does not wait any more");
+    g_offline = false;
+    turns(3);
+    check(g_peer_n == 1 && peer_count(3, "stays") == 1, "and is not sent");
+
+    /* 14. a long text beside 64 KB that wait: sent at once, refused if it
+     * would have to wait */
+    reset_counts();
+    char *big = malloc(SG_TEXT_MAX + 1);
+    memset(big, 'b', SG_TEXT_MAX);
+    big[SG_TEXT_MAX] = '\0';
+    g_offline = true;
+    for (int k = 0; k < 5; k++) type(3, 740 + (uint32_t)k, big);
+    uint32_t waits = outbox_bytes();
+    check(outbox_count(3) == (int)(waits / SG_TEXT_MAX) && waits + SG_TEXT_MAX > OUTBOX_BYTES_MAX, "the waiting text is at its limit");
+    reset_counts();
+    type(7, 750, big);
+    check(g_full_ev == 1 && outbox_count(7) == 0, "offline: one more long text is refused");
+    reset_counts();
+    g_offline = false;
+    type(7, 751, big);
+    check(g_sent_ev == 1 && g_full_ev == 0 && outbox_bytes() == waits, "the relay is there: it goes out at once");
+    reset_counts();
+    g_link_up = false;
+    type(7, 752, big);
+    check(g_full_ev == 1 && g_pending_ev == 0 && outbox_count(7) == 0 && outbox_bytes() == waits, "the relay is not there: refused, visibly");
+    g_link_up = true;
+    outbox_connected();
+    turns(10);
+    free(big);
+
+    check(kv_count() == 0 && lines_waiting() == 0, "nothing left in the store once all went out");
 
     printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;

@@ -1,6 +1,6 @@
 /**
  * SimpleGo - smp_outbox.c
- * Messages that wait for their contact's relay (see smp_outbox.h)
+ * The device's own messages on their way (see smp_outbox.h)
  *
  * Index "obx_XX": magic, count, next record number, the record numbers in
  * order (oldest first). Message "obm_XXYY" (YY the record number, 0..63):
@@ -80,6 +80,9 @@ static bool extra_any(const outbox_extra_t *x)
 }
 
 static uint8_t s_count[SG_MAX_CONTACTS];
+/* Phone 38: contacts of whose messages a line is missing in the chat (the
+ * card did not take it): nothing goes out for them until it is there */
+static bool s_held[SG_MAX_CONTACTS];
 static uint32_t s_session;
 
 /* Phone 27: a record holds up to SG_TEXT_MAX bytes: PSRAM, not the
@@ -172,6 +175,7 @@ static void flush_reset(void);
 void outbox_reset(void)
 {
     memset(s_count, 0, sizeof(s_count));
+    memset(s_held, 0, sizeof(s_held));
     s_bytes = 0;
     s_session = 0;
     flush_reset();
@@ -203,17 +207,22 @@ static int rec_text_len(int slot, int id)
     return len;
 }
 
-int outbox_next_slot(int from)
+/* the next slot at or after from (wrapping) with a message to send, -1:
+ * none has one */
+static int next_slot(int from)
 {
     if (!slot_ok(from)) from = 0;
     for (int k = 0; k < SG_MAX_CONTACTS; k++) {
         int i = (from + k) % SG_MAX_CONTACTS;
-        if (s_count[i]) return i;
+        if (s_count[i] && !s_held[i]) return i;
     }
     return -1;
 }
 
-outbox_result_t outbox_add(int slot, const outbox_msg_t *m)
+/* Store m as the newest message of slot (the session is set here).
+ * OUTBOX_OK once it is written. now: it goes out at once, the limit of the
+ * waiting text may be passed by it */
+static outbox_result_t add(int slot, const outbox_msg_t *m, bool now)
 {
     if (!slot_ok(slot) || !m) return OUTBOX_ERR;
     if (s_session == 0) s_session = esp_random() | 1u;
@@ -223,7 +232,7 @@ outbox_result_t outbox_add(int slot, const outbox_msg_t *m)
     /* Phone 27: a whole text or nothing */
     size_t len = strnlen(m->text, OUTBOX_TEXT_MAX);
     if (len >= OUTBOX_TEXT_MAX) return OUTBOX_ERR;
-    if (s_bytes + len > OUTBOX_BYTES_MAX) return OUTBOX_FULL;
+    if (s_bytes + len > OUTBOX_BYTES_MAX + (now ? SG_TEXT_MAX : 0)) return OUTBOX_FULL;
 
     obx_any_t *a = rec_alloc();
     if (!a) return OUTBOX_ERR;
@@ -277,20 +286,26 @@ outbox_result_t outbox_add(int slot, const outbox_msg_t *m)
     return OUTBOX_OK;
 }
 
-bool outbox_peek(int slot, outbox_msg_t *out)
+static bool drop(int slot, int at);
+
+/* The message at place at (0: the oldest) of slot into *out: 1. 0: it does
+ * not read and is dropped, it would block the rest (its line in the chat
+ * says failed when the chat is opened: smp_own_msg.c). -1: not now. *out's
+ * ui_seq is 0 if it was queued in an earlier run. */
+static int peek(int slot, int at, outbox_msg_t *out)
 {
-    if (!slot_ok(slot) || !out || s_count[slot] == 0) return false;
+    if (!slot_ok(slot) || !out || at >= s_count[slot]) return -1;
     obx_index_t ix;
-    if (!idx_load(slot, &ix) || ix.n == 0) {
+    if (!idx_load(slot, &ix) || at >= ix.n) {
         s_count[slot] = ix.n;
-        return false;
+        return -1;
     }
     obx_any_t *a = rec_alloc();
-    if (!a) return false;
+    if (!a) return -1;
     obx_rec_t *r = &a->m;
     obx_rec_x_t *rx = &a->x;
     char k[12];
-    rec_key(slot, ix.ids[0], k, sizeof(k));
+    rec_key(slot, ix.ids[at], k, sizeof(k));
     size_t got = 0;
     bool ok = smp_storage_load_blob(k, a, sizeof(*a), &got) == ESP_OK && got >= 1;
     bool ext = ok && a->magic == MSG_MAGIC_X;
@@ -316,41 +331,73 @@ bool outbox_peek(int slot, outbox_msg_t *out)
             out->extra.forwarded = (rx->xflags & X_FORWARDED) != 0;
         }
     } else {
-        /* a record that does not read is dropped: it would block the rest */
         ESP_LOGE(TAG, "contact [%d]: pending message unreadable, dropped", slot);
-        outbox_pop(slot);
     }
     rec_free(a);
-    return ok;
+    if (ok) return 1;
+    return drop(slot, at) ? 0 : -1;
 }
 
-void outbox_pop(int slot)
+/* The message at place at of slot leaves the outbox. False: the key store
+ * did not take that. */
+static bool drop(int slot, int at)
 {
-    if (!slot_ok(slot)) return;
     obx_index_t ix;
-    if (!idx_load(slot, &ix) || ix.n == 0) {
-        s_count[slot] = 0;
-        return;
+    if (!idx_load(slot, &ix) || at >= ix.n) {
+        s_count[slot] = ix.n;
+        return true;
     }
-    uint8_t id = ix.ids[0];
+    uint8_t id = ix.ids[at];
     int len = rec_text_len(slot, id);
-    memmove(ix.ids, ix.ids + 1, (size_t)(ix.n - 1));
+    memmove(ix.ids + at, ix.ids + at + 1, (size_t)(ix.n - 1 - at));
     ix.n--;
     ix.ids[ix.n] = 0;
     if (!idx_save(slot, &ix)) {
         ESP_LOGE(TAG, "contact [%d]: outbox index not stored", slot);
-        return;                      /* not removed: it would go out once more */
+        return false;
     }
     char k[12];
     rec_key(slot, id, k, sizeof(k));
     smp_storage_delete(k);
     s_count[slot] = ix.n;
     if (len > 0) s_bytes = s_bytes > (uint32_t)len ? s_bytes - (uint32_t)len : 0;
+    return true;
 }
+
+/* the place of the message msg_id in slot's order, -1: it does not wait */
+static int find(int slot, const char *msg_id)
+{
+    if (!slot_ok(slot) || !msg_id || !msg_id[0] || s_count[slot] == 0) return -1;
+    outbox_msg_t *m = msg_alloc();
+    int at = -1;
+    for (int i = 0; m && at < 0 && i < s_count[slot]; ) {
+        int r = peek(slot, i, m);
+        if (r < 0) break;
+        if (r > 0 && strcmp(m->msg_id, msg_id) == 0) at = i;
+        i += r;
+    }
+    if (m) msg_free(m);
+    return at;
+}
+
+bool outbox_has(int slot, const char *msg_id)
+{
+    return find(slot, msg_id) >= 0;
+}
+
+void outbox_remove(int slot, const char *msg_id)
+{
+    int at = find(slot, msg_id);
+    if (at >= 0 && drop(slot, at)) ESP_LOGI(TAG, "contact [%d]: a waiting message was removed, it is not sent", slot);
+}
+
+static void went_forget(int slot);
 
 void outbox_delete(int slot)
 {
     if (!slot_ok(slot)) return;
+    s_held[slot] = false;
+    went_forget(slot);
     obx_index_t ix;
     idx_load(slot, &ix);
     for (int i = 0; i < ix.n; i++) {
@@ -373,6 +420,31 @@ static const outbox_ops_t *s_ops;
 static int64_t  s_next_ms;          /* no flush before this (monotonic) */
 static uint32_t s_backoff_ms;
 static int      s_from;             /* the slot the next flush starts at */
+static int64_t  s_card_ms;          /* no try for s_held before this */
+static uint32_t s_card_backoff_ms;
+
+/* Phone 38: went out (or failed), but its line does not say so yet: it is
+ * not sent again in this run */
+#define WENT_MAX 4
+static struct {
+    bool used, sent, waited;
+    int16_t slot;
+    char id[OUTBOX_ID_MAX];
+} s_went[WENT_MAX];
+
+static int went_at(int slot)        /* slot -1: a free place */
+{
+    for (int i = 0; i < WENT_MAX; i++) {
+        if (slot < 0 ? !s_went[i].used : s_went[i].used && s_went[i].slot == slot) return i;
+    }
+    return -1;
+}
+
+static void went_forget(int slot)
+{
+    int i = went_at(slot);
+    if (i >= 0) memset(&s_went[i], 0, sizeof(s_went[i]));
+}
 
 void outbox_set_ops(const outbox_ops_t *ops) { s_ops = ops; }
 
@@ -380,6 +452,8 @@ void outbox_connected(void)
 {
     s_next_ms = 0;
     s_backoff_ms = 0;
+    s_card_ms = 0;
+    s_card_backoff_ms = 0;
 }
 
 static void wait_after_no_connection(int slot)
@@ -390,7 +464,110 @@ static void wait_after_no_connection(int slot)
     s_from = (slot + 1) % SG_MAX_CONTACTS;          /* the others first next time */
 }
 
+/* a line the card did not take, or the end of a message the key store did
+ * not take: settle() tries again after a pause */
+static void card_pause(void)
+{
+    s_card_backoff_ms = s_card_backoff_ms ? s_card_backoff_ms * 2 : OUTBOX_RETRY_FIRST_MS;
+    if (s_card_backoff_ms > OUTBOX_RETRY_MAX_MS) s_card_backoff_ms = OUTBOX_RETRY_MAX_MS;
+    s_card_ms = s_ops->now_ms() + s_card_backoff_ms;
+}
+
+static void hold(int slot)
+{
+    s_held[slot] = true;
+    card_pause();
+}
+
+/* what went out leaves the outbox once its line says so */
+static bool went_finish(int slot)
+{
+    int i = went_at(slot);
+    if (i < 0) return true;
+    if (!s_ops->done(slot, s_went[i].id, s_went[i].sent, s_went[i].waited)) return false;
+    int at = find(slot, s_went[i].id);
+    if (at >= 0 && !drop(slot, at)) return false;
+    memset(&s_went[i], 0, sizeof(s_went[i]));
+    return true;
+}
+
+/* The chat and the outbox of slot say the same: every message here has its
+ * line, in order, and one whose line says that it is done goes. False: the
+ * card or the key store did not take it, or did not say. */
+static bool settle(int slot, bool *added)
+{
+    if (!went_finish(slot)) return false;
+    outbox_msg_t *m = msg_alloc();
+    if (!m) return false;
+    bool ok = true;
+    for (int i = 0; ok && i < s_count[slot]; ) {
+        int r = peek(slot, i, m);
+        if (r < 0) ok = false;
+        if (r <= 0) continue;
+        switch (s_ops->line(slot, m->msg_id)) {
+        case OUTBOX_LINE_WAITS:
+            i++;
+            break;
+        case OUTBOX_LINE_NONE:
+            ok = s_ops->note(slot, m);
+            if (ok && added) *added = true;
+            i++;
+            break;
+        case OUTBOX_LINE_DONE:
+        case OUTBOX_LINE_REMOVED:
+            ok = drop(slot, i);
+            break;
+        default:
+            ok = false;
+            break;
+        }
+    }
+    msg_free(m);
+    s_held[slot] = !ok;
+    return ok;
+}
+
+bool outbox_lines(void)
+{
+    bool added = false;
+    if (!s_ops) return false;
+    for (int i = 0; i < SG_MAX_CONTACTS; i++) {
+        if (s_count[i] && !settle(i, &added)) hold(i);
+    }
+    if (added) ESP_LOGI(TAG, "a waiting message was missing in its chat, added");
+    return added;
+}
+
 static const outbox_extra_t s_none;
+
+/* m, whose line is in the chat, goes out. waited: not at once */
+static void send_one(int slot, const outbox_msg_t *m, bool waited)
+{
+    outbox_send_t r = s_ops->send(slot, m->text, m->msg_id, &m->extra);
+    /* a message that was to go out at once may be too much to wait */
+    bool full = r == OUTBOX_SEND_NO_CONNECTION && !waited && s_bytes > OUTBOX_BYTES_MAX;
+    if (r == OUTBOX_SEND_NO_CONNECTION && !full) {
+        if (!waited) s_ops->told(slot, m->ui_seq, OUTBOX_TOLD_WAITS);
+        wait_after_no_connection(slot);
+        ESP_LOGW(TAG, "contact [%d]: relay not reachable, next try in %lu s", slot,
+                 (unsigned long)(s_backoff_ms / 1000));
+        return;
+    }
+    s_ops->told(slot, m->ui_seq,
+                r == OUTBOX_SEND_OK ? OUTBOX_TOLD_SENT : full ? OUTBOX_TOLD_FULL : OUTBOX_TOLD_FAILED);
+    int i = went_at(-1);
+    if (i >= 0) {                                   /* asked for before the send */
+        s_went[i].used = true;
+        s_went[i].sent = r == OUTBOX_SEND_OK;
+        s_went[i].waited = waited;
+        s_went[i].slot = (int16_t)slot;
+        memcpy(s_went[i].id, m->msg_id, sizeof(s_went[i].id));
+    }
+    if (!went_finish(slot)) hold(slot);
+    s_backoff_ms = 0;
+    s_next_ms = 0;
+    s_from = slot;
+}
 
 void outbox_store(int slot, uint32_t seq, const char *text)
 {
@@ -399,29 +576,7 @@ void outbox_store(int slot, uint32_t seq, const char *text)
 
 void outbox_store_ex(int slot, uint32_t seq, const char *text, const outbox_extra_t *x)
 {
-    if (!s_ops || !text) return;
-    if (!x) x = &s_none;
-    outbox_msg_t *m = msg_alloc();
-    outbox_result_t r = OUTBOX_ERR;
-    size_t len = strlen(text);
-    /* Phone 27: never cut; the core refuses longer texts before this */
-    if (m && len < sizeof(m->text) && s_ops->new_msg_id(m->msg_id)) {
-        m->ui_seq = seq;
-        m->timestamp = s_ops->unix_time();
-        m->extra = *x;
-        memcpy(m->text, text, len + 1);
-        r = outbox_add(slot, m);
-    }
-    if (r == OUTBOX_OK) {
-        ESP_LOGI(TAG, "contact [%d]: message waits for its relay (%d pending)", slot,
-                 outbox_count(slot));
-        s_ops->pending(slot, seq, text, m->msg_id, m->timestamp, x);
-    } else {
-        ESP_LOGE(TAG, "contact [%d]: message refused, %s", slot,
-                 r == OUTBOX_FULL ? "too many messages wait" : "not stored");
-        s_ops->failed(slot, seq, text, NULL, r == OUTBOX_FULL, x);
-    }
-    if (m) msg_free(m);
+    outbox_submit_ex(slot, seq, text, x, true);
 }
 
 void outbox_submit(int slot, uint32_t seq, const char *text, bool offline)
@@ -431,28 +586,63 @@ void outbox_submit(int slot, uint32_t seq, const char *text, bool offline)
 
 void outbox_submit_ex(int slot, uint32_t seq, const char *text, const outbox_extra_t *x, bool offline)
 {
-    if (!s_ops || !text) return;
+    if (!s_ops || !text || !slot_ok(slot)) return;
     if (!x) x = &s_none;
     /* behind the messages that wait, in order */
-    if (offline || outbox_count(slot) > 0) {
-        outbox_store_ex(slot, seq, text, x);
-        return;
+    bool now = !offline && s_count[slot] == 0 && went_at(-1) >= 0;
+    outbox_msg_t *m = msg_alloc();
+    outbox_result_t r = OUTBOX_ERR;
+    size_t len = strlen(text);
+    /* Phone 27: never cut; the core refuses longer texts before this */
+    if (m && len < sizeof(m->text) && s_ops->new_msg_id(m->msg_id)) {
+        m->ui_seq = seq;
+        m->timestamp = s_ops->unix_time();
+        m->extra = *x;
+        memcpy(m->text, text, len + 1);
+        r = add(slot, m, now);
     }
-    outbox_send_t r = s_ops->send(slot, text, NULL, x);
-    if (r == OUTBOX_SEND_OK) {
-        s_ops->sent(slot, seq, text, NULL, x);
-    } else if (r == OUTBOX_SEND_NO_CONNECTION) {
-        outbox_store_ex(slot, seq, text, x);
-        if (outbox_count(slot) > 0) wait_after_no_connection(slot);
+    if (r != OUTBOX_OK) {
+        ESP_LOGE(TAG, "contact [%d]: message refused, %s", slot,
+                 r == OUTBOX_FULL ? "too many messages wait" : "not stored");
+        s_ops->told(slot, seq, r == OUTBOX_FULL ? OUTBOX_TOLD_FULL : OUTBOX_TOLD_FAILED);
+        s_ops->refused(slot, text, x);
     } else {
-        s_ops->failed(slot, seq, text, NULL, false, x);
+        /* the lines keep the order of the messages */
+        bool noted = s_held[slot] ? settle(slot, NULL) : s_ops->note(slot, m);
+        if (!noted) {
+            ESP_LOGE(TAG, "contact [%d]: the chat does not take the message, it waits", slot);
+            hold(slot);
+        }
+        if (noted && now) {
+            send_one(slot, m, false);
+        } else {
+            ESP_LOGI(TAG, "contact [%d]: message waits for its relay (%d pending)", slot, s_count[slot]);
+            s_ops->told(slot, seq, OUTBOX_TOLD_WAITS);
+        }
     }
+    if (m) msg_free(m);
+}
+
+/* the lines the card did not take, after their pause */
+static void held_again(void)
+{
+    if (s_ops->now_ms() < s_card_ms) return;
+    bool failed = false;
+    for (int i = 0; i < SG_MAX_CONTACTS; i++) {
+        if (!s_held[i]) continue;
+        if (!s_ops->contact_active(i)) outbox_delete(i);
+        else if (!settle(i, NULL)) failed = true;
+    }
+    if (failed) card_pause();
+    else s_card_backoff_ms = 0;
 }
 
 void outbox_flush(bool offline)
 {
-    if (!s_ops || offline || s_ops->now_ms() < s_next_ms) return;
-    int slot = outbox_next_slot(s_from);
+    if (!s_ops) return;
+    held_again();
+    if (offline || s_ops->now_ms() < s_next_ms || went_at(-1) < 0) return;
+    int slot = next_slot(s_from);
     if (slot < 0) return;
     if (!s_ops->contact_active(slot)) {
         outbox_delete(slot);                          /* the contact is gone */
@@ -460,20 +650,14 @@ void outbox_flush(bool offline)
     }
     outbox_msg_t *m = msg_alloc();
     if (!m) return;
-    if (outbox_peek(slot, m)) {
-        ESP_LOGI(TAG, "contact [%d]: %d waiting, sending the oldest", slot, outbox_count(slot));
-        outbox_send_t r = s_ops->send(slot, m->text, m->msg_id, &m->extra);
-        if (r == OUTBOX_SEND_NO_CONNECTION) {
-            wait_after_no_connection(slot);
-            ESP_LOGW(TAG, "contact [%d]: relay not reachable, next try in %lu s", slot,
-                     (unsigned long)(s_backoff_ms / 1000));
-        } else {
-            outbox_pop(slot);
-            if (r == OUTBOX_SEND_OK) s_ops->sent(slot, m->ui_seq, m->text, m->msg_id, &m->extra);
-            else s_ops->failed(slot, m->ui_seq, m->text, m->msg_id, false, &m->extra);
-            s_backoff_ms = 0;
-            s_next_ms = 0;
-            s_from = slot;
+    if (peek(slot, 0, m) > 0) {
+        /* what its line says counts: it may have gone out before a power
+         * cut, or the user removed it */
+        if (s_ops->line(slot, m->msg_id) == OUTBOX_LINE_WAITS) {
+            ESP_LOGI(TAG, "contact [%d]: %d waiting, sending the oldest", slot, outbox_count(slot));
+            send_one(slot, m, true);
+        } else if (!settle(slot, NULL)) {
+            hold(slot);
         }
     }
     msg_free(m);
@@ -484,4 +668,7 @@ static void flush_reset(void)
     s_next_ms = 0;
     s_backoff_ms = 0;
     s_from = 0;
+    s_card_ms = 0;
+    s_card_backoff_ms = 0;
+    memset(s_went, 0, sizeof(s_went));
 }

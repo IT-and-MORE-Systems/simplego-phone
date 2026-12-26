@@ -33,6 +33,7 @@
 #include "smp_timed.h"
 #include "pq_crypto_task.h"
 #include "xftp_client.h"
+#include "smp_own_msg.h"
 
 world_t *W, *W0;
 contacts_db_t contacts_db;
@@ -311,62 +312,8 @@ void relay_pump(void)
  * The device's own messages
  * ============================================================ */
 
-/* smp_tasks.c before Phone 38 */
-static void app_history_outgoing(int slot, const char *text, const char *msg_id, uint8_t status, int64_t ts, const outbox_extra_t *x)
-{
-    history_message_t *h = cut_calloc(1, sizeof(*h));
-    h->direction = HISTORY_DIR_SENT;
-    h->delivery_status = status;
-    h->timestamp = ts;
-    h->text_len = (uint16_t)strlen(text);
-    if (msg_id) snprintf(h->msg_id, sizeof(h->msg_id), "%s", msg_id);
-    memcpy(h->text, text, h->text_len);
-    msg_act_history_fields(slot, x, h);
-    smp_history_append((uint8_t)slot, h);
-    cut_free(h);
-}
-static bool hist_set_status(history_message_t *m, void *ctx)
-{
-    uint8_t st = *(const uint8_t *)ctx;
-    if (m->delivery_status == st) return false;
-    m->delivery_status = st;
-    return true;
-}
-static char s_last_id[OUTBOX_ID_MAX];
-static outbox_send_t ob_send(int slot, const char *text, const char *msg_id, const outbox_extra_t *x)
-{
-    if (msg_id) snprintf(s_last_id, sizeof(s_last_id), "%s", msg_id);
-    else chat_rx_new_msg_id(s_last_id);
-    switch (msg_act_send_text(slot, text, s_last_id, x)) {
-    case PEER_SEND_OK:            return OUTBOX_SEND_OK;
-    case PEER_SEND_NO_CONNECTION: return OUTBOX_SEND_NO_CONNECTION;
-    default:                      return OUTBOX_SEND_FAILED;
-    }
-}
-static void ob_sent(int slot, uint32_t seq, const char *text, const char *waited, const outbox_extra_t *x)
-{
-    (void)seq;
-    uint8_t st = HISTORY_STATUS_SENT;
-    if (waited) smp_history_update_by_id((uint8_t)slot, waited, hist_set_status, &st);
-    else app_history_outgoing(slot, text, s_last_id, HISTORY_STATUS_SENT, HE->now, x);
-}
-static void ob_pending(int slot, uint32_t seq, const char *text, const char *id, int64_t ts, const outbox_extra_t *x)
-{
-    (void)seq;
-    app_history_outgoing(slot, text, id, HISTORY_STATUS_PENDING, ts, x);
-}
-static void ob_failed(int slot, uint32_t seq, const char *text, const char *waited, bool full, const outbox_extra_t *x)
-{
-    (void)seq; (void)full;
-    uint8_t st = HISTORY_STATUS_FAILED;
-    if (waited) smp_history_update_by_id((uint8_t)slot, waited, hist_set_status, &st);
-    else app_history_outgoing(slot, text, NULL, HISTORY_STATUS_FAILED, HE->now, x);
-}
-static int64_t ob_ms(void) { return HE->now * 1000; }
-static int64_t ob_unix(void) { return HE->now; }
-static bool ob_active(int slot) { return slot == SLOT; }
-static const outbox_ops_t s_ops = { ob_send, ob_sent, ob_pending, ob_failed, chat_rx_new_msg_id, ob_ms, ob_unix, ob_active };
-static void own_start(void) { outbox_set_ops(&s_ops); outbox_load(); }
+static void own_start(void) { own_msg_start(); }
+uint64_t handshake_get_last_msg_id(void) { return 0; }
 
 void user_text(const char *text) { outbox_submit(SLOT, ++W->seq, text, W->offline); }
 
@@ -375,6 +322,7 @@ void user_reads(void)
     history_message_t *b = cut_malloc(HISTORY_MAX_LOAD * sizeof(*b));
     int n = 0;
     if (smp_history_load_recent(SLOT, b, HISTORY_MAX_LOAD, &n) == ESP_OK && n > 0) {
+        own_msg_check(SLOT, b, n);
         smp_history_mark_read(SLOT);
         timed_read(SLOT, sg_wall_now());
     }
@@ -417,6 +365,7 @@ void world_boot(void)
     sg_chat_summaries_load();
     own_start();
     smp_history_init();
+    own_msg_lines();
 }
 
 void world_new(void)

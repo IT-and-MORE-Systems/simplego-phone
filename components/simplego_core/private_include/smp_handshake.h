@@ -35,9 +35,6 @@
  * @param message           UTF-8 message text to send
  * @return true on success
  */
-/** The chat message id (msgId) of the last message built for sending. */
-const char *handshake_last_chat_msg_id(void);
-
 /** The next chat message built for sending carries this msgId (16
  *  characters, drawn earlier by chat_rx_new_msg_id: a message that waited
  *  in the outbox keeps the id its history record has). One-shot; NULL or

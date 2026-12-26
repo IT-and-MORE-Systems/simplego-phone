@@ -39,7 +39,8 @@
 # test_outbox     a message sent without a connection waits (PENDING) and
 #                 goes out once, in order, also after a restart; the 33rd
 #                 waiting one is refused; Phone 27: long texts wait whole,
-#                 at most 64 KB of waiting text, a longer one refused
+#                 at most 64 KB of waiting text, a longer one refused;
+#                 Phone 38: nothing goes out before its line is in the chat
 # test_smp_cmd    SMP command encoding by version (NEW, IDS, SKEY, LKEY, LGET, LNK, authorised
 #                 SEND, private header, queue info, queue URI mode, retry)
 # test_app_payload  Phone 27: a text's cost as sent, every body of a text up
@@ -369,7 +370,7 @@ mkdir -p "$OUT/cut"
 rm -f "$OUT"/cut/*.o
 for f in state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store state/sg_cardfile \
          protocol/smp_ratchet protocol/smp_ratchet_sync protocol/smp_agent protocol/smp_chat \
-         core/smp_chat_rx core/sg_info core/smp_msg_act core/smp_chat_local \
+         core/smp_chat_rx core/sg_info core/smp_msg_act core/smp_chat_local core/smp_own_msg \
          util/sg_name util/sg_ftype util/sg_meta util/sg_meta_mp4 util/sg_meta_zip util/sg_inflate util/sg_send \
          util/sg_seccode xftp/xftp_rx xftp/xftp_descr xftp/xftp_policy; do
     # shellcheck disable=SC2086
