@@ -7,6 +7,8 @@ sidebar_position: 7
 
 # Runtime Memory Protection
 
+> **Note:** this is the design of March 2026, for other hardware: no Apps, four security modes, Vault as the planned default. What the SimpleGo Phone does today is in [profiles-and-keys.md](profiles-and-keys.md) and [SECURITY.md](../../SECURITY.md).
+
 **Document version:** Session 44 | March 2026
 **Applies to:** All hardware classes (Class 1 implementation, concepts extend to Class 2/3)
 **Copyright:** (C) 2026 Sascha Dämgen, IT & MORE Systems, Recklinghausen

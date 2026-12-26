@@ -61,7 +61,9 @@ Device settings are not part of a profile and stay as they are: Wi-Fi, language,
 
 `sg_device_secret(in, len, out32)` is a hook of the core (`include/sg_profile.h`). It returns a 32-byte value bound to this device and to `in`:
 
-- Today: `HMAC-SHA256(device_secret, in)`, where `device_secret` is 32 random bytes in NVS (namespace `simplego`, key `dev_s`), created once.
+- Today: `HMAC-SHA256(device_secret, in)`, where `device_secret` is 32 random bytes in NVS (namespace `simplego`, key `dev_s`), created once, with the first key store.
+- Its second copy (Phone 38) stands beside the key store in both sectors of the partition `sg_keys`. Both places are plain flash, so the copy tells nothing the first one does not. With an encrypted NVS the second copy would undo the encryption: such a build keeps it as a second NVS record (`dev_s2`), as does a board without the partition.
+- If the two differ, the one beside the store counts (an older firmware makes a new `dev_s` when it cannot read the old one). It is written over the other one only after a profile was opened with it.
 - Later on the P4: the HMAC peripheral with an eFuse key (`esp_hmac_calculate`), so the secret never exists in flash or RAM. The hook keeps its signature; nothing else changes.
 
 As built: the hook takes an input instead of returning the secret, because the HMAC peripheral cannot hand its key out. Its name follows the briefing.
@@ -78,7 +80,7 @@ As built: the hook takes an input instead of returning the secret, because the H
 
 - A PIN is 4 to 12 digits. It goes the same way as a calculation: `X = Argon2id(PIN, common_salt, opslimit, memlimit)`, once per entry, then `KEK_i = sg_device_secret("simplego-pin-v1" || X || entry_salt_i)`. The key name differs from the calculation's (`simplego-kek-v1`), so the same characters never give the same key: a PIN opens nothing in the calculator, a calculation nothing in the PIN entry.
 - Set twice; changed and switched off with the present one. Activating Incognito asks for the present PIN first, then for the new calculation.
-- Wrong entries are counted in NVS (device key `pin_n`, plain). The count is written **before** the check, so a reset in the middle of one does not give it back, and set to 0 by the right PIN. After five wrong entries the next check waits 30 s, then 1, 2, 4 and always 5 minutes (`sg_pin_wait.h`). A restart keeps the count and starts the wait again, because no clock says how long the device was off. A count that cannot be read waits too. Nothing is ever erased.
+- Wrong entries are counted in NVS (device key `pin_n`, plain). The count is written **before** the check, so a reset in the middle of one does not give it back, and set to 0 by the right PIN. After five wrong entries the next check waits 30 s, then 1, 2, 4 and always 5 minutes (`sg_pin_wait.h`). A restart keeps the count and starts the wait again, because no clock says how long the device was off. A count that cannot be read, or is gone, starts with the first wait of 30 s and is counted on from there. When the device secret cannot be read, nothing is checked and nothing is counted. Nothing is ever erased.
 - The calculator counts nothing and never waits, as before.
 
 ## 6. Key store
@@ -94,7 +96,21 @@ entry[0..3]:  salt (16) | nonce (24) | sealed (32 + 1 + 16)
 - Entries 0, 1 are slot 0; entries 2, 3 are slot 1. Entry 0 or 2 is the slot's primary calculation; entry 1 or 3 is a second calculation that opens the same profile (section 8.4). An unused entry holds random bytes of the same size.
 - Header flags: `CALC` (0x01), the calculator is on; `PIN` (0x02, Phone 37), the PIN is on; never both. Size and layout are the same as before, and a store of older firmware is read as it is. An older firmware does not know `PIN`: it finds no entry that opens and stops at the start, nothing is lost. Without both flags, the primary entry of the profile that switched it off (entry 0 or 2) is sealed under `KEK_i = sg_device_secret("simplego-nocalc-v1" || salt_i)` and opens at boot without a calculation; boot tries both primary entries.
 - Entry flag `ERASE_OTHER`: opening this entry destroys the other slot (section 8.2).
-- Where it lives: on the P4 the raw partition `sg_keys` (two 4 KB sectors with a sequence number: a new copy is written to the free sector, then the old sector is erased, so an overwritten slot is physically gone and a power cut leaves one valid copy). Without that partition (T-Deck) an NVS blob `ks` in namespace `simplego`; the T-Deck never rewraps (it has no calculator), so NVS keeping old copies until garbage collection does not matter there.
+- Where it lives: on the P4 the raw partition `sg_keys`, twice, in its first two 4 KB sectors (Phone 38; before, one sector was used and the other one blank). Both always hold the **same**, present store, never an older one: a new store goes whole into the sector that is not in use and is read back, then the other sector is erased and gets it, too. So an overwritten slot is physically gone, and a power cut at any step leaves one valid store; the next start brings the other sector up to it. Each sector: the store with a sequence number and a SHA-256 at offset 0, as before, and at offset 1024 the device secret's second copy and the kind of the lock with a SHA-256 of their own. An older firmware reads the store and does not look at the rest. Without that partition two NVS blobs, `ks` and `ks2`, in namespace `simplego`; NVS keeps old copies until its garbage collection, so a replaced lock is not physically gone there at once.
+
+### What cannot be read is not empty (Phone 38)
+
+A read that fails once (no memory, a flash error, a flipped bit) must never look like a new device or like a device without a lock. NVS makes this harder: it drops an entry whose checksum is wrong and answers "not found" (ESP-IDF 6.1.1, `Page::readVariableLengthItemData`), so "not found" alone does not prove that something never existed.
+
+- Every read is tried up to three times before it counts as unreadable.
+- **A device is new only when every trace says so:** both sectors blank from the first byte to the last, no device secret, no sealed record of any profile. Then the note `ks_new` is written, then the device secret, the transport mode, the key store in both places, and the note goes. A first start that a power cut ended half way is recognised by the note and begun again. Otherwise nothing is created, overwritten or erased.
+- **A lock that cannot be read counts as locked.** Where the calculator was the lock it stands there and only calculates; each candidate makes the device read the store again, so it opens without a restart once the store answers. Which lock it was is known from the store's header (in the clear, as before), from the copy beside it and from the NVS record `lock_k`.
+- Without the calculator a quiet page says "Storage cannot be read. Nothing was deleted. Disconnect the power and start again.", without the name of the software and without a button. The same page comes when the NVS does not start and when it gives no answer for any contact.
+- `nvs_init()` never erases. An NVS of a newer format (an older image started from the other slot) or without a free page stays as it is.
+- What a device of an older firmware lacks (the second copies, `lock_k`, the written-down transport mode) is made at its first start.
+- One damaged sector, or one damaged or dropped record of the two, costs nothing: the other copy is used and the damaged one written again. A place that does not answer at all is left alone.
+
+`tests/host/test_profile.c` runs every one of these: each read failing once and always, one bit wrong at every byte, the power gone at every write.
 
 ### Unlock check
 
@@ -104,12 +120,26 @@ On "=" with a candidate: derive `X` once, compute all four KEKs, try all four en
 
 `smp_storage_save_blob()`, `_load_blob()`, `_delete()`, `_exists()` and `_save_blob_sync()` keep their signatures. Behind them:
 
-- Device keys (`tr_mode`, `tz_offset`, `dev_s`, `ks`) stay plain in namespace `simplego`.
+- Device keys (`tr_mode`, `tz_offset`, `dev_s`, `ks`, `pin_n`, and since Phone 38 `tr_mode2`, `dev_s2`, `ks2`, `lock_k`, `ks_new`) stay plain in namespace `simplego`.
 - Every other key is a profile record: stored in namespace `sg_rec` under `"r" + hex(HMAC-SHA256(K_name, logical name))[0..14]` (15 characters), value `nonce (24) || XChaCha20-Poly1305(K_rec, nonce, data, ad = stored name)`.
   - The stored name binds the record to its place; it is derived from the logical name with a key, so this is equivalent to binding the logical name, and it lets a profile recognise its own records without knowing their logical names (section 8.2).
   - A fresh random nonce for every write.
 - The direct NVS accesses of the core (`smp_contacts.c`, `reply_queue.c`, `smp_history.c`) now go through these functions.
 - Without an open profile, every profile record operation fails (`ESP_ERR_INVALID_STATE`).
+
+### A record that cannot be read (Phone 38)
+
+- `_load_blob()` tries three times. `ESP_ERR_NVS_NOT_FOUND` means "not there"; every other error means that something is there, or was until NVS dropped it (`ESP_ERR_INVALID_CRC` in that run). `_exists()` says no only when that is certain.
+- **A default never takes its place:** until the record was read, saving to it is refused, so a list that did not load cannot be stored as an empty one. A value the user chose just now replaces it (`smp_storage_replace`).
+- Stored twice (`smp_storage_save_pair`), because losing them takes much more with them than one record: the chats' master key, the home relay, the transport mode, the list of notes.
+- **Contacts:** a contact whose record does not read stays in the list ("Cannot be read right now"). Its record is not touched, its slot is not given away, its queue is not subscribed, so the relay keeps its messages, and its waiting messages stay in the outbox. The sealed map `cnt_map` says which slots are in use, so a contact whose record NVS dropped is not simply missing; a contact an older firmware deleted has left no other records and is no such case.
+- **Transport mode:** it is written down on every device, DIRECT too, and twice. A mode that is missing or cannot be read is never DIRECT: until it reads again the core works as with Tor only.
+- **Disappearing messages:** the list `tmd_idx` is there also when it is empty. One that is missing is made again from the chats, whose messages carry their timer, too: a piece per turn of the App Task, with its progress in `tmd_scan`.
+- **A chat's salt** also stands in the header of its file. A missing salt record is taken from there if a message opens with it; before, the next message made the whole chat one of a former contact, and it was removed.
+- **The chats' master key:** if neither copy is there although the profile has contacts, that start goes on without chats and the relays keep the messages. Only when a second start does not find it either is a new one made.
+- **Cleaning up after an erase** (section 8.2) needs to know every file of the open profile. If its lists cannot be read, nothing is removed and the next start tries again.
+
+What stays lost when NVS drops the entry for good: a contact's record, the state of its encryption (then the chat says that messages could not be read), and a message that was waiting to be sent (it is marked as not sent).
 
 ### Files on the SD card
 

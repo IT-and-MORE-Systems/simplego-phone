@@ -7,6 +7,8 @@ sidebar_position: 15
 
 # Hardware Class 3 - Overview and Architecture ("Vault")
 
+> **Note:** this is the design of March 2026, for other hardware: no Apps, four security modes, Vault as the planned default. What the SimpleGo Phone does today is in [profiles-and-keys.md](profiles-and-keys.md) and [SECURITY.md](../../SECURITY.md).
+
 **Status:** Coming soon
 **Hardware:** Custom PCB Model 3 "Vault" (STM32U5A9 + ATECC608B + OPTIGA Trust M + SE050)
 

@@ -7,6 +7,8 @@ sidebar_position: 6
 
 # Attack Equipment Economics
 
+> **Note:** this is the design of March 2026, for other hardware: no Apps, four security modes, Vault as the planned default. What the SimpleGo Phone does today is in [profiles-and-keys.md](profiles-and-keys.md) and [SECURITY.md](../../SECURITY.md).
+
 **Document version:** Session 44 | March 2026
 **Copyright:** (C) 2026 Sascha Dämgen, IT & MORE Systems, Recklinghausen
 **License:** AGPL-3.0 (Software) | CERN-OHL-W-2.0 (Hardware)

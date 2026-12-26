@@ -7,6 +7,8 @@ sidebar_position: 12
 
 # ESP32-P4 Evolution Path
 
+> **Note:** this is the design of March 2026, for other hardware: no Apps, four security modes, Vault as the planned default. What the SimpleGo Phone does today is in [profiles-and-keys.md](profiles-and-keys.md) and [SECURITY.md](../../SECURITY.md).
+
 **Document version:** Session 44 | March 2026
 **Applies to:** Guition JC4880P443C_I_W (ESP32-P4 + ESP32-C6 dual-chip board)
 **Copyright:** (C) 2026 Sascha Dämgen, IT & MORE Systems, Recklinghausen

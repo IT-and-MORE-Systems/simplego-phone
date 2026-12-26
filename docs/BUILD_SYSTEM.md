@@ -126,12 +126,17 @@ A build without an edition overlay is **Open**: NVS is not encrypted and no eFus
 # Open (default)
 idf.py build
 
-# Vault: NVS encryption with an HMAC key in eFuse BLOCK_KEY1
+# Vault: NVS encryption with an HMAC key in eFuse BLOCK_KEY1, for ONE board
 # (planned for the Phone; not set up or tested yet)
-idf.py -DSDKCONFIG_DEFAULTS="devices/esp32p4_jc4880/sdkconfig.defaults;sdkconfig.defaults.vault" build
+idf.py -DSDKCONFIG_DEFAULTS="devices/<board>/sdkconfig.defaults;sdkconfig.defaults.vault" \
+       -DSIMPLEGO_BURN_EFUSES_ON=<MAC address of that board> build
 ```
 
 > **Warning:** on the first boot of a Vault firmware, ESP-IDF burns a random HMAC key into eFuse `BLOCK_KEY1`. This **cannot be undone**: the key block can never be changed or erased, and the encrypted NVS data can only be read with it. Flash Vault only on a device that is to stay Vault.
+
+A build whose configuration would burn eFuses **stops by itself** (Phone 38), whichever way the setting got there: `CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC`, `CONFIG_SECURE_BOOT`, `CONFIG_SECURE_FLASH_ENC_ENABLED`, `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK` (`main/efuse_guard.cmake`). It goes on only when `SIMPLEGO_BURN_EFUSES_ON` names the one board it is meant for by its MAC address (`esptool read-mac`). Such an image compares that address with its own chip in the first line of `app_main`, before the first access to the NVS (`main/efuse_guard.h`): on another chip it writes one line to the console, stops and burns nothing.
+
+> **This check does not cover Secure Boot and flash encryption.** The bootloader sets them up before any line of the app runs. For them only the stop at the build protects a board, so never leave such an image in a build folder.
 
 > **Changing the edition:** defaults files only set options that are not yet in `sdkconfig`. Delete `sdkconfig` in the build directory (or `idf.py fullclean`) before building the other edition.
 
@@ -145,8 +150,9 @@ Test builds get heap poisoning through `sdkconfig.defaults.test` (`CONFIG_HEAP_P
 # Test build (Open)
 idf.py -DSDKCONFIG_DEFAULTS="devices/esp32p4_jc4880/sdkconfig.defaults;sdkconfig.defaults.test" build
 
-# Test build on Vault
-idf.py -DSDKCONFIG_DEFAULTS="devices/esp32p4_jc4880/sdkconfig.defaults;sdkconfig.defaults.vault;sdkconfig.defaults.test" build
+# Test build on Vault: burns an eFuse as well, for one board only (see Editions)
+idf.py -DSDKCONFIG_DEFAULTS="devices/<board>/sdkconfig.defaults;sdkconfig.defaults.vault;sdkconfig.defaults.test" \
+       -DSIMPLEGO_BURN_EFUSES_ON=<MAC address of that board> build
 ```
 
 The core's test switches (`CONFIG_SIMPLEGO_TEST_*`, in `components/simplego_core/Kconfig`) are set additionally for their tests. For measurements, `CONFIG_SIMPLEGO_TEST_RX_LOAD` adds the serial console lines `rxload N` (up to three further receiving relay connections beside the main one) and `storewrites` (the file store's writes to the SD card); `mon read` lists the CPU share per task in a build with `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS`. A test firmware is never given to anyone.
