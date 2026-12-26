@@ -50,17 +50,14 @@ dependencies:
       - if: "target == esp32p4"
 
   # The Phone's Apps with pages, each a component of its own repository,
-  # pinned to a commit. Their branches feat/phone-app-host are not pushed
-  # yet: until then override_path takes the local checkouts beside this one
-  # (the component manager does not resolve an unpushed commit). After the
-  # push, each entry gets instead:
-  #   git: "https://github.com/IT-and-MORE-Systems/<repository>.git"
-  #   version: "<commit>"
+  # pinned to a commit.
   simplego-app-sos-light:
-    override_path: "../../simplego-app-sos-light"   # commit 554aebebd64d335c901ac94808bf4f576ebb4a46
+    git: "https://github.com/IT-and-MORE-Systems/simplego-app-sos-light.git"
+    version: "554aebebd64d335c901ac94808bf4f576ebb4a46"
     rules:
       - if: "target == esp32p4"
   simplego-app-tradecraft:
-    override_path: "../../simplego-app-tradecraft"  # commit 541a0cb09221a175af964a0ad9e99f0e4d3a01c6
+    git: "https://github.com/IT-and-MORE-Systems/simplego-app-tradecraft.git"
+    version: "541a0cb09221a175af964a0ad9e99f0e4d3a01c6"
     rules:
       - if: "target == esp32p4"
