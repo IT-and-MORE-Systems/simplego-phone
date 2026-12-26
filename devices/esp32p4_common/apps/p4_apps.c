@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "p4_apps.h"
+#include "p4_apps_record.h"
 #include "sdkconfig.h"
 #if CONFIG_SIMPLEGO_APP_SOS_LIGHT
 #include "sos_phone.h"
@@ -70,16 +71,13 @@ static apps_t s_apps = APPS_DEFAULT;
 enum { A_SOS = A_COUNT, A_TRADECRAFT, A_ALL };
 _Static_assert(A_ALL == P4_APPS_ALL, "the Apps");
 
-typedef struct {
-    uint8_t version;
-    uint8_t installed;          /* bits A_SOS, A_TRADECRAFT */
-    uint8_t active;
-    uint8_t required;
-    uint8_t order[A_ALL];
-} apps2_t;
-
-#define APPS2_DEFAULT { 1, 0, 0, 0, { A_VAULT, A_TOR, A_INCOGNITO, A_SOS, A_TRADECRAFT } }
-static apps2_t s_apps2 = APPS2_DEFAULT;
+/* the record (p4_apps_record.h): it survives a firmware with more Apps and
+ * one with fewer */
+_Static_assert(A_ALL <= P4_APPS_REC_MAX, "a bit per App");
+static p4_apps_recx_t s_apps2 = { { P4_APPS_REC_VERSION, 0, 0, 0, { A_VAULT, A_TOR, A_INCOGNITO, A_SOS, A_TRADECRAFT } },
+                                  A_ALL };
+static uint8_t s_order[A_ALL] = { A_VAULT, A_TOR, A_INCOGNITO, A_SOS, A_TRADECRAFT };
+/* its order without the Apps this firmware does not know */
 static bool s_tor_required;     /* tests: Tor marked required (a Pro device's tor_required) */
 
 static bool order_valid(const uint8_t *o)
@@ -103,34 +101,23 @@ static bool apps_save(void)
 
 static bool apps2_save(void)
 {
-    if (smp_storage_save_blob(APPS2_KEY, &s_apps2, sizeof(s_apps2)) != ESP_OK) {
+    if (smp_storage_save_blob(APPS2_KEY, &s_apps2.r, p4_apps_rec_size(&s_apps2)) != ESP_OK) {
         ESP_LOGW(TAG, "App records not stored");
         return false;
     }
     return true;
 }
 
-static bool order2_valid(const uint8_t *o)
-{
-    uint8_t seen = 0;
-    for (int i = 0; i < A_ALL; i++) {
-        if (o[i] >= A_ALL || (seen & (1u << o[i]))) return false;
-        seen |= (uint8_t)(1u << o[i]);
-    }
-    return true;
-}
-
 static void apps2_load(void)
 {
-    apps2_t a;
+    uint8_t buf[sizeof(p4_apps_rec_t)];
     size_t n = 0;
-    s_apps2 = (apps2_t)APPS2_DEFAULT;
-    if (smp_storage_load_blob(APPS2_KEY, &a, sizeof(a), &n) == ESP_OK && n == sizeof(a) && a.version == 1 &&
-        order2_valid(a.order)) {
-        s_apps2 = a;
-        return;
+    if (!(smp_storage_load_blob(APPS2_KEY, buf, sizeof(buf), &n) == ESP_OK &&
+          p4_apps_rec_read(&s_apps2, buf, n, A_ALL))) {
+        /* none, or broken: the three in the order stored before */
+        p4_apps_rec_default(&s_apps2, A_ALL, s_apps.order, A_COUNT);
     }
-    for (int i = 0; i < A_COUNT; i++) s_apps2.order[i] = s_apps.order[i];   /* as stored before */
+    p4_apps_rec_order(&s_apps2, A_ALL, s_order);
 }
 
 static void apps_load(void)
@@ -164,22 +151,18 @@ static void apps_load(void)
 
 const uint8_t *p4_apps_order(void)
 {
-    return s_apps2.order;
+    return s_order;
 }
 
 void p4_apps_order_first(uint8_t app)
 {
-    int k = 0;
-    for (int i = 0; i < A_ALL; i++) {
-        if (s_apps2.order[i] == app) k = i;
-    }
-    for (int i = k; i > 0; i--) s_apps2.order[i] = s_apps2.order[i - 1];
-    s_apps2.order[0] = app;
+    p4_apps_rec_first(&s_apps2, app);
+    p4_apps_rec_order(&s_apps2, A_ALL, s_order);
     apps2_save();
     /* the three of the older record keep their order to each other */
     int n = 0;
     for (int i = 0; i < A_ALL; i++) {
-        if (s_apps2.order[i] < A_COUNT) s_apps.order[n++] = s_apps2.order[i];
+        if (s_order[i] < A_COUNT) s_apps.order[n++] = s_order[i];
     }
     apps_save();
 }
@@ -446,9 +429,9 @@ static bool port_rec_load(const sg_app_desc_t *d, sg_app_rec_t *out)
     }
     int b2 = bit2_of(d);
     if (b2 >= 0) {
-        out->installed = (s_apps2.installed >> b2) & 1;
-        out->active = (s_apps2.active >> b2) & 1;
-        out->required = (s_apps2.required >> b2) & 1;
+        out->installed = (s_apps2.r.installed >> b2) & 1;
+        out->active = (s_apps2.r.active >> b2) & 1;
+        out->required = (s_apps2.r.required >> b2) & 1;
         return true;
     }
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
@@ -481,9 +464,9 @@ static bool port_rec_save(const sg_app_desc_t *d, const sg_app_rec_t *r)
     int b2 = bit2_of(d);
     if (b2 >= 0) {
         uint8_t m = (uint8_t)(1u << b2);
-        s_apps2.installed = (uint8_t)(r->installed ? s_apps2.installed | m : s_apps2.installed & ~m);
-        s_apps2.active = (uint8_t)(r->active ? s_apps2.active | m : s_apps2.active & ~m);
-        s_apps2.required = (uint8_t)(r->required ? s_apps2.required | m : s_apps2.required & ~m);
+        s_apps2.r.installed = (uint8_t)(r->installed ? s_apps2.r.installed | m : s_apps2.r.installed & ~m);
+        s_apps2.r.active = (uint8_t)(r->active ? s_apps2.r.active | m : s_apps2.r.active & ~m);
+        s_apps2.r.required = (uint8_t)(r->required ? s_apps2.r.required | m : s_apps2.r.required & ~m);
         return apps2_save();
     }
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
@@ -776,7 +759,7 @@ void p4_apps_open(void)
     int n;
     p4_broker_ledger(&li, &lp, &n);
     ESP_LOGI(TAG, "Apps: installed 0x%02x, active 0x%02x, Tor %s%s; ledger internal %u KB, PSRAM %u KB, %d grant(s)",
-             s_apps.installed | s_apps2.installed, s_apps.active | s_apps2.active,
+             s_apps.installed | s_apps2.r.installed, s_apps.active | s_apps2.r.active,
              p4_tor_app_removed() ? "removed" : simplego_core_stored_tor_strict() ? "active" : "off",
              p4_tor_linked() ? "" : " (not in this build)", (unsigned)(li / 1024), (unsigned)(lp / 1024), n);  // log-ok: flags and numbers
 }
