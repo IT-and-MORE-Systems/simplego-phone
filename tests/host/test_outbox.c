@@ -20,6 +20,7 @@
  *
  * Build: see build.sh. Prints one line per case and PASS or FAIL. */
 #include "smp_outbox.h"
+#include "nvs.h"
 #include "smp_storage.h"
 
 #include <stdio.h>
@@ -50,10 +51,11 @@ static int kv_find(const char *k) {
 }
 
 bool smp_storage_exists(const char *key) { return kv_find(key) >= 0; }
+bool smp_storage_gone(const char *key) { (void)key; return false; }
 
 esp_err_t smp_storage_load_blob(const char *key, void *buf, size_t buf_len, size_t *out_len) {
     int i = kv_find(key);
-    if (i < 0) return ESP_ERR_NOT_FOUND;
+    if (i < 0) return ESP_ERR_NVS_NOT_FOUND;
     if (kv[i].n > buf_len) return ESP_FAIL;
     memcpy(buf, kv[i].v, kv[i].n);
     if (out_len) *out_len = kv[i].n;
@@ -202,7 +204,7 @@ static bool t_new_id(char out[OUTBOX_ID_MAX]) {
 }
 static int64_t t_now(void) { return g_now; }
 static int64_t t_unix(void) { return 1765000000 + g_now / 1000; }
-static bool t_active(int slot) { return slot >= 0 && slot < SG_MAX_CONTACTS && g_active[slot]; }
+static int t_active(int slot) { return slot >= 0 && slot < SG_MAX_CONTACTS && g_active[slot]; }
 
 static const outbox_ops_t OPS = {
     .send = t_send, .line = t_line, .note = t_note, .done = t_done, .refused = t_refused, .told = t_told,

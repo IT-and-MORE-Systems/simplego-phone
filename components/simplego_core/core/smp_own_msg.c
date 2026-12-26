@@ -139,8 +139,9 @@ static void own_told(int slot, uint32_t seq, outbox_told_t what)
 
 static int64_t own_now_ms(void) { return esp_timer_get_time() / 1000; }
 static int64_t own_unix(void) { return (int64_t)time(NULL); }
-static bool own_active(int slot)
+static int own_active(int slot)
 {
+    if (contact_unreadable(slot)) return -1;
     return slot >= 0 && slot < MAX_CONTACTS && contacts_db.contacts && contacts_db.contacts[slot].active;
 }
 

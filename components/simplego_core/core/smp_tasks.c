@@ -857,7 +857,7 @@ int smp_request_add_contact(const char *name)
 
     int free_count = 0;
     for (int i = 0; i < MAX_CONTACTS; i++) {
-        if (!contacts_db.contacts[i].active && !contact_slot_dying(i)) free_count++;
+        if (contact_slot_free(i)) free_count++;
     }
     if (free_count == 0) {
         ESP_LOGE(TAG_APP, "APP: All %d contact slots full!", MAX_CONTACTS);

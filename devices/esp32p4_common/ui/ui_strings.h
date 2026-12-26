@@ -60,6 +60,8 @@ typedef enum {
     S_CONTACT_DELETED,
     S_CONTACT_BLOCKED,
     S_CONTACT_UNUSABLE,
+    S_CONTACT_UNREADABLE,       /* Phone 38: its row and its chat */
+    S_CONTACT_UNREADABLE_LINE,
     S_NO_MESSAGES,
     S_MSG_DELETED,
     S_YOU_PREFIX,

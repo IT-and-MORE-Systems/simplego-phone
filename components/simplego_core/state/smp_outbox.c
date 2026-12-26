@@ -24,6 +24,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_heap_caps.h"
+#include "nvs.h"            /* ESP_ERR_NVS_NOT_FOUND */
 #include "sodium.h"
 
 static const char *TAG = "OUTBOX";
@@ -122,6 +123,10 @@ static void rec_key(int slot, int id, char *k, size_t n)
     snprintf(k, n, "obm_%02x%02x", (unsigned)slot, (unsigned)id);
 }
 
+/* Phone 38: its index is there and does not read: what waits in it is not
+ * gone. Read again with the next connection. */
+static bool s_unread[SG_MAX_CONTACTS];
+
 static bool idx_load(int slot, obx_index_t *ix)
 {
     memset(ix, 0, sizeof(*ix));
@@ -156,7 +161,7 @@ void outbox_load(void)
     int total = 0, slots = 0;
     for (int i = 0; i < SG_MAX_CONTACTS; i++) {
         obx_index_t ix;
-        idx_load(i, &ix);
+        s_unread[i] = !idx_load(i, &ix);
         s_count[i] = ix.n;
         if (ix.n) {
             total += ix.n;
@@ -176,6 +181,7 @@ void outbox_reset(void)
 {
     memset(s_count, 0, sizeof(s_count));
     memset(s_held, 0, sizeof(s_held));
+    memset(s_unread, 0, sizeof(s_unread));
     s_bytes = 0;
     s_session = 0;
     flush_reset();
@@ -307,7 +313,13 @@ static int peek(int slot, int at, outbox_msg_t *out)
     char k[12];
     rec_key(slot, ix.ids[at], k, sizeof(k));
     size_t got = 0;
-    bool ok = smp_storage_load_blob(k, a, sizeof(*a), &got) == ESP_OK && got >= 1;
+    esp_err_t err = smp_storage_load_blob(k, a, sizeof(*a), &got);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND && err != ESP_ERR_INVALID_SIZE && !smp_storage_gone(k)) {
+        ESP_LOGE(TAG, "contact [%d]: a pending message cannot be read now, it stays", slot);
+        rec_free(a);
+        return -1;
+    }
+    bool ok = err == ESP_OK && got >= 1;
     bool ext = ok && a->magic == MSG_MAGIC_X;
     if (ext) {
         ok = got >= REC_X_HEAD && rx->len < OUTBOX_TEXT_MAX && got == REC_X_HEAD + rx->len;
@@ -365,6 +377,7 @@ static bool drop(int slot, int at)
 }
 
 /* the place of the message msg_id in slot's order, -1: it does not wait */
+#define FIND_UNKNOWN (-2)       /* one of them does not read now */
 static int find(int slot, const char *msg_id)
 {
     if (!slot_ok(slot) || !msg_id || !msg_id[0] || s_count[slot] == 0) return -1;
@@ -372,7 +385,10 @@ static int find(int slot, const char *msg_id)
     int at = -1;
     for (int i = 0; m && at < 0 && i < s_count[slot]; ) {
         int r = peek(slot, i, m);
-        if (r < 0) break;
+        if (r < 0) {
+            at = FIND_UNKNOWN;
+            break;
+        }
         if (r > 0 && strcmp(m->msg_id, msg_id) == 0) at = i;
         i += r;
     }
@@ -382,7 +398,9 @@ static int find(int slot, const char *msg_id)
 
 bool outbox_has(int slot, const char *msg_id)
 {
-    return find(slot, msg_id) >= 0;
+    if (slot_ok(slot) && s_unread[slot]) return true;       /* not known: it is not said to be gone */
+    int at = find(slot, msg_id);
+    return at >= 0 || at == FIND_UNKNOWN;
 }
 
 void outbox_remove(int slot, const char *msg_id)
@@ -450,6 +468,16 @@ void outbox_set_ops(const outbox_ops_t *ops) { s_ops = ops; }
 
 void outbox_connected(void)
 {
+    for (int i = 0; i < SG_MAX_CONTACTS; i++) {
+        obx_index_t ix;
+        if (!s_unread[i] || !idx_load(i, &ix)) continue;
+        s_unread[i] = false;
+        s_count[i] = ix.n;
+        for (int k = 0; k < ix.n; k++) {
+            int len = rec_text_len(i, ix.ids[k]);
+            if (len > 0) s_bytes += (uint32_t)len;
+        }
+    }
     s_next_ms = 0;
     s_backoff_ms = 0;
     s_card_ms = 0;
@@ -533,8 +561,9 @@ bool outbox_lines(void)
     if (!s_ops) return false;
     for (int i = 0; i < SG_MAX_CONTACTS; i++) {
         if (!s_count[i]) continue;
-        if (!s_ops->contact_active(i)) outbox_delete(i);    /* no line for a contact that is gone */
-        else if (!settle(i, &added)) hold(i);
+        int here = s_ops->contact_active(i);
+        if (here == 0) outbox_delete(i);                    /* no line for a contact that is gone */
+        else if (here > 0 && !settle(i, &added)) hold(i);
     }
     if (added) ESP_LOGI(TAG, "a waiting message was missing in its chat, added");
     return added;
@@ -632,8 +661,9 @@ static void held_again(void)
     bool failed = false;
     for (int i = 0; i < SG_MAX_CONTACTS; i++) {
         if (!s_held[i]) continue;
-        if (!s_ops->contact_active(i)) outbox_delete(i);
-        else if (!settle(i, NULL)) failed = true;
+        int here = s_ops->contact_active(i);
+        if (here == 0) outbox_delete(i);
+        else if (here > 0 && !settle(i, NULL)) failed = true;
     }
     if (failed) card_pause();
     else s_card_backoff_ms = 0;
@@ -646,13 +676,17 @@ void outbox_flush(bool offline)
     if (offline || s_ops->now_ms() < s_next_ms || went_at(-1) < 0) return;
     int slot = next_slot(s_from);
     if (slot < 0) return;
-    if (!s_ops->contact_active(slot)) {
-        outbox_delete(slot);                          /* the contact is gone */
+    int here = s_ops->contact_active(slot);
+    if (here <= 0) {
+        if (here == 0) outbox_delete(slot);           /* the contact is gone */
+        else s_from = (slot + 1) % SG_MAX_CONTACTS;   /* it cannot be read now: its messages stay */
         return;
     }
     outbox_msg_t *m = msg_alloc();
     if (!m) return;
-    if (peek(slot, 0, m) > 0) {
+    int r = peek(slot, 0, m);
+    if (r < 0 && s_count[slot]) hold(slot);
+    if (r > 0) {
         /* what its line says counts: it may have gone out before a power
          * cut, or the user removed it */
         if (s_ops->line(slot, m->msg_id) == OUTBOX_LINE_WAITS) {

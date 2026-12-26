@@ -147,6 +147,10 @@ static void row_preview(int idx, const sg_chat_summary_t *s, bool have, char *ou
         snprintf(out, cap, "%s", ui_str(S_CONTACT_UNUSABLE));
         *accent = true;
         return;
+    case SG_CONTACT_UNREADABLE:
+        snprintf(out, cap, "%s", ui_str(S_CONTACT_UNREADABLE));
+        *accent = true;
+        return;
     default:
         break;
     }

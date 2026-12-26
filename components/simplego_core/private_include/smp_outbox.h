@@ -139,7 +139,8 @@ typedef struct {
     bool (*new_msg_id)(char out[OUTBOX_ID_MAX]);
     int64_t (*now_ms)(void);      /* monotonic */
     int64_t (*unix_time)(void);
-    bool (*contact_active)(int slot);
+    /* 1 yes, 0 it is gone (its messages go, too), -1 it cannot be read now */
+    int (*contact_active)(int slot);
 } outbox_ops_t;
 
 void outbox_set_ops(const outbox_ops_t *ops);

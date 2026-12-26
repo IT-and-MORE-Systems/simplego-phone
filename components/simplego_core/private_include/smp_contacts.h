@@ -21,6 +21,8 @@ extern contacts_db_t contacts_db;
 
 // NVS operations
 bool load_contacts_from_nvs(void);
+/** Phone 38: the last load got no answer for any slot: this is no empty list */
+bool contacts_store_down(void);
 bool save_contacts_to_nvs(void);
 
 /** Remove every local trace of a contact slot: NVS keys, ratchet and reply
@@ -35,6 +37,14 @@ void contact_delete_later(int idx);
 void contact_delete_pending(void);  /* App Task, once per turn */
 void contact_delete_load(void);     /* after a start; the App Task's first turn does it */
 bool contact_slot_dying(int idx);
+
+/** Phone 38: a contact whose record is there and cannot be read now. It
+ *  stays in the list and is not worked with (contacts_db: not active). */
+bool contact_unreadable(int idx);
+int contacts_unreadable(void);
+void contact_set_unreadable(int idx);   /* another record it needs does not read */
+/** A new contact may come into this slot. */
+bool contact_slot_free(int idx);
 
 /** Set true before calling add_contact from PSRAM-stack tasks.
  *  NVS write will be skipped; caller must save from Internal SRAM task. */

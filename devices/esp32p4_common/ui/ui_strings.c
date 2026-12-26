@@ -65,6 +65,10 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
     [S_CONTACT_DELETED] = { "Contact deleted this chat", "Kontakt hat den Chat gelöscht" },
     [S_CONTACT_BLOCKED] = { "Blocked by the relay", "Vom Relay gesperrt" },
     [S_CONTACT_UNUSABLE]= { "Old connection, add again", "Alte Verbindung, neu hinzufügen" },
+    [S_CONTACT_UNREADABLE] = { "Cannot be read right now", "Gerade nicht lesbar" },
+    [S_CONTACT_UNREADABLE_LINE] = { "This contact cannot be read right now. Nothing was deleted. Restart the device to try again.",
+                                    "Dieser Kontakt ist gerade nicht lesbar. Es wurde nichts gelöscht. Starte das Gerät neu, "
+                                    "um es noch einmal zu versuchen." },
     [S_NO_MESSAGES]     = { "No messages yet", "Noch keine Nachrichten" },
     [S_MSG_DELETED]     = { "Message deleted", "Nachricht gelöscht" },
     [S_YOU_PREFIX]      = { "You: ", "Du: " },

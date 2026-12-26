@@ -8,6 +8,7 @@
 
 #include "smp_contact_hs.h"
 #include "smp_contacts.h"   // contacts_db
+#include "nvs.h"                    // ESP_ERR_NVS_NOT_FOUND
 #include "smp_storage.h"
 #include "smp_types.h"      // MAX_CONTACTS
 #include <string.h>
@@ -105,8 +106,16 @@ bool contact_hs_init(void) {
         key_name(i, key, sizeof(key));
         hs_record_t r;
         size_t len = 0;
-        bool have = smp_storage_load_blob(key, &r, sizeof(r), &len) == ESP_OK &&
-                    record_valid(&r, len);
+        esp_err_t err = smp_storage_load_blob(key, &r, sizeof(r), &len);
+        bool have = err == ESP_OK && record_valid(&r, len);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+            /* Phone 38: it is there and does not read: not "from an old
+             * firmware", the user would delete a good contact */
+            s_tab->state[i] = CONTACT_HS_NONE;
+            s_tab->flags[i] = 0;
+            contact_set_unreadable(i);
+            continue;
+        }
         if (!have) have = migrate_old_record(i, &r);
         if (have) {
             s_tab->state[i] = r.state;

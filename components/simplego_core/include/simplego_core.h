@@ -255,13 +255,13 @@ bool simplego_core_test_line(const char *line);
 
 #define SG_MAX_CONTACTS 128
 
-/** Number of active contacts. */
+/** Number of contacts, with those that cannot be read now. */
 int sg_contact_count(void);
 
 /** True if slot idx holds a contact. */
 bool sg_contact_is_active(int idx);
 
-/** The contact's name, "" if slot idx is empty. Valid until the contact
+/** The contact's name, "" if slot idx is empty or cannot be read now. Valid until the contact
  *  changes; copy it to keep it. */
 const char *sg_contact_name(int idx);
 
@@ -279,6 +279,8 @@ typedef enum {
                              * this contact is gone from its relay */
     SG_CONTACT_BLOCKED,     /* a queue of this contact was blocked by the relay */
     SG_CONTACT_UNUSABLE,    /* made by an old firmware: delete and add again */
+    SG_CONTACT_UNREADABLE,  /* Phone 38: stored and not readable now; it stays, and the
+                             * relay keeps its messages */
 } sg_contact_state_t;
 
 /** State of contact idx for a chat list (any task). */

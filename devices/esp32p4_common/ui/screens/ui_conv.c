@@ -1532,6 +1532,7 @@ static void state_note(conv_ctx_t *c)
     else if (st == SG_CONTACT_DELETED) info_line(c, ui_str(S_CONTACT_DELETED));
     else if (st == SG_CONTACT_BLOCKED) info_line(c, ui_str(S_CONTACT_BLOCKED));
     else if (st == SG_CONTACT_UNUSABLE) info_line(c, ui_str(S_CONTACT_UNUSABLE));
+    else if (st == SG_CONTACT_UNREADABLE) info_line(c, ui_str(S_CONTACT_UNREADABLE_LINE));
 }
 
 /* Opening: the rows on the first screen fly in while the page pushes in,

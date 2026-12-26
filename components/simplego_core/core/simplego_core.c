@@ -530,7 +530,7 @@ int sg_contact_count(void)
     int n = 0;
     for (int i = 0; i < MAX_CONTACTS; i++) {
         const contact_t *c = contact_at(i);
-        if (c && c->active) n++;
+        if ((c && c->active) || contact_unreadable(i)) n++;
     }
     return n;
 }
@@ -538,7 +538,7 @@ int sg_contact_count(void)
 bool sg_contact_is_active(int idx)
 {
     const contact_t *c = contact_at(idx);
-    return c && c->active;
+    return (c && c->active) || contact_unreadable(idx);
 }
 
 const char *sg_contact_name(int idx)
@@ -556,6 +556,7 @@ bool sg_contact_is_connected(int idx)
 sg_contact_state_t sg_contact_state(int idx)
 {
     const contact_t *c = contact_at(idx);
+    if (contact_unreadable(idx)) return SG_CONTACT_UNREADABLE;
     if (!c || !c->active) return SG_CONTACT_NONE;
     uint8_t f = contact_hs_flags(idx);
     if (f & CONTACT_HS_BLOCKED) return SG_CONTACT_BLOCKED;
