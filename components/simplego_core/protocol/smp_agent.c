@@ -296,6 +296,7 @@ static bool ratchet_decrypt_message(
     sodium_memzero(header_plain, header_plain_size);
     free(header_plain);
 
+    if (ret == 0 && !ratchet_commit()) ret = RATCHET_ERR_MEM;
     if (ret != 0) {
         ESP_LOGE(TAG, "Ratchet body decrypt FAILED (%d)", ret);
         sodium_memzero(body_plain, body_plain_size);

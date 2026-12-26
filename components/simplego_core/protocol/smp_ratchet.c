@@ -49,6 +49,11 @@ static uint8_t active_ratchet_idx = 0;
 static parsed_msg_header_t s_recv_pq_hdr;
 static bool s_recv_pq_valid = false;
 
+/* Phone 38: a message was decrypted and its step is not stored yet: the
+ * state before it (PSRAM, only while a step is open) */
+static ratchet_state_t *s_before;
+static void step_close(void);
+
 // ============== Session 33: Multi-Contact Functions ==============
 
 static void ratchet_spare_fill(void) {
@@ -85,6 +90,11 @@ bool ratchet_multi_init(void) {
 bool ratchet_set_active(uint8_t idx) {
     if (idx >= MAX_RATCHETS) return false;
     if (!ratchet_multi_on) return false;
+    /* an open step belongs to the active slot: never carried on without it */
+    if (s_before && idx != active_ratchet_idx) {
+        ESP_LOGE(TAG, "Slot [%d]: a step was open at a switch, stored now", active_ratchet_idx);
+        ratchet_commit();
+    }
 
     // Save current working state back to PSRAM array. Phone 19u: not after
     // the active slot was wiped (index 0xFF, no valid slot): that copy went
@@ -113,7 +123,7 @@ bool ratchet_set_active(uint8_t idx) {
             // Session 47: Also load PQ state (stored in separate NVS keys)
             pq_nvs_load(idx);
             // Also update PSRAM array so next swap works without NVS
-            ratchet_state_t *slot = ratchet_slot_take(idx);
+            ratchet_state_t *slot = ratchet_state.initialized ? ratchet_slot_take(idx) : NULL;
             if (slot) memcpy(slot, &ratchet_state, sizeof(ratchet_state_t));
             ESP_LOGI(TAG, "Slot [%d] restored from NVS! send=%" PRIu32 " recv=%" PRIu32 "",
                      idx, ratchet_state.msg_num_send, ratchet_state.msg_num_recv);
@@ -146,12 +156,20 @@ bool ratchet_slot_assoc(uint8_t idx, uint8_t out[112]) {
     return ok;
 }
 
+static void step_close(void) {
+    if (!s_before) return;
+    sodium_memzero(s_before, sizeof(*s_before));
+    heap_caps_free(s_before);
+    s_before = NULL;
+}
+
 // Bug #26: Securely wipe a ratchet slot on contact deletion
 void ratchet_wipe_slot(uint8_t idx) {
     if (idx >= MAX_RATCHETS || !ratchet_multi_on) return;
 
     // If wiping the active slot, zero the working copy first
     if (idx == active_ratchet_idx) {
+        step_close();
         sodium_memzero(&ratchet_state, sizeof(ratchet_state_t));
         active_ratchet_idx = 0xFF;  // No valid active slot
         ESP_LOGW(TAG, "Wiped active ratchet slot [%d] (working copy + PSRAM)", idx);
@@ -1068,6 +1086,8 @@ int ratchet_encrypt(const uint8_t *plaintext, size_t pt_len,
         ESP_LOGW(TAG, "No send chain yet (new ratchet waits for the peer's first message)");
         return -1;
     }
+    /* a message that is open is stored with this one's step (Phone 38) */
+    if (!ratchet_commit()) return -1;
 
     /* Determine PQ mode for this message */
     bool is_pq = (ratchet_state.pq.pq_active && smp_settings_get_pq_enabled());
@@ -1112,7 +1132,6 @@ int ratchet_encrypt(const uint8_t *plaintext, size_t pt_len,
     /* 1. Derive keys & IVs from chain */
     uint8_t message_key[32], next_chain_key[32], msg_iv[16], header_iv[16];
     kdf_chain(ratchet_state.chain_key_send, next_chain_key, message_key, msg_iv, header_iv);
-    memcpy(ratchet_state.chain_key_send, next_chain_key, 32);
 
     /* 2. Build plaintext header */
     hdr_buf = heap_caps_malloc(hdr_padded, MALLOC_CAP_SPIRAM);
@@ -1193,16 +1212,33 @@ int ratchet_encrypt(const uint8_t *plaintext, size_t pt_len,
     memcpy(&output[op], encrypted_payload, padded_msg_len); op += padded_msg_len;
     *out_len = op;
 
+    /* Evgeny's Rule: persist BEFORE caller sends over network. Key and
+     * number move together, and not at all if they cannot be stored: the
+     * next message would use a key the peer does not expect (Phone 38) */
+    uint8_t old_chain_key[32];
+    memcpy(old_chain_key, ratchet_state.chain_key_send, 32);
+    memcpy(ratchet_state.chain_key_send, next_chain_key, 32);
     ratchet_state.msg_num_send++;
-
-    /* Evgeny's Rule: persist BEFORE caller sends over network */
-    ratchet_save_state(ratchet_get_active());
+    bool stored = ratchet_save_state(ratchet_get_active());
+    if (!stored) {
+        memcpy(ratchet_state.chain_key_send, old_chain_key, 32);
+        ratchet_state.msg_num_send--;
+    }
+    sodium_memzero(old_chain_key, sizeof(old_chain_key));
+    if (!stored) {
+        ESP_LOGE(TAG, "Encrypt: the ratchet was not stored, nothing is sent");
+        goto cleanup;
+    }
 
     ESP_LOGI(TAG, "Encrypted %zu bytes (padded to %zu) -> %zu bytes, pq=%s",
              pt_len, padded_msg_len, *out_len, is_pq ? "YES" : "no");
     ret = 0;
 
 cleanup:
+    sodium_memzero(message_key, sizeof(message_key));
+    sodium_memzero(next_chain_key, sizeof(next_chain_key));
+    sodium_memzero(msg_iv, sizeof(msg_iv));
+    sodium_memzero(header_iv, sizeof(header_iv));
     if (hdr_buf) { sodium_memzero(hdr_buf, hdr_padded); heap_caps_free(hdr_buf); }
     if (enc_hdr) heap_caps_free(enc_hdr);
     if (em_hdr) heap_caps_free(em_hdr);
@@ -1497,6 +1533,13 @@ int ratchet_decrypt_body(ratchet_decrypt_mode_t mode,
     /* PQ state for this step, committed only after the body authenticated.
      * Until then a forged or corrupted message cannot change it. */
     pq_kem_state_t *pq_new = NULL;
+    ratchet_state_t *before = NULL;
+
+    /* one step at a time, and what it was before stays at hand */
+    if (!ratchet_commit()) { rc = RATCHET_ERR_MEM; goto wipe; }
+    before = heap_caps_malloc(sizeof(*before), MALLOC_CAP_SPIRAM);
+    if (!before) { rc = RATCHET_ERR_MEM; goto wipe; }
+    memcpy(before, &ratchet_state, sizeof(*before));
 
     if (mode == RATCHET_MODE_ADVANCE) {
     pq_new = heap_caps_malloc(sizeof(*pq_new), MALLOC_CAP_SPIRAM);
@@ -1583,7 +1626,7 @@ int ratchet_decrypt_body(ratchet_decrypt_mode_t mode,
     if (mode == RATCHET_MODE_SAME && msg_ns < ratchet_state.msg_num_recv) {
         ESP_LOGW(TAG, "Re-delivery: msg_ns=%" PRIu32 " < recv=%" PRIu32 ", skipping",
                  msg_ns, ratchet_state.msg_num_recv);
-        { rc = -10; goto wipe; }  // RE_DELIVERY
+        { rc = RATCHET_ERR_AGAIN; goto wipe; }
     }
 
     // Chain KDF
@@ -1657,13 +1700,8 @@ int ratchet_decrypt_body(ratchet_decrypt_mode_t mode,
         ratchet_state.msg_num_send = 0;
         ratchet_state.no_send_chain = false;
 
-        /* The body authenticated: now the PQ step counts. Saved before the
-         * classical state (Write-Before-Send for pending ciphertext). */
-        bool pq_changed = memcmp(&ratchet_state.pq, pq_new, sizeof(*pq_new)) != 0;
+        /* The body authenticated: now the PQ step counts. */
         memcpy(&ratchet_state.pq, pq_new, sizeof(*pq_new));
-        if (pq_changed) {
-            pq_nvs_save(ratchet_get_active());
-        }
 
         ESP_LOGI(TAG, "Advance: recv=%" PRIu32 " send=%" PRIu32 " prev=%" PRIu32 "",
                  ratchet_state.msg_num_recv, ratchet_state.msg_num_send,
@@ -1675,7 +1713,9 @@ int ratchet_decrypt_body(ratchet_decrypt_mode_t mode,
         ESP_LOGI(TAG, "Same: recv=%" PRIu32 "", ratchet_state.msg_num_recv);
     }
 
-    ratchet_save_state(ratchet_get_active());
+    /* stored by ratchet_commit(), once what the message says is kept */
+    s_before = before;
+    before = NULL;
 
     ESP_LOGI(TAG, "Decrypt body OK (%zu bytes)", *pt_len);
 
@@ -1701,15 +1741,139 @@ wipe:
         sodium_memzero(pq_new, sizeof(*pq_new));
         heap_caps_free(pq_new);
     }
+    if (before) {
+        sodium_memzero(before, sizeof(*before));
+        heap_caps_free(before);
+    }
     return rc;
+}
+
+bool ratchet_commit(void) {
+    if (!s_before) return true;
+    if (!ratchet_save_state(ratchet_get_active())) {
+        ESP_LOGE(TAG, "The step was not stored: taken back");
+        ratchet_rollback();
+        return false;
+    }
+    step_close();
+    return true;
+}
+
+void ratchet_rollback(void) {
+    if (!s_before) return;
+    /* the records are as they were, or already hold a newer state that a
+     * failed write could not confirm: what is stored is then not known */
+    bool journal = ratchet_state.journal, known = ratchet_state.pq_stored_known;
+    uint8_t stored[32];
+    memcpy(stored, ratchet_state.pq_stored, sizeof(stored));
+    memcpy(&ratchet_state, s_before, sizeof(ratchet_state));
+    ratchet_state.journal = journal;
+    ratchet_state.pq_stored_known = known;
+    memcpy(ratchet_state.pq_stored, stored, sizeof(stored));
+    step_close();
 }
 
 // ============== Persistence (Auftrag 50b) ==============
 
-/* Session 46: Classical ratchet size = struct BEFORE the pq field.
- * Full struct is 5640 bytes (exceeds NVS blob limit of ~4000 bytes).
- * PQ fields are saved separately via pq_nvs_save() in Teil F. */
+/* Session 46: Classical ratchet size = struct BEFORE the pq field. */
 #define RATCHET_CLASSICAL_SIZE  offsetof(ratchet_state_t, pq)
+
+/* How a state is stored (Phone 38). The classical part is one record
+ * ("rat_XX"), the KEM part up to eight ("pq_XX_*"): they were written one
+ * after the other, and a power cut in between left a mix that decrypts
+ * nothing any more, in no direction, for good.
+ *
+ * Now, whenever the KEM part changed, both parts go into one record first,
+ * the journal "rj_XX". That write decides. Then the records of older
+ * firmware get the same content, and the journal goes. A journal that is
+ * there at a start is the state; the other records are written again from
+ * it. A state whose KEM part did not change is the one record "rat_XX".
+ *
+ * The old records stay complete, so an older firmware goes on with them. */
+#define JOURNAL_MAGIC 0x52
+typedef struct {
+    uint8_t magic;
+    uint8_t version;                                /* 1 */
+    uint8_t classical[RATCHET_CLASSICAL_SIZE];
+    pq_kem_state_t pq;
+} ratchet_journal_t;
+_Static_assert(sizeof(ratchet_journal_t) < SMP_STORAGE_MAX_BLOB_SIZE, "one record");
+
+static void rat_key(uint8_t idx, char *key, size_t n) { snprintf(key, n, "rat_%02u", idx); }
+static void journal_key(uint8_t idx, char *key, size_t n) { snprintf(key, n, "rj_%02x", idx); }
+
+/* The parts of the KEM state that have a record of their own: the flags
+ * always, a key or secret while it is valid */
+enum { PQ_PARTS = 8 };
+typedef struct { const char *name; void *data; size_t len; uint8_t *valid; } pq_part_t;
+static void pq_parts(pq_kem_state_t *pq, pq_part_t p[PQ_PARTS]) {
+    p[0] = (pq_part_t){ "_act", &pq->pq_active, 1, NULL };
+    p[1] = (pq_part_t){ "_ud", &pq->pq_user_disabled, 1, NULL };
+    p[2] = (pq_part_t){ "_st", &pq->pq_kem_state, 1, NULL };
+    p[3] = (pq_part_t){ "_opk", pq->own_kem_pk, SNTRUP761_PUBLICKEYBYTES, &pq->own_kem_valid };
+    p[4] = (pq_part_t){ "_osk", pq->own_kem_sk, SNTRUP761_SECRETKEYBYTES, &pq->own_kem_valid };
+    p[5] = (pq_part_t){ "_ppk", pq->peer_kem_pk, SNTRUP761_PUBLICKEYBYTES, &pq->peer_kem_valid };
+    p[6] = (pq_part_t){ "_ct", pq->pending_ct, SNTRUP761_CIPHERTEXTBYTES, &pq->pending_ct_valid };
+    p[7] = (pq_part_t){ "_ss", pq->pending_ss, SNTRUP761_BYTES, &pq->pending_ss_valid };
+}
+
+/* a record holds exactly this already: no write for the flags, which
+ * hardly ever change */
+static bool stored_same(const char *key, const void *data, size_t len) {
+    uint8_t *b = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    size_t got = 0;
+    bool same = b && smp_storage_load_blob(key, b, len, &got) == ESP_OK && got == len &&
+                sodium_memcmp(b, data, len) == 0;
+    if (b) {
+        sodium_memzero(b, len);
+        heap_caps_free(b);
+    }
+    return same;
+}
+
+/* the records of older firmware from the working state */
+static bool records_write(uint8_t idx) {
+    char key[16];
+    pq_part_t p[PQ_PARTS];
+    pq_parts(&ratchet_state.pq, p);
+    bool ok = true;
+    for (int i = 0; ok && i < PQ_PARTS; i++) {
+        snprintf(key, sizeof(key), "pq_%02x%s", idx, p[i].name);
+        if (p[i].valid && !*p[i].valid) {
+            /* pq_nvs_load() takes a record that is there as valid */
+            if (smp_storage_exists(key)) ok = smp_storage_delete(key) == ESP_OK;
+        } else if (!stored_same(key, p[i].data, p[i].len)) {
+            ok = smp_storage_save_blob_sync(key, p[i].data, p[i].len) == ESP_OK;
+        }
+    }
+    rat_key(idx, key, sizeof(key));
+    return ok && smp_storage_save_blob_sync(key, &ratchet_state, RATCHET_CLASSICAL_SIZE) == ESP_OK;
+}
+
+/* the journal's content is in the records too: it goes */
+static bool journal_close(uint8_t idx) {
+    char key[16];
+    if (!records_write(idx)) return false;
+    journal_key(idx, key, sizeof(key));
+    if (smp_storage_exists(key) && smp_storage_delete(key) != ESP_OK) return false;
+    ratchet_state.journal = false;
+    return true;
+}
+
+static bool journal_write(uint8_t idx) {
+    ratchet_journal_t *j = heap_caps_malloc(sizeof(*j), MALLOC_CAP_SPIRAM);
+    if (!j) return false;
+    j->magic = JOURNAL_MAGIC;
+    j->version = 1;
+    memcpy(j->classical, &ratchet_state, RATCHET_CLASSICAL_SIZE);
+    memcpy(&j->pq, &ratchet_state.pq, sizeof(j->pq));
+    char key[16];
+    journal_key(idx, key, sizeof(key));
+    bool ok = smp_storage_save_blob_sync(key, j, sizeof(*j)) == ESP_OK;
+    sodium_memzero(j, sizeof(*j));
+    heap_caps_free(j);
+    return ok;
+}
 
 bool ratchet_save_state(uint8_t contact_idx) {
     if (contact_idx >= MAX_RATCHETS) {
@@ -1721,20 +1885,66 @@ bool ratchet_save_state(uint8_t contact_idx) {
         return false;
     }
 
-    char key[16];
-    snprintf(key, sizeof(key), "rat_%02u", contact_idx);
-
-    /* Save only classical part - PQ fields saved separately via pq_nvs_save() */
-    esp_err_t ret = smp_storage_save_blob_sync(key, &ratchet_state, RATCHET_CLASSICAL_SIZE);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "ratchet_save_state('%s') FAILED: %s", key, esp_err_to_name(ret));
-        return false;
+    uint8_t hash[32];
+    sg_sha256((const uint8_t *)&ratchet_state.pq, sizeof(ratchet_state.pq), hash);
+    bool same_pq = ratchet_state.pq_stored_known && sodium_memcmp(hash, ratchet_state.pq_stored, sizeof(hash)) == 0;
+    if (same_pq && !ratchet_state.journal) {
+        /* only the classical part moved: one record */
+        char key[16];
+        rat_key(contact_idx, key, sizeof(key));
+        if (smp_storage_save_blob_sync(key, &ratchet_state, RATCHET_CLASSICAL_SIZE) != ESP_OK) {
+            ESP_LOGE(TAG, "ratchet_save_state('%s') FAILED", key);
+            return false;
+        }
+    } else {
+        if (!journal_write(contact_idx)) {
+            ESP_LOGE(TAG, "ratchet_save_state [%02x]: journal FAILED", contact_idx);
+            return false;
+        }
+        /* stored. What follows can wait for the next time if it fails. */
+        ratchet_state.journal = true;
+        ratchet_state.pq_stored_known = true;
+        memcpy(ratchet_state.pq_stored, hash, sizeof(hash));
+        if (!journal_close(contact_idx)) ESP_LOGW(TAG, "Ratchet [%02x]: its journal stays for now", contact_idx);
     }
-
-    ESP_LOGD(TAG, "Ratchet saved: '%s' (%zu bytes) | send=%" PRIu32 " recv=%" PRIu32 "",
-             key, RATCHET_CLASSICAL_SIZE,
+    ESP_LOGD(TAG, "Ratchet [%02x] saved | send=%" PRIu32 " recv=%" PRIu32 "", contact_idx,
              ratchet_state.msg_num_send, ratchet_state.msg_num_recv);
     return true;
+}
+
+/* 1: the state came from the journal, 0: none there, -1: it does not read */
+static int journal_load(uint8_t idx) {
+    char key[16];
+    journal_key(idx, key, sizeof(key));
+    if (!smp_storage_exists(key)) return 0;
+    ratchet_journal_t *j = heap_caps_malloc(sizeof(*j), MALLOC_CAP_SPIRAM);
+    if (!j) return -1;
+    size_t n = 0;
+    bool ok = smp_storage_load_blob(key, j, sizeof(*j), &n) == ESP_OK && n == sizeof(*j) &&
+              j->magic == JOURNAL_MAGIC && j->version == 1;
+    if (ok) {
+        sodium_memzero(&ratchet_state, sizeof(ratchet_state));
+        memcpy(&ratchet_state, j->classical, RATCHET_CLASSICAL_SIZE);
+        memcpy(&ratchet_state.pq, &j->pq, sizeof(j->pq));
+        ratchet_state.journal = true;
+        ESP_LOGW(TAG, "Ratchet [%02x]: a step that a power cut or an error stopped is finished", idx);
+    }
+    sodium_memzero(j, sizeof(*j));
+    heap_caps_free(j);
+    return ok ? 1 : -1;
+}
+
+static void stored_note(void) {
+    sg_sha256((const uint8_t *)&ratchet_state.pq, sizeof(ratchet_state.pq), ratchet_state.pq_stored);
+    ratchet_state.pq_stored_known = true;
+}
+
+bool ratchet_is_stored(uint8_t contact_idx) {
+    char key[16];
+    rat_key(contact_idx, key, sizeof(key));
+    if (smp_storage_exists(key)) return true;
+    journal_key(contact_idx, key, sizeof(key));
+    return smp_storage_exists(key);
 }
 
 bool ratchet_load_state(uint8_t contact_idx) {
@@ -1743,8 +1953,20 @@ bool ratchet_load_state(uint8_t contact_idx) {
         return false;
     }
 
+    /* Phone 38: the journal is newer than the records */
+    int j = journal_load(contact_idx);
+    if (j < 0) {
+        ESP_LOGE(TAG, "ratchet_load_state: the journal of [%02x] does not read", contact_idx);
+        return false;
+    }
+    if (j == 1 && ratchet_state.initialized) {
+        stored_note();
+        journal_close(contact_idx);
+        return true;
+    }
+
     char key[16];
-    snprintf(key, sizeof(key), "rat_%02u", contact_idx);
+    rat_key(contact_idx, key, sizeof(key));
 
     if (!smp_storage_exists(key)) {
         ESP_LOGI(TAG, "ratchet_load_state: '%s' not found - fresh start", key);
@@ -1810,134 +2032,45 @@ bool ratchet_load_state(uint8_t contact_idx) {
 
 // ============== PQ NVS Persistence (Session 46 Teil F) ==============
 
-bool pq_nvs_save(uint8_t contact_idx) {
-    if (contact_idx >= MAX_RATCHETS) return false;
-
-    pq_kem_state_t *pq = &ratchet_state.pq;
-    char key[16];
-    esp_err_t ret;
-    bool ok = true;
-
-    snprintf(key, sizeof(key), "pq_%02x_act", contact_idx);
-    ret = smp_storage_save_blob_sync(key, &pq->pq_active, 1);
-    if (ret != ESP_OK) { ESP_LOGE(TAG, "pq_nvs_save %s FAIL", key); ok = false; }
-
-    snprintf(key, sizeof(key), "pq_%02x_ud", contact_idx);
-    ret = smp_storage_save_blob_sync(key, &pq->pq_user_disabled, 1);
-    if (ret != ESP_OK) { ESP_LOGE(TAG, "pq_nvs_save %s FAIL", key); ok = false; }
-
-    snprintf(key, sizeof(key), "pq_%02x_st", contact_idx);
-    ret = smp_storage_save_blob_sync(key, &pq->pq_kem_state, 1);
-    if (ret != ESP_OK) { ESP_LOGE(TAG, "pq_nvs_save %s FAIL", key); ok = false; }
-
-    /* Only save key material if there's something valid */
-    if (pq->own_kem_valid) {
-        snprintf(key, sizeof(key), "pq_%02x_opk", contact_idx);
-        ret = smp_storage_save_blob_sync(key, pq->own_kem_pk, SNTRUP761_PUBLICKEYBYTES);
-        if (ret != ESP_OK) { ESP_LOGE(TAG, "pq_nvs_save %s FAIL", key); ok = false; }
-
-        snprintf(key, sizeof(key), "pq_%02x_osk", contact_idx);
-        ret = smp_storage_save_blob_sync(key, pq->own_kem_sk, SNTRUP761_SECRETKEYBYTES);
-        if (ret != ESP_OK) { ESP_LOGE(TAG, "pq_nvs_save %s FAIL", key); ok = false; }
-    }
-
-    if (pq->peer_kem_valid) {
-        snprintf(key, sizeof(key), "pq_%02x_ppk", contact_idx);
-        ret = smp_storage_save_blob_sync(key, pq->peer_kem_pk, SNTRUP761_PUBLICKEYBYTES);
-        if (ret != ESP_OK) { ESP_LOGE(TAG, "pq_nvs_save %s FAIL", key); ok = false; }
-    }
-
-    if (pq->pending_ct_valid) {
-        snprintf(key, sizeof(key), "pq_%02x_ct", contact_idx);
-        ret = smp_storage_save_blob_sync(key, pq->pending_ct, SNTRUP761_CIPHERTEXTBYTES);
-        if (ret != ESP_OK) { ESP_LOGE(TAG, "pq_nvs_save %s FAIL", key); ok = false; }
-    }
-
-    if (pq->pending_ss_valid) {
-        snprintf(key, sizeof(key), "pq_%02x_ss", contact_idx);
-        ret = smp_storage_save_blob_sync(key, pq->pending_ss, SNTRUP761_BYTES);
-        if (ret != ESP_OK) { ESP_LOGE(TAG, "pq_nvs_save %s FAIL", key); ok = false; }
-    }
-
-    if (ok) {
-        ESP_LOGI(TAG, "PQ NVS saved: [%02x] active=%u state=%u own=%u peer=%u ct=%u ss=%u",
-                 contact_idx, pq->pq_active, pq->pq_kem_state,
-                 pq->own_kem_valid, pq->peer_kem_valid, pq->pending_ct_valid,
-                 pq->pending_ss_valid);
-    }
-    return ok;
-}
-
 void pq_nvs_reset(uint8_t contact_idx) {
-    if (contact_idx >= MAX_RATCHETS) return;
-    /* pq_nvs_load() takes a stored key as valid: remove them all */
-    static const char *const keys[] = {"_opk", "_osk", "_ppk", "_ct", "_ss"};
-    char key[16];
-    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
-        snprintf(key, sizeof(key), "pq_%02x%s", contact_idx, keys[k]);
-        smp_storage_delete(key);
-    }
-    pq_nvs_save(contact_idx);
+    if (contact_idx >= MAX_RATCHETS || !ratchet_state.initialized) return;
+    ratchet_save_state(contact_idx);
 }
 
 bool pq_nvs_load(uint8_t contact_idx) {
     if (contact_idx >= MAX_RATCHETS) return false;
+    /* it came with the journal, which the records may not have reached yet */
+    if (ratchet_state.pq_stored_known) return true;
 
-    pq_kem_state_t *pq = &ratchet_state.pq;
+    pq_part_t p[PQ_PARTS];
+    pq_parts(&ratchet_state.pq, p);
     char key[16];
-    size_t len;
-
-    /* Check if PQ state exists for this contact */
     snprintf(key, sizeof(key), "pq_%02x_act", contact_idx);
     if (!smp_storage_exists(key)) {
         ESP_LOGD(TAG, "pq_nvs_load [%02x]: no PQ state in NVS", contact_idx);
         return false;
     }
-
-    len = 0;
-    smp_storage_load_blob(key, &pq->pq_active, 1, &len);
-
-    snprintf(key, sizeof(key), "pq_%02x_ud", contact_idx);
-    if (smp_storage_exists(key)) {
-        len = 0;
-        smp_storage_load_blob(key, &pq->pq_user_disabled, 1, &len);
+    bool ok = true;
+    for (int i = 0; i < PQ_PARTS; i++) {
+        snprintf(key, sizeof(key), "pq_%02x%s", contact_idx, p[i].name);
+        if (!smp_storage_exists(key)) continue;
+        size_t len = 0;
+        if (smp_storage_load_blob(key, p[i].data, p[i].len, &len) != ESP_OK || len != p[i].len) {
+            ESP_LOGE(TAG, "pq_nvs_load: '%s' does not read", key);
+            ok = false;
+        } else if (p[i].valid) {
+            *p[i].valid = 1;
+        }
     }
-
-    snprintf(key, sizeof(key), "pq_%02x_st", contact_idx);
-    len = 0;
-    smp_storage_load_blob(key, &pq->pq_kem_state, 1, &len);
-
-    snprintf(key, sizeof(key), "pq_%02x_opk", contact_idx);
-    if (smp_storage_exists(key)) {
-        len = 0;
-        smp_storage_load_blob(key, pq->own_kem_pk, SNTRUP761_PUBLICKEYBYTES, &len);
-        snprintf(key, sizeof(key), "pq_%02x_osk", contact_idx);
-        len = 0;
-        smp_storage_load_blob(key, pq->own_kem_sk, SNTRUP761_SECRETKEYBYTES, &len);
-        pq->own_kem_valid = 1;
+    if (!ok) {
+        /* half a state decrypts nothing: it counts as not loaded and is read
+         * again at the next use */
+        sodium_memzero(&ratchet_state, sizeof(ratchet_state));
+        return false;
     }
+    stored_note();
 
-    snprintf(key, sizeof(key), "pq_%02x_ppk", contact_idx);
-    if (smp_storage_exists(key)) {
-        len = 0;
-        smp_storage_load_blob(key, pq->peer_kem_pk, SNTRUP761_PUBLICKEYBYTES, &len);
-        pq->peer_kem_valid = 1;
-    }
-
-    snprintf(key, sizeof(key), "pq_%02x_ct", contact_idx);
-    if (smp_storage_exists(key)) {
-        len = 0;
-        smp_storage_load_blob(key, pq->pending_ct, SNTRUP761_CIPHERTEXTBYTES, &len);
-        pq->pending_ct_valid = 1;
-    }
-
-    snprintf(key, sizeof(key), "pq_%02x_ss", contact_idx);
-    if (smp_storage_exists(key)) {
-        len = 0;
-        smp_storage_load_blob(key, pq->pending_ss, SNTRUP761_BYTES, &len);
-        pq->pending_ss_valid = 1;
-    }
-
+    const pq_kem_state_t *pq = &ratchet_state.pq;
     ESP_LOGI(TAG, "PQ NVS loaded: [%02x] active=%u state=%u own=%u peer=%u ct=%u ss=%u",
              contact_idx, pq->pq_active, pq->pq_kem_state,
              pq->own_kem_valid, pq->peer_kem_valid, pq->pending_ct_valid,

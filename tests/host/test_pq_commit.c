@@ -1,6 +1,8 @@
 /* Host test (Phone 02b, step 4.1): a message whose body fails the AEAD
  * check must not change the ratchet's PQ state and must not write it to
- * NVS; an authentic message must commit and save it.
+ * NVS; an authentic message must commit and save it. Phone 38: it is saved
+ * by ratchet_commit(), which writes one record that decides, and
+ * ratchet_rollback() takes it back.
  *
  * Build: see build.sh. The ratchet source is included (RATCHET_SRC) so the
  * test can use its static KDFs to build an authentic control message. Device services
@@ -14,6 +16,7 @@
 /* ---- stubs ---- */
 static int g_storage_saves;
 static int g_pq_saves;
+static char g_first[16];        /* the first record written since setup() */
 
 bool x448_dh(const uint8_t *pub, const uint8_t *priv, uint8_t *out) {
     for (int i = 0; i < 56; i++) out[i] = (uint8_t)(pub[i] ^ priv[i] ^ 0x5a);
@@ -40,6 +43,7 @@ esp_err_t smp_storage_load_blob(const char *k, void *b, size_t n, size_t *o) {
 }
 esp_err_t smp_storage_save_blob_sync(const char *k, const void *d, size_t n) {
     (void)d; (void)n;
+    if (!g_first[0]) snprintf(g_first, sizeof(g_first), "%s", k);
     g_storage_saves++;
     if (strncmp(k, "pq_", 3) == 0 || strstr(k, "_pq") || strstr(k, "kem")) g_pq_saves++;
     return ESP_OK;
@@ -69,6 +73,7 @@ static void setup(void) {
     memset(ratchet_state.pq.own_kem_sk, 0x66, SNTRUP761_SECRETKEYBYTES);
     (void)smp_settings_get_pq_enabled();   /* first read creates the setting */
     g_storage_saves = g_pq_saves = 0;
+    g_first[0] = '\0';
 }
 
 /* Peer header carrying Proposed(peer_kem_pk): pq_recv_process() takes the
@@ -126,7 +131,8 @@ int main(void) {
            g_storage_saves, g_pq_saves);
     if (rc == 0 || !pq_same || !all_same || g_storage_saves != 0) fail = 1;
 
-    /* 2. Authentic body (control): the PQ step is committed and saved */
+    /* 2. Authentic body (control): the PQ step is made, and stored only by
+     * ratchet_commit(), both parts in one record first (Phone 38) */
     setup();
     make_authentic(peer_pub, hdr, sizeof(hdr), body, sizeof(body), tag);
     memcpy(before, &ratchet_state.pq, sizeof(pq_kem_state_t));
@@ -138,7 +144,29 @@ int main(void) {
            rc, (int)out_len, out, pq_same ? "unchanged" : "committed",
            ratchet_state.pq.pq_kem_state, ratchet_state.pq.peer_kem_valid ? "stored" : "none",
            g_storage_saves, g_pq_saves);
-    if (rc != 0 || out_len != 5 || pq_same || ratchet_state.pq.pq_kem_state != 2 || g_pq_saves == 0) fail = 1;
+    if (rc != 0 || out_len != 5 || pq_same || ratchet_state.pq.pq_kem_state != 2 || g_storage_saves != 0) fail = 1;
+    bool stored = ratchet_commit();
+    printf("commit:    %s  first record \"%s\"  NVS writes %d (PQ %d)\n", stored ? "stored" : "FAILED", g_first, g_storage_saves,
+           g_pq_saves);
+    if (!stored || strncmp(g_first, "rj_", 3) != 0 || g_pq_saves == 0) fail = 1;
+
+    /* 3. The same message, taken back: the state before it, nothing written,
+     * and it decrypts once more */
+    setup();
+    make_authentic(peer_pub, hdr, sizeof(hdr), body, sizeof(body), tag);
+    memcpy(whole, &ratchet_state, sizeof(ratchet_state_t));
+    set_header(peer_pub);
+    rc = ratchet_decrypt_body(RATCHET_MODE_ADVANCE, peer_pub, 0, 0, hdr, sizeof(hdr),
+                              tag, body, sizeof(body), out, &out_len);
+    ratchet_rollback();
+    all_same = memcmp(whole, &ratchet_state, sizeof(ratchet_state_t)) == 0;
+    int saves = g_storage_saves;
+    set_header(peer_pub);
+    int again = ratchet_decrypt_body(RATCHET_MODE_ADVANCE, peer_pub, 0, 0, hdr, sizeof(hdr),
+                                     tag, body, sizeof(body), out, &out_len);
+    printf("rollback:  ratchet state %s  NVS writes %d  the same message again: rc=%d\n", all_same ? "as before" : "CHANGED",
+           saves, again);
+    if (rc != 0 || !all_same || saves != 0 || again != 0 || out_len != 5) fail = 1;
 
     printf("%s\n", fail ? "FAIL" : "PASS");
     return fail;

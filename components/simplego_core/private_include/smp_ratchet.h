@@ -103,6 +103,11 @@ typedef struct {
     // ~5.1 KB per contact. Ignored entirely when pq.pq_active == 0.
     pq_kem_state_t pq;
 
+    // Phone 38, RAM only: what of it is stored (smp_ratchet.c, ratchet_save_state)
+    uint8_t pq_stored[32];           // hash of the KEM state in the records
+    bool pq_stored_known;
+    bool journal;                    // the record "rj_XX" is there
+
 } ratchet_state_t;
 
 // ============== Parsed MsgHeader (Session 46 Teil C) ==============
@@ -359,10 +364,18 @@ int ratchet_self_decrypt_test(const uint8_t *ciphertext, size_t ct_len,
  * @param em_auth_tag      emAuthTag (16 bytes)
  * @param em_body          Encrypted body (emBody)
  * @param em_body_len      Length of emBody
+ * Phone 38: a success moves the ratchet in RAM only. The caller keeps what
+ * the message says and then calls ratchet_commit(), or ratchet_rollback()
+ * when it could not be kept: the relay delivers it again, and it decrypts
+ * again.
+ *
  * @param plaintext        Output buffer (must be >= em_body_len)
  * @param pt_len           Output: actual plaintext length after unPad
- * @return 0 on success, negative on error
+ * @return 0 on success, negative on error: RATCHET_ERR_AGAIN: a message
+ *         decrypted before; RATCHET_ERR_MEM: not tried, ask again
  */
+#define RATCHET_ERR_AGAIN  (-10)
+#define RATCHET_ERR_MEM    (-4)
 int ratchet_decrypt_body(ratchet_decrypt_mode_t mode,
                          const uint8_t *peer_new_pub,
                          uint32_t msg_pn, uint32_t msg_ns,
@@ -371,12 +384,29 @@ int ratchet_decrypt_body(ratchet_decrypt_mode_t mode,
                          const uint8_t *em_body, size_t em_body_len,
                          uint8_t *plaintext, size_t *pt_len);
 
+/**
+ * Phone 38: the step ratchet_decrypt_body() made is stored: one write, the
+ * post-quantum part included. False: not stored, the ratchet is as it was
+ * before the message (rolled back). True too when no step is open.
+ */
+bool ratchet_commit(void);
+
+/** The step is taken back: the ratchet is as it was before the message. */
+void ratchet_rollback(void);
+
+/** The ratchet of contact idx is stored, readable or not. */
+bool ratchet_is_stored(uint8_t contact_idx);
+
 // ============== Persistence (Auftrag 50b) ==============
 
 /**
  * Save ratchet state to NVS for the given contact index.
  * Uses smp_storage_save_blob_sync() for Write-Before-Send safety.
- * NVS key: "rat_XX" (XX = contact index 00-7F, hex)
+ * Records: "rat_XX" (XX = contact index, decimal), and when the
+ * post-quantum part changed "rj_XX" with both parts first, then the
+ * records of pq_nvs_load() (smp_ratchet.c). One write decides: after a
+ * power cut the old or the new state loads, never a mix. False: the old
+ * state is still the stored one.
  *
  * @param contact_idx  Contact index (0-127)
  * @return true on success
@@ -396,24 +426,17 @@ bool ratchet_load_state(uint8_t contact_idx);
 // ============== PQ NVS Persistence (Session 46 Teil F) ==============
 
 /**
- * Save PQ KEM state to separate NVS keys for Write-Before-Send safety.
- * Keys: pq_XX_act, pq_XX_st, pq_XX_opk, pq_XX_osk, pq_XX_ppk, pq_XX_ct
- * Must run on smp_app_task (SRAM stack, NVS-safe).
- *
- * @param contact_idx  Contact slot (0-127)
- * @return true on success
- */
-bool pq_nvs_save(uint8_t contact_idx);
-
-/**
- * After a ratchet reset: remove the stored KEM keys of the slot and save
- * the (reset) PQ flags of the active state. App Task only.
+ * After a ratchet reset: the stored KEM keys of the slot go and the (reset)
+ * PQ flags of the active state are stored. ratchet_save_state() did it
+ * already when the new ratchet was set up. App Task only.
  */
 void pq_nvs_reset(uint8_t contact_idx);
 
 /**
  * Load PQ KEM state from NVS into active ratchet state.
  * Called at boot after ratchet_load_state for active contacts.
+ * Records: pq_XX_act, _ud, _st (a byte each), _opk, _osk, _ppk, _ct, _ss;
+ * one that is there is valid.
  *
  * @param contact_idx  Contact slot (0-127)
  * @return true if PQ state was found and loaded

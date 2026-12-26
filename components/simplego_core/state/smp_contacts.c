@@ -219,14 +219,15 @@ void contact_delete_local_state(int idx)
     // rks_: the last ratchet resync key hash (smp_agent.c)
     // ver_: the verified mark of the security code (smp_chat_local.c)
     // inv_: the keys of a one-time invitation we made (smp_invite.c)
-    static const char *const hex_prefixes[] = {"peer_", "hand_", "rq_", "hs_", "hsr_", "inv_",
+    // rj_: the ratchet's journal while a step is stored (smp_ratchet.c)
+    static const char *const hex_prefixes[] = {"rj_", "peer_", "hand_", "rq_", "hs_", "hsr_", "inv_",
                                                "sndk_", "sws_", "rks_", "ver_"};
     for (size_t k = 0; k < sizeof(hex_prefixes) / sizeof(hex_prefixes[0]); k++) {
         snprintf(nkey, sizeof(nkey), "%s%02x", hex_prefixes[k], idx);
         smp_storage_delete(nkey);
     }
 
-    // PQ keys as written by pq_nvs_save() (up to 5.2 KB per contact)
+    // PQ keys as written by ratchet_save_state() (up to 5.2 KB per contact)
     static const char *const pq_suffixes[] = {
         "_act", "_ud", "_st", "_opk", "_osk", "_ppk", "_ct", "_ss"};
     for (size_t k = 0; k < sizeof(pq_suffixes) / sizeof(pq_suffixes[0]); k++) {

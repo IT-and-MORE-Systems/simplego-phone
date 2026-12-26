@@ -267,6 +267,7 @@ void peer_read(void)
             rc = ratchet_decrypt_body((ratchet_decrypt_mode_t)mode, ph.dh_public, ph.pn, ph.ns, eh, ehl, eh + ehl,
                                       eh + ehl + 16, o->n - 2 - ehl - 16, out, &ol);
         }
+        ratchet_commit();
         other_out();
         if (rc != 0) {
             W->peer_bad = true;
