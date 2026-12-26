@@ -137,7 +137,8 @@ On "=" with a candidate: derive `X` once, compute all four KEKs, try all four en
 - **Disappearing messages:** the list `tmd_idx` is there also when it is empty. One that is missing is made again from the chats, whose messages carry their timer, too: a piece per turn of the App Task, with its progress in `tmd_scan`.
 - **A chat's salt** also stands in the header of its file. A missing salt record is taken from there if a message opens with it; before, the next message made the whole chat one of a former contact, and it was removed.
 - **The chats' master key:** if neither copy is there although the profile has contacts, that start goes on without chats and the relays keep the messages. Only when a second start does not find it either is a new one made.
-- **Cleaning up after an erase** (section 8.2) needs to know every file of the open profile. If its lists cannot be read, nothing is removed and the next start tries again.
+- **Changing the home relay** waits while a contact cannot be read: it would stay on the old relay.
+- **Cleaning up after an erase** (section 8.2) needs to know every file of the open profile. While its lists cannot be read, a recovery is still looking for files, or no card is there, no file is removed; it is tried again, at the latest at the next start. The note that it is to be done is written before the key store changes, so a power cut between the two leaves nothing behind for good.
 
 What stays lost when NVS drops the entry for good: a contact's record, the state of its encryption (then the chat says that messages could not be read), and a message that was waiting to be sent (it is marked as not sent).
 

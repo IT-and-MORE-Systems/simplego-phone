@@ -56,11 +56,14 @@ Pictures are embedded only for an App that is in the image: those of Tor only in
 ```bash
 # with ESP-IDF 6.1.1 exported
 idf.py build
+idf.py -p <port> erase-flash        # once, on a board that had another firmware
 idf.py -p <port> flash monitor
 
 # with an overlay, in its own build directory
 idf.py -B build-xip -DSDKCONFIG_DEFAULTS="devices/esp32p4_jc4880/sdkconfig.defaults;devices/esp32p4_jc4880/sdkconfig.defaults.xip" build
 ```
+
+**A board that had another firmware is erased once before the first flash.** The firmware counts a device as new only when the places of its key store are blank; whatever else lies there could be a damaged key store, so it writes nothing and shows "Storage cannot be read" at every start. Never erase a device that is in use: contacts, keys and profiles are gone then.
 
 Before a board's `sdkconfig.defaults` the root `CMakeLists.txt` puts `devices/esp32p4_common/sdkconfig.defaults` (and the same for `.devtor`), so a board's file holds only what differs.
 

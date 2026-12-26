@@ -174,6 +174,7 @@ In a shell with ESP-IDF 6.1.1 exported (on Windows: the ESP-IDF PowerShell of th
 git clone --recursive --shallow-submodules https://github.com/IT-and-MORE-Systems/simplego-phone.git
 cd simplego-phone
 idf.py build
+idf.py -p <port> erase-flash        # once, on a board that had another firmware
 idf.py -p <port> flash monitor
 ```
 
