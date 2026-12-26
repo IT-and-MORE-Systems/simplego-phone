@@ -186,7 +186,14 @@ static bool s_nvs_down;                 /* nvs_flash_init did not come up */
 esp_err_t smp_storage_init(void) { return s_nvs_down ? -1 : ESP_OK; }
 bool smp_storage_sd_available(void) { return false; }
 esp_err_t smp_storage_rec_raw_get(const char *s, uint8_t **o, size_t *l) { (void)s; (void)o; (void)l; return -1; }
-esp_err_t smp_storage_rec_raw_erase(const char *s) { (void)s; return ESP_OK; }
+esp_err_t smp_storage_rec_raw_erase(const char *s)
+{
+    kv_t *e = kv(s, false);
+    if (e && s_ops++ == s_cut) s_dead = true;
+    if (s_dead) return -1;
+    if (e) memset(e, 0, sizeof(*e));
+    return ESP_OK;
+}
 int smp_storage_rec_list(char (**n)[16]) { *n = NULL; return 0; }
 int smp_storage_plain_list(char (**n)[16]) { *n = NULL; return 0; }
 esp_err_t smp_storage_plain_get(const char *k, uint8_t **o, size_t *l) { (void)k; (void)o; (void)l; return -1; }
@@ -208,6 +215,7 @@ static sg_profile_boot_t restart_as(bool keep_faults)
         s_load_key[0] = '\0';
     }
     s_reads = s_loads = 0;
+    s_cleanup_pending = false;
 #ifndef OLD_CODE
     s_ks_blank = false;
     s_dsec_other = false;
@@ -541,6 +549,46 @@ static void two_copies(void)
     *kv(st, false) = emg;
     CHECK(sg_profile_emergency_erases() && sg_profile_calc_off(true) == 0, "readable again: it can be switched off");
     CHECK(s_settled > 0, "the transport mode was written down before the copies");
+
+    /* the emergency calculation with "erase", cut at every step: the other
+     * profile's keys go, and the note that its records and files have to go
+     * is there. Before, a cut could leave them for ever. */
+    bad = 0;
+    for (cut = 0; cut < 60; cut++) {
+        device(2, false, 0);
+        restart();
+        sg_profile_unlock(LOCK[2]);
+        sg_profile_emergency_set("55+66", true);
+        restart();
+        s_ops = 0; s_cut = cut;
+        sg_profile_unlock("55+66");
+        bool over = !s_dead;
+        restart();
+        bad += sg_profile_unlock("55+66") != 1 || mine() || !noted(CLEANUP_REC) || s_entry_flags & EF_ERASE_OTHER;
+        restart();
+        bad += sg_profile_unlock(LOCK[2]) != 0;
+        if (over) break;
+    }
+    CHECK(!bad && cut > 5 && cut < 60, "the emergency erase, cut at each of %d steps: the keys are gone, the clean-up is noted", cut);
+    /* cut right behind the note; the mode is then set to "keep closed" */
+    device(2, false, 0);
+    restart();
+    sg_profile_unlock(LOCK[2]);
+    sg_profile_emergency_set("55+66", true);
+    restart();
+    s_ops = 0; s_cut = 1;
+    sg_profile_unlock("55+66");
+    restart();
+    bool still = sg_profile_unlock(LOCK[2]) == 1 && mine() && sg_profile_emergency_set_mode(false) == 0;
+    restart();
+    CHECK(still && sg_profile_unlock("55+66") == 1 && !noted(CLEANUP_REC), "a note without its erase goes when the mode becomes \"keep closed\"");
+    restart();
+    CHECK(sg_profile_unlock(LOCK[2]) == 1 && mine(), "and the first profile is there");
+    device(2, false, 0);
+    restart();
+    sg_profile_unlock(LOCK[2]);
+    sg_profile_emergency_set("55+66", true);
+    CHECK(sg_profile_calc_off(true) == 0 && noted(CLEANUP_REC), "switched off with erase: noted as well");
 
     /* a board without the partition: the store in the NVS, twice */
     s_find = "";

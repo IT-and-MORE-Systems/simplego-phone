@@ -840,32 +840,45 @@ int sg_profile_store_key(uint64_t id, uint8_t key[32])
 
 /* A record of another profile (pmk), written while this one is open: the
  * new emergency profile gets its name this way */
-static int rec_write_for(const uint8_t pmk[32], const char *logical, const void *data, size_t len)
+static bool rec_name_for(const uint8_t pmk[32], const char *logical, char stored[16])
 {
-    uint8_t kname[32], krec[32], h[32];
-    char in[40], stored[16], hx[65];
-    int rc = -1;
-    uint8_t *buf = malloc(len + SG_SEAL_OVERHEAD);
+    uint8_t kname[32], h[32];
+    char in[40], hx[65];
     int n = snprintf(in, sizeof(in), "rec:%s", logical);
-    if (buf && hkdf(pmk, "simplego-profile-name-v1", kname) == 0 &&
-        hkdf(pmk, "simplego-profile-record-v1", krec) == 0 &&
-        hmac(kname, (const uint8_t *)in, (size_t)n, h) == 0) {
+    bool ok = hkdf(pmk, "simplego-profile-name-v1", kname) == 0 && hmac(kname, (const uint8_t *)in, (size_t)n, h) == 0;
+    if (ok) {
         stored[0] = 'r';
         hex(h, 7, hx);
         memcpy(stored + 1, hx, 14);
         stored[15] = '\0';
-        if (seal_with(krec, stored, data, len, buf) == 0 &&
-            smp_storage_rec_raw_set(stored, buf, len + SG_SEAL_OVERHEAD) == ESP_OK) {
-            rc = 0;
-        }
+    }
+    sodium_memzero(kname, sizeof(kname));
+    return ok;
+}
+
+static int rec_write_for(const uint8_t pmk[32], const char *logical, const void *data, size_t len)
+{
+    uint8_t krec[32];
+    char stored[16];
+    int rc = -1;
+    uint8_t *buf = malloc(len + SG_SEAL_OVERHEAD);
+    if (buf && rec_name_for(pmk, logical, stored) && hkdf(pmk, "simplego-profile-record-v1", krec) == 0 &&
+        seal_with(krec, stored, data, len, buf) == 0 &&
+        smp_storage_rec_raw_set(stored, buf, len + SG_SEAL_OVERHEAD) == ESP_OK) {
+        rc = 0;
     }
     if (buf) {
         sodium_memzero(buf, len + SG_SEAL_OVERHEAD);
         free(buf);
     }
-    sodium_memzero(kname, sizeof(kname));
     sodium_memzero(krec, sizeof(krec));
     return rc;
+}
+
+static void rec_erase_for(const uint8_t pmk[32], const char *logical)
+{
+    char stored[16];
+    if (rec_name_for(pmk, logical, stored)) smp_storage_rec_raw_erase(stored);
 }
 
 /* ============================================================
@@ -1154,9 +1167,15 @@ int sg_profile_unlock(const char *calc)
         rc = entry_random(&ks.e[primary_of_slot(other)]);
         if (rc == 0) rc = entry_random(&ks.e[primary_of_slot(other) + 1]);
         if (rc == 0) rc = entry_seal(&ks.e[hit], hit, kek, pmk, nf);
+        /* Phone 38: the note about what is left to clean up first. Behind
+         * the write, a power cut between the two would leave the records and
+         * files of the erased profile for ever. */
+        uint8_t one = 1;
+        if (rc == 0) rec_write_for(pmk, CLEANUP_REC, &one, 1);
         if (rc == 0) rc = ks_write(&ks);
         sodium_memzero(&ks, sizeof(ks));
         if (rc != 0) {
+            rec_erase_for(pmk, CLEANUP_REC);
             ESP_LOGE(TAG, "erase of the other slot failed");
         } else {
             f = nf;
@@ -1305,17 +1324,22 @@ int sg_profile_calc_off(bool erase_emergency)
         if (rc == 0 && other_slot) rc = entry_random(&ks.e[emg.entry + 1]);
     }
     ks.flags &= (uint8_t)~KS_FLAG_CALC;
+    /* as in sg_profile_unlock: the note first */
+    bool clean = has_emg && erase_emergency && other_slot;
+    uint8_t one = 1;
+    if (rc == 0 && clean) smp_storage_save_blob_sync(CLEANUP_REC, &one, 1);
     if (rc == 0) rc = ks_write(&ks);
     sodium_memzero(&ks, sizeof(ks));
     sodium_memzero(&emg, sizeof(emg));
-    if (rc != 0) return -1;
+    if (rc != 0) {
+        if (clean) smp_storage_delete(CLEANUP_REC);
+        return -1;
+    }
     s_entry = prim;
     s_entry_flags = flags;
     if (has_emg && erase_emergency) {
         smp_storage_delete(EMG_REC);
         if (other_slot) {
-            uint8_t one = 1;
-            smp_storage_save_blob_sync(CLEANUP_REC, &one, 1);
             s_cleanup_pending = true;
             sg_profile_start_cleanup();
         }
@@ -1413,6 +1437,8 @@ int sg_profile_emergency_set_mode(bool erase)
             f = (uint8_t)((f & ~EF_ERASE_OTHER) | (erase ? EF_ERASE_OTHER : 0));
             rc = entry_seal(&ks.e[r.entry], r.entry, r.kek, pmk, f);
         }
+        /* a note an interrupted erase left: from now on nothing is erased */
+        if (rc == 0 && !erase) rec_erase_for(pmk, CLEANUP_REC);
         if (rc == 0) rc = ks_write(&ks);
         sodium_memzero(pmk, sizeof(pmk));
         sodium_memzero(&ks, sizeof(ks));
@@ -1438,15 +1464,17 @@ static bool own_file(const char *name, char (*own)[13], int n_own)
     return false;
 }
 
-/* false: not done, the next start begins again */
-static bool cleanup_files(void)
+/* CLEAN_LATER: asked again in this run; CLEAN_NO_CARD: at the next start
+ * (the files are on the card that is not there) */
+typedef enum { CLEAN_DONE, CLEAN_LATER, CLEAN_NO_CARD } clean_t;
+static clean_t cleanup_files(void)
 {
-    if (!smp_storage_sd_available()) return true;
+    if (!smp_storage_sd_available()) return CLEAN_NO_CARD;
     /* the directory first, then the names that are ours: a file made in
      * between is ours and comes after its name exists */
     enum { MAX_FILES = 8192 };
     char (*files)[13] = heap_caps_calloc(MAX_FILES, 13, MALLOC_CAP_SPIRAM);
-    if (!files) return false;
+    if (!files) return CLEAN_LATER;
     int n = 0;
     if (sg_platform_storage_lock(3000)) {
         DIR *d = opendir(SG_PROFILE_DATA_DIR);
@@ -1483,7 +1511,7 @@ static bool cleanup_files(void)
     if (k < 0) {
         if (own) heap_caps_free(own);
         heap_caps_free(files);
-        return false;
+        return CLEAN_LATER;
     }
     int removed = 0;
     for (int i = 0; i < n && !s_cleanup_stop; i++) {
@@ -1511,7 +1539,7 @@ static bool cleanup_files(void)
     heap_caps_free(own);
     heap_caps_free(files);
     TEST_LOGI("cleanup: %d file(s) of an erased profile removed", removed);
-    return true;
+    return CLEAN_DONE;
 }
 
 /* A record that was read whole and does not open with the open profile's
@@ -1555,13 +1583,13 @@ static void cleanup_task(void *arg)
     for (int i = 0; i < 30 && !s_cleanup_stop; i++) vTaskDelay(pdMS_TO_TICKS(100));
     if (!s_cleanup_stop) cleanup_records();
     /* a recovery of lost files may still be on its way (up to 10 minutes) */
-    bool done = false;
-    for (int i = 0; i < 300 && !s_cleanup_stop && !done; i++) {
+    clean_t done = CLEAN_LATER;
+    for (int i = 0; i < 300 && !s_cleanup_stop && done == CLEAN_LATER; i++) {
         if (i == 1) TEST_LOGI("cleanup: the open profile's own files are not known yet, %s", "none is removed");
         for (int k = 0; i && k < 20 && !s_cleanup_stop; k++) vTaskDelay(pdMS_TO_TICKS(100));
         if (!s_cleanup_stop) done = cleanup_files();
     }
-    if (!s_cleanup_stop && done) {
+    if (!s_cleanup_stop && done == CLEAN_DONE) {
         smp_storage_delete(CLEANUP_REC);
         s_cleanup_pending = false;
     }
