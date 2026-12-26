@@ -92,10 +92,16 @@ static void copy_clean(char *dst, size_t cap, const char *src)
     dst[o] = '\0';
 }
 
+/* When a received message was sent: the relay's time stamp, taken as the
+ * message arrived there (rcvMsgBody in simplex-messaging.md). The own clock
+ * counts when there is none, or one that cannot be: before 2022, or later
+ * than now. */
+#define TS_FIRST 1640995200
 static int64_t rx_time(const smp_rx_meta_t *rx)
 {
-    (void)rx;
-    return (int64_t)time(NULL);
+    int64_t now = (int64_t)time(NULL);
+    if (!rx || rx->ts < TS_FIRST) return now;
+    return now >= TS_FIRST && rx->ts > now ? now : rx->ts;
 }
 
 /* the message being handled: whose, what the relay says, which part of it */

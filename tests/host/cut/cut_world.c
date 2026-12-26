@@ -2,10 +2,8 @@
  * SimpleGo - cut_world.c
  * Power cut test: relay, contact and the parts of the core that need a
  * network or a screen (cut_world.h). Everything that keeps a message is
- * the device's own source.
- *
- * Built with CUT_OLD against a core from before Phone 38, for the numbers
- * of that code: its App Task functions (smp_tasks.c) are repeated here.
+ * the device's own source; what smp_tasks.c does around it for a delivery
+ * is repeated here.
  *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0

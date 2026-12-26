@@ -567,6 +567,7 @@ static void look_last(const snap_t *s)
         if (l->dir == HISTORY_DIR_SENT && g->st == HISTORY_STATUS_PENDING) bad(5, "\"%s\" waits for ever", l->head);
         if (l->dir == HISTORY_DIR_SENT && g->st == HISTORY_STATUS_FAILED && l->st != HISTORY_STATUS_FAILED)
             bad(5, "\"%s\" is marked as not sent", l->head);
+        if (l->dir && l->ts != g->ts) bad(1, "\"%s\" has another time", l->head);
     }
     for (int i = 0; i < s->n; i++) {
         const line_t *l = &s->l[i];

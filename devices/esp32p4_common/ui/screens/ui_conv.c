@@ -94,7 +94,7 @@ typedef struct {
 #define REVEAL_MAX      16      /* messages with a secret shown */
 
 typedef struct {
-    int64_t ts;
+    uint32_t key;               /* seen_key() */
     uint32_t react;             /* hash of the reactions, 0: none */
     uint16_t set;               /* which of them: react_set() */
 } seen_t;
@@ -142,7 +142,6 @@ typedef struct {
     bool can_send;
     /* what the last batch showed: a later batch animates what is new */
     bool rendered;
-    int64_t newest_in;          /* newest received message shown */
     seen_t seen[SEEN_MAX];
     int n_seen;
     /* Phone 18s: the rendered rows by their message's id (a hash), so a
@@ -1562,12 +1561,27 @@ static void fly_in(ui_page_t *p)
     }
 }
 
-static int seen_find(const conv_ctx_t *c, int64_t ts)
+static uint32_t seen_key(const history_message_t *h)
+{
+    return msg_key(h->msg_id, h->timestamp, h->direction == HISTORY_DIR_SENT);
+}
+
+static int seen_find(const conv_ctx_t *c, uint32_t key)
 {
     for (int i = 0; i < c->n_seen; i++) {
-        if (c->seen[i].ts == ts) return i;
+        if (c->seen[i].key == key) return i;
     }
     return -1;
+}
+
+/* the place in the batch of the last message the page showed before, -1:
+ * none. What stands behind it is new. The times do not tell that: a message
+ * that waited at the relay has an older one than what is shown (Phone 38) */
+static int seen_last(const conv_ctx_t *c, const history_message_t *m, int n)
+{
+    int i = n - 1;
+    while (i >= 0 && seen_find(c, seen_key(&m[i])) < 0) i--;
+    return i;
 }
 
 static void render_rows(ui_page_t *p);
@@ -1581,8 +1595,10 @@ static void render_batch(ui_page_t *p)
     conv_ctx_t *c = p->ctx;
     int n = smp_history_batch_count, k = 0;
     const history_message_t *m = smp_history_batch;
-    for (int i = 0; c->rendered && m && i < n; i++) {
-        if (m[i].direction != HISTORY_DIR_SENT && m[i].timestamp > c->newest_in) k++;
+    if (c->rendered && m) {
+        for (int i = seen_last(c, m, n) + 1; i < n; i++) {
+            if (m[i].direction != HISTORY_DIR_SENT) k++;
+        }
     }
     if (k > 0) in_slide(p, render_rows);
     else render_rows(p);
@@ -1605,13 +1621,14 @@ static void render_rows(ui_page_t *p)
     bool fx_out = false;
     seen_t seen[SEEN_MAX];
     int n_seen = 0;
-    int64_t newest_in = c->newest_in;
+    int known = c->rendered && m ? seen_last(c, m, n) : -1;
     if (!m || n <= 0) {
         if (sg_contact_state(c->idx) == SG_CONTACT_READY) c->empty = info_line(c, ui_str(S_CHAT_EMPTY));
     } else {
-        bool reversed = n > 1 && m[0].timestamp > m[n - 1].timestamp;
+        /* the batch is in the order of arrival, oldest first. The times are
+         * no order: a received message has the one it was sent at (Phone 38) */
         for (int k = 0; k < n; k++) {
-            const history_message_t *h = &m[reversed ? n - 1 - k : k];
+            const history_message_t *h = &m[k];
             bool out = h->direction == HISTORY_DIR_SENT;
             lv_obj_t *row;
             if (!out && (h->flags & HISTORY_FLAG_INFO_REC) && h->text[0] == 'F' && h->msg_id[0] &&
@@ -1663,12 +1680,12 @@ static void render_rows(ui_page_t *p)
             uint32_t rh = react_hash2(h->reactions, h->own_reactions);
             uint16_t rs = react_set(h->reactions);
             if (c->rendered) {
-                if (!out && h->timestamp > c->newest_in && n_enter < 4) {
+                if (!out && k > known && n_enter < 4) {
                     enter_out[n_enter] = out;
                     enter[n_enter++] = row;
                 }
-                int si = seen_find(c, h->timestamp);
-                if (rh && (si < 0 ? h->timestamp <= c->newest_in : c->seen[si].react != rh) && n_pop < 4) {
+                int si = seen_find(c, seen_key(h));
+                if (rh && (si < 0 ? k < known : c->seen[si].react != rh) && n_pop < 4) {
                     lv_obj_t *pill = ui_bub_shield(row);
                     if (pill) pop[n_pop++] = pill;
                     /* a reaction that was not there plays its effect (the
@@ -1686,8 +1703,7 @@ static void render_rows(ui_page_t *p)
                     }
                 }
             }
-            if (!out && h->timestamp > newest_in) newest_in = h->timestamp;
-            if (n - k <= SEEN_MAX) seen[n_seen++] = (seen_t){ h->timestamp, rh, rs };
+            if (n - k <= SEEN_MAX) seen[n_seen++] = (seen_t){ seen_key(h), rh, rs };
         }
     }
     group_close(c);
@@ -1696,7 +1712,6 @@ static void render_rows(ui_page_t *p)
     ui_msg_menu_rendered(p);
     memcpy(c->seen, seen, sizeof(seen_t) * (size_t)n_seen);
     c->n_seen = n_seen;
-    c->newest_in = newest_in;
     if (!c->rendered) {
         c->rendered = true;
         fly_in(p);

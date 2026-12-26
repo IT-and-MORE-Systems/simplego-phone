@@ -371,7 +371,9 @@ bool sl_find(const char *text, size_t *off, size_t *len);
 typedef struct {
     uint8_t   direction;       // HISTORY_DIR_SENT or HISTORY_DIR_RECEIVED
     uint8_t   delivery_status; // HISTORY_STATUS_SENT/DELIVERED/FAILED/PENDING
-    int64_t   timestamp;       // Unix timestamp (seconds)
+    int64_t   timestamp;       // Unix time (s): an own message when it was written, a received
+                               // one when the relay took it (Phone 38). Not the order: that is
+                               // the order of arrival, as loaded
     uint16_t  text_len;        // length of text in bytes
     uint8_t   flags;           // HISTORY_FLAG_*
     char      msg_id[HISTORY_MSG_ID_MAX];     // chat message id, "" if none
