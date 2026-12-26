@@ -1300,7 +1300,7 @@ void ui_go_sheen(void)
 
 /* ---- setup ---- */
 
-static lv_obj_t *img(lv_obj_t *parent, const lv_image_dsc_t *src)
+static lv_obj_t *img(lv_obj_t *parent, const void *src)
 {
     lv_obj_t *i = lv_image_create(parent);
     lv_image_set_src(i, src);
@@ -1500,6 +1500,45 @@ void ui_go_lamp(bool on)
     ui_bg_dock_hide(on);
     ui_bg_freeze(on);
     lv_obj_invalidate(g->dock);
+}
+
+/* The dock out of its place is a picture of it: its glow, its handles and
+ * their shadows would be drawn again in every frame. The dock itself waits
+ * below the screen, so that nothing of its state changes. */
+static lv_draw_buf_t *s_shift_buf;
+static lv_obj_t *s_shift_img;
+
+static void shift_end(void)
+{
+    if (s_shift_img) lv_obj_delete(s_shift_img);
+    s_shift_img = NULL;
+    if (s_shift_buf) {
+        lv_image_cache_drop(s_shift_buf);
+        lv_draw_buf_destroy(s_shift_buf);
+    }
+    s_shift_buf = NULL;
+}
+
+void ui_go_shift(int px)
+{
+    lv_obj_t *dock = s_go.dock;
+    if (!dock) return;
+    if (px && !s_shift_img) {
+        int32_t out = lv_obj_get_ext_draw_size(dock);       /* the picture has it on every side */
+        s_shift_buf = lv_snapshot_take(dock, LV_COLOR_FORMAT_RGB888);
+        if (s_shift_buf) {
+            s_shift_img = img(lv_obj_get_parent(dock), s_shift_buf);
+            lv_image_set_inner_align(s_shift_img, LV_IMAGE_ALIGN_TOP_LEFT);
+            lv_obj_set_size(s_shift_img, UI_W, UI_DOCK_H);
+            lv_image_set_offset_x(s_shift_img, -out);
+            lv_image_set_offset_y(s_shift_img, -out);
+            lv_obj_move_to_index(s_shift_img, lv_obj_get_index(dock));
+        }
+    }
+    if (!px) shift_end();
+    if (s_shift_img) lv_obj_set_y(s_shift_img, UI_H - UI_DOCK_H + px);
+    lv_obj_set_y(dock, s_shift_img ? UI_H * 2 : UI_H - UI_DOCK_H + px);
+    ui_statusbar_shift(px);
 }
 
 void ui_go_front(void)

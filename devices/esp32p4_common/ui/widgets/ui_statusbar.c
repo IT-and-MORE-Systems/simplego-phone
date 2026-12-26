@@ -32,6 +32,7 @@
 static const char *TAG = "UI_SBAR";
 
 #define SB_H        36
+#define SB_Y        (UI_H - UI_DOCK_H - SB_H)
 #define SB_MS       260             /* the slide, cubic-bezier(.32,.72,0,1) */
 #define FADE_MS     180             /* the cross-fade of two steps */
 #define MIN_MS      600             /* a text stays at least this long */
@@ -401,6 +402,11 @@ int32_t ui_statusbar_over(void)
     return s->bar && s->up ? SB_H : 0;
 }
 
+void ui_statusbar_shift(int px)
+{
+    if (s_sb.bar) lv_obj_set_y(s_sb.bar, SB_Y + px);
+}
+
 void ui_statusbar_front(void)
 {
     sb_t *s = &s_sb;
@@ -452,7 +458,7 @@ void ui_statusbar_init(lv_obj_t *screen, lv_obj_t *dock)
     s->tick_pts[2] = (lv_point_precise_t){ 12, 3.5f };
     lv_obj_t *bar = ui_box(screen);
     lv_obj_set_size(bar, UI_W, SB_H);
-    lv_obj_set_pos(bar, 0, UI_H - UI_DOCK_H - SB_H);
+    lv_obj_set_pos(bar, 0, SB_Y);
     lv_obj_set_style_bg_color(bar, lv_color_hex(C_BG), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_TOP, 0);

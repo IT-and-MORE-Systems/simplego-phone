@@ -41,6 +41,9 @@ int32_t ui_statusbar_over(void);
 /** The bar and the dock in front of the pages */
 void ui_statusbar_front(void);
 
+/** Apps 18: the bar down by px with the dock (ui_go_shift) */
+void ui_statusbar_shift(int px);
+
 /** ui_conv.c: the bar came or went, the open conversation lays out again */
 void ui_conv_status_bar_changed(void);
 

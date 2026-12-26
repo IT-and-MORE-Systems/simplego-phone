@@ -95,6 +95,10 @@ lv_obj_t *ui_go_dock(void);
  *  background, GO, its chevrons and the handles stay */
 void ui_go_lamp(bool on);
 
+/** Apps 18: the dock down by px with everything on it (an App's page parts for
+ *  its signal), the status bar with it; 0: in its place */
+void ui_go_shift(int px);
+
 /** The dock above everything else on the screen */
 void ui_go_front(void);
 
