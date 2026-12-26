@@ -134,7 +134,8 @@ What the parts guarantee, and what follows from it:
 | A changed message (edit, deletion, reaction, delivery status) | record `hr_XX`: the slot, the place and the record's new bytes; up to 3 KB in it, longer ones in `chat_XX.jnl` under a random key that stands only in the record | the record `hr_XX` |
 | A step of the ratchet, with its post-quantum part | record `rj_XX`: both parts in one | the record `rj_XX` |
 | An own message | the outbox: records `obm_XXYY` (the message) and `obx_XX` (the order) | the record `obx_XX` |
-| A cleared chat | record `clr_map`: which chats are being cleared | the record `clr_map` |
+| A cleared chat | record `clr_map`: which steps are still to be done for which chat; until its messages are gone the chat takes nothing new | the record `clr_map` |
+| A deleted contact | record `del_map`: whose local state still has to go | the stored contact list |
 | The Vault's index `files.bin`, the long names `files.nam`, the ledger `files.led` | `files.old`, `files.nmt`, `files.ldt`: the same content, sealed again; it ends with the first 32 bytes of the file it replaces and counts while they stand there or the file does not open | the helper's last write |
 | A changed note | `notes.sav`: the note's id, the first 32 bytes of its file, the new content | the helper's last write |
 | A deleted note | record `vlt_del`: its id | the record `vlt_del` |
@@ -142,6 +143,8 @@ What the parts guarantee, and what follows from it:
 - **Order of a received message:** the chat line is stored, then the ratchet's step, then the receipt goes to the contact, then the message is acknowledged to the relay. The relay keeps a message until then and delivers it again after a cut. A line remembers the relay's message id (`I` in its record), so a message that comes again is not stored twice. What cannot be stored is not acknowledged; it is asked for again after a pause. What cannot be decrypted is acknowledged and shows a line in the chat.
 - **Order of an own message:** outbox, line in the chat (waiting), sent, line says sent or failed, out of the outbox. A message whose line the card does not take is not sent before it does.
 - **What cannot be read in a chat file** (after a cut of an older firmware, or a damaged card) shows a line in the chat. A tail that does not read is set aside as `chat_XX.old`, not deleted; clearing the chat or deleting the contact destroys it.
+- **A file that fails again and again** (on clusters an old power cut freed, or on a bad sector) must not stop its contact. After four failures in a minute, what can be read of `chat_XX.bin` goes through `chat_XX.spr` to other clusters, and the chat says that something is missing.
+- **A record left behind** while an older firmware went on is not used: `rj_XX` names the `rat_XX` it follows, `hr_XX` what stood in its place and, when it moves messages, the length of the file.
 - **No helper keeps a deleted text.** The records are deleted when the change is done; with `hr_XX` goes the only key of `chat_XX.jnl`, which is removed as well. `notes.sav` is overwritten and removed, the index's helpers get the new content too. NVS keeps the sealed bytes of a deleted record until it reuses the page.
 - **The keys do not change:** history records stay under the chat's key, records under `K_rec`, notes and index under `K_file`.
 - **An older firmware** reads all files and records of the new one: it ignores the records it does not know, reads the history (it drops the relay's id when it rewrites a line), and opens `files.bin`, or `files.old` when that one is damaged, as it always did. Only when the firmware is changed back between a power cut and the next start does it see the half state the new one would have finished.
