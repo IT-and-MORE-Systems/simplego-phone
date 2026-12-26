@@ -113,11 +113,38 @@ On "=" with a candidate: derive `X` once, compute all four KEKs, try all four en
 
 ### Files on the SD card
 
-- Chat history and vault notes of every profile are in one directory, `/sdcard/simplego/data/`, under 8.3 names `hex(HMAC-SHA256(K_name, logical name))[0..8]` with the extension of the logical name (`.bin`, `.old`, `.tmp`).
-- As built: the briefing asks for "the profile's own directory whose name does not reveal the profile". Two directories would show that two profiles exist, so both profiles share one directory and each file name is keyed. The FAT volume has no long file names (8.3), so a name carries 32 bits of the hash; the logical names per profile are few (3 per contact slot plus the notes), so a collision is unlikely and is detected (the record does not decrypt).
-- History files keep their format (header, AES-256-GCM records under keys from `hist_mk`). Vault notes are `nonce (24) || XChaCha20-Poly1305(K_file, nonce, note, ad = file name)`.
+- Chat history and vault notes of every profile are in one directory, `/sdcard/simplego/data/`, under 8.3 names `hex(HMAC-SHA256(K_name, logical name))[0..8]` with the extension of the logical name (`.bin`, `.old`, `.tmp` and the helper files of the section below).
+- As built: the briefing asks for "the profile's own directory whose name does not reveal the profile". Two directories would show that two profiles exist, so both profiles share one directory and each file name is keyed. The FAT volume has no long file names (8.3), so a name carries 32 bits of the hash; the logical names per profile are few (5 per contact slot plus the notes), so a collision is unlikely and is detected (the record does not decrypt).
+- History files keep their format (header, AES-256-GCM records under keys from `hist_mk`). Vault notes are `nonce (24) || XChaCha20-Poly1305(K_file, nonce, note, ad = file name)`. Deleting a note or a chat file overwrites its first sector (the nonce, or the salt of the file's key), of a file up to 16 KB all of it, and removes it.
 - Received files and the Vault's files are in the same directory, each one a stream of 4 KB blocks (XChaCha20-Poly1305) under a key of its own, derived from the PMK and the file's random id.
-- Deleting such a file (Phone 34) overwrites its first block with random bytes, waits until the card has them, and removes the file. The first block holds the stream's random header; the stream's key is derived from it and it is part of every nonce, so the blocks that stay behind cannot be decrypted, not even with the profile's key. Overwriting has a limit: an SD card writes to new cells and may keep an old copy of any block, the first one included. Against someone who reads the card's chips, a deleted file is protected by the encryption, not by the overwriting. The index says that a file goes before the file is touched, so a power cut leaves it whole and listed, or gone after the next unlock.
+- Deleting such a file (Phone 34) overwrites its first block with random bytes, waits until the card has them, and removes the file. The first block holds the stream's random header; the stream's key is derived from it and it is part of every nonce, so the blocks that stay behind cannot be decrypted, not even with the profile's key. Overwriting has a limit: an SD card writes to new cells and may keep an old copy of any block, the first one included. Against someone who reads the card's chips, a deleted file is protected by the encryption, not by the overwriting. The index says that a file goes before the file is touched, so a power cut leaves it whole and listed, or gone after the next unlock. If the card does not take the overwriting, the file stays listed as going and is tried again (Phone 38).
+
+### After a power cut (Phone 38)
+
+What a contact sent and what the user wrote must survive a power cut at any moment and an error of any write. The host test `test_power_cut` takes the power away at every single write of every operation below and checks the result ([tests/host/README.md](../../tests/host/README.md)).
+
+What the parts guarantee, and what follows from it:
+
+- **A profile record in NVS is written whole or not at all.** So every change that touches more than one place has one record whose write decides: before it the old state counts, after it the new one, and the next start finishes what is missing.
+- **A file on the card is not.** FatFs writes the size of a file last, overwrites in place without a second copy, and renames in two steps. A cut between those two left two names on the same clusters; deleting one freed them under the other, and the next file was written over it. So **nothing is renamed any more**: the new content goes whole into a helper file first and is then written in place. (Two names an older firmware left are parted at the first use.)
+
+| What | Helper, all of it encrypted | What decides |
+|---|---|---|
+| A new message in a chat, `chat_XX.bin` | none: it is written behind the last one, and the file's size counts it. The number in the header is only a hint | the file's size |
+| A changed message (edit, deletion, reaction, delivery status) | record `hr_XX`: the slot, the place and the record's new bytes; up to 3 KB in it, longer ones in `chat_XX.jnl` under a random key that stands only in the record | the record `hr_XX` |
+| A step of the ratchet, with its post-quantum part | record `rj_XX`: both parts in one | the record `rj_XX` |
+| An own message | the outbox: records `obm_XXYY` (the message) and `obx_XX` (the order) | the record `obx_XX` |
+| A cleared chat | record `clr_map`: which chats are being cleared | the record `clr_map` |
+| The Vault's index `files.bin`, the long names `files.nam`, the ledger `files.led` | `files.old`, `files.nmt`, `files.ldt`: the same content, sealed again; it ends with the first 32 bytes of the file it replaces and counts while they stand there or the file does not open | the helper's last write |
+| A changed note | `notes.sav`: the note's id, the first 32 bytes of its file, the new content | the helper's last write |
+| A deleted note | record `vlt_del`: its id | the record `vlt_del` |
+
+- **Order of a received message:** the chat line is stored, then the ratchet's step, then the receipt goes to the contact, then the message is acknowledged to the relay. The relay keeps a message until then and delivers it again after a cut. A line remembers the relay's message id (`I` in its record), so a message that comes again is not stored twice. What cannot be stored is not acknowledged; it is asked for again after a pause. What cannot be decrypted is acknowledged and shows a line in the chat.
+- **Order of an own message:** outbox, line in the chat (waiting), sent, line says sent or failed, out of the outbox. A message whose line the card does not take is not sent before it does.
+- **What cannot be read in a chat file** (after a cut of an older firmware, or a damaged card) shows a line in the chat. A tail that does not read is set aside as `chat_XX.old`, not deleted; clearing the chat or deleting the contact destroys it.
+- **No helper keeps a deleted text.** The records are deleted when the change is done; with `hr_XX` goes the only key of `chat_XX.jnl`, which is removed as well. `notes.sav` is overwritten and removed, the index's helpers get the new content too. NVS keeps the sealed bytes of a deleted record until it reuses the page.
+- **The keys do not change:** history records stay under the chat's key, records under `K_rec`, notes and index under `K_file`.
+- **An older firmware** reads all files and records of the new one: it ignores the records it does not know, reads the history (it drops the relay's id when it rewrites a line), and opens `files.bin`, or `files.old` when that one is damaged, as it always did. Only when the firmware is changed back between a power cut and the next start does it see the half state the new one would have finished.
 
 ## 8. Calculator, emergency calculation, erase
 
