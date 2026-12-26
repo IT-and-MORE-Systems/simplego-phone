@@ -40,13 +40,13 @@ FILES(incognito_1) FILES(incognito_2)
 FILES(tor_1) FILES(tor_2)
 #endif
 #if CONFIG_SIMPLEGO_APP_SOS_LIGHT
-FILES(sos_1) FILES(sos_2) FILES(sos_3)
+FILES(sos_1) FILES(sos_2) FILES(sos_3) FILES(sos_4)
 #endif
 #if CONFIG_SIMPLEGO_APP_TRADECRAFT
 FILES(tradecraft_1) FILES(tradecraft_2) FILES(tradecraft_3)
 #endif
 
-#define PER_APP 3
+#define PER_APP 4
 static const struct {
     int n;
     jpg_t p[PER_APP][2][2];             /* English, German; the page's size, large */
@@ -57,7 +57,7 @@ static const struct {
     [UI_APP_TOR] = { 2, { BOTH(tor_1), BOTH(tor_2) } },
 #endif
 #if CONFIG_SIMPLEGO_APP_SOS_LIGHT
-    [UI_APP_SOS] = { 3, { BOTH(sos_1), BOTH(sos_2), BOTH(sos_3) } },
+    [UI_APP_SOS] = { 4, { BOTH(sos_1), BOTH(sos_2), BOTH(sos_3), BOTH(sos_4) } },
 #endif
 #if CONFIG_SIMPLEGO_APP_TRADECRAFT
     [UI_APP_TRADECRAFT] = { 3, { BOTH(tradecraft_1), BOTH(tradecraft_2), BOTH(tradecraft_3) } },
