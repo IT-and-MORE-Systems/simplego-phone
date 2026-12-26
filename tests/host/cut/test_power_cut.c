@@ -606,7 +606,11 @@ static void look_card(void)
 static bool text_may_be_there(void)
 {
     /* the old text is still the message's, or the note was not deleted */
-    for (int i = 0; i < T->s1.n; i++) if (strstr(T->s1.l[i].head, T->c->gone)) return true;
+    for (int i = 0; i < T->s1.n; i++) {
+        if (strstr(T->s1.l[i].head, T->c->gone)) return true;
+        /* a chat that was not cleared: the line may stand above the ones loaded */
+        if (T->c->rule == ALL_OR_NONE && find_line(&T->base, &T->s1.l[i], 0) >= 0) return true;
+    }
     if (!T->c->vault || !note_listed(T->note)) return false;
     static char tx[SG_NOTE_TEXT_MAX];
     return sg_vault_read(T->note, NULL, 0, tx, sizeof(tx), NULL) == 0 && strstr(tx, T->c->gone);
