@@ -261,7 +261,6 @@ void contact_delete_load(void)
     size_t n = 0;
     if (smp_storage_load_blob(DEL_KEY, map, sizeof(map), &n) != ESP_OK || n != sizeof(map)) return;
     for (int i = 0; i < MAX_CONTACTS; i++) s_dying[i] = (map[i / 8] >> (i % 8)) & 1 ? DYING_READY : DYING_NO;
-    contact_delete_pending();
 }
 
 void contact_delete_local_state(int idx)

@@ -33,7 +33,7 @@ void contact_delete_local_state(int idx);
  *  cut in between is made up for at the next start (contact_delete_load). */
 void contact_delete_later(int idx);
 void contact_delete_pending(void);  /* App Task, once per turn */
-void contact_delete_load(void);     /* after a start, with contacts_db, before the chats are read */
+void contact_delete_load(void);     /* after a start; the App Task's first turn does it */
 bool contact_slot_dying(int idx);
 
 /** Set true before calling add_contact from PSRAM-stack tasks.

@@ -2433,8 +2433,8 @@ static void timed_tick(void)
 
 void sg_timed_boot_run(void)
 {
-    contact_delete_load();   /* Phone 38: a deleted contact, or a cleared chat, */
-    chat_local_finish();     /* that a power cut left half */
+    contact_delete_load();   /* Phone 38: what a power cut left half: a deleted contact */
+    chat_local_finish();     /* (the App Task goes on with it), a cleared chat */
     int n = timed_run(sg_wall_now(), NULL);
     if (n) ESP_LOGI(TAG_APP, "%d disappearing message(s) were overdue: gone before the chat list", n);
 }
