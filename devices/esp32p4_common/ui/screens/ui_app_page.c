@@ -1,6 +1,7 @@
 /**
  * SimpleGo - ui_app_page.c
- * Apps 16: an App's own page (ui_app_page.h, SDK 2)
+ * Apps 16: an App's own page (ui_app_page.h); Apps 18: the lamp with nothing
+ * on it, the Dock out of the way (SDK 3)
  *
  * The signal's light is the backlight: the screen stays white and the
  * backlight switches it, so an edge is exact (an esp_timer at the time the
@@ -11,6 +12,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "ui_app_page.h"
+#include "ui_app_px.h"
 #include "ui_screens.h"
 #include "../ui_apps.h"
 #include "../ui_dock.h"
@@ -24,6 +26,7 @@
 #include "p4_apps.h"
 #include "p4_board.h"
 #include "sg_apphost.h"
+#include "sg_image.h"
 #include "simplego_core.h"
 
 #include <stdio.h>
@@ -52,9 +55,13 @@ typedef struct {
     sg_app_page_host_t host;
     lv_obj_t *app;              /* the App's parent */
     lv_obj_t *strip;            /* white under it while the screen is a lamp */
+    lv_obj_t *cover;            /* SDK 3: the lamp over everything; clear while the Dock moves */
     lv_obj_t *kb, *kb_ta;
     lv_timer_t *tick;
     bool full, awake, wifi, bg;
+    bool bare;                  /* full: with nothing on it (lamp) */
+    bool every;                 /* every_frame() is on */
+    int shift;                  /* the Dock is down by this */
     uint8_t light_pct;          /* the lamp's brightness */
     sg_app_page_why_t why;
 } pg_t;
@@ -366,44 +373,184 @@ static sg_app_err_t h_hold_background(void *ctx)
     return SG_APP_OK;
 }
 
+/* ---- over everything (SDK 3): the lamp with nothing on it, and no touch for
+ * a Dock that is not in its place ---- */
+
+static void cover_touch(lv_event_t *e)
+{
+    pg_t *c = pg_of(lv_event_get_user_data(e));
+    if (!c || !c->state || !c->full || !c->bare) return;
+    c->ops->touch(c->state, h_now_ms(NULL), c->hctx);
+    /* the touch that ended the signal does nothing more */
+    c = pg_of(lv_event_get_user_data(e));
+    if (!c || !c->full) lv_indev_wait_release(lv_indev_active());
+}
+
+static void cover_sync(pg_t *c, void *ctx)
+{
+    bool lamp = c->full && c->bare;
+    if (!c->cover) {
+        if (!lamp && !c->shift) return;
+        c->cover = ui_box(lv_layer_sys());      /* over the notes and dialogs too */
+        lv_obj_set_style_bg_color(c->cover, lv_color_hex(C_WHITE), 0);
+        lv_obj_set_clickable(c->cover, true);
+        lv_obj_add_event_cb(c->cover, cover_touch, LV_EVENT_PRESSED, ctx);
+    }
+    lv_obj_set_style_bg_opa(c->cover, lamp ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_pos(c->cover, 0, lamp ? 0 : SG_APP_PAGE_H);
+    lv_obj_set_size(c->cover, UI_W, lamp ? UI_H : UI_H - SG_APP_PAGE_H);
+    lv_obj_set_hidden(c->cover, !lamp && !c->shift);
+    if (lamp) lv_obj_move_foreground(c->cover);
+}
+
+static void full_on(void *ctx, bool bare)
+{
+    pg_t *c = pg_of(ctx);
+    kb_drop(c);
+    /* dark first: the white screen is drawn behind it, the App's first
+     * light() shows it exactly on time */
+    xSemaphoreTake(s_light_mu, portMAX_DELAY);
+    pending_drop();
+    s_li.lamp = true;
+    s_li.on = true;
+    s_li.last_on_us = 0;
+    s_li.pct = c->light_pct ? c->light_pct : (uint8_t)ui_brightness();
+    sw_start();
+    apply(false, -1);
+    xSemaphoreGive(s_light_mu);
+    c->full = true;
+    c->bare = bare;
+    if (bare) {
+        cover_sync(c, ctx);
+        ui_bg_freeze(true);
+    } else {
+        lv_obj_remove_flag(c->strip, LV_OBJ_FLAG_HIDDEN);
+        ui_go_lamp(true);
+        ui_statusbar_front();           /* hidden while ui_app_page_full() */
+    }
+    lv_refr_now(NULL);
+}
+
+static void full_off(void *ctx)
+{
+    pg_t *c = pg_of(ctx);
+    xSemaphoreTake(s_light_mu, portMAX_DELAY);
+    pending_drop();
+    apply(false, -1);               /* dark while the page is drawn again */
+    s_li.lamp = false;
+    xSemaphoreGive(s_light_mu);
+    c->full = false;
+    if (c->bare) {
+        cover_sync(c, ctx);
+        ui_bg_freeze(false);
+    } else {
+        lv_obj_add_flag(c->strip, LV_OBJ_FLAG_HIDDEN);
+        ui_go_lamp(false);
+    }
+    if (c->why != SG_APP_PAGE_LOCK) {
+        lv_refr_now(NULL);
+        p4_backlight_set(ui_brightness());
+    }
+    ui_app_page_light_report();
+}
+
 static void h_full_screen(void *ctx, bool on)
 {
     pg_t *c = pg_of(ctx);
     if (!c || c->full == on) return;
-    if (on) {
-        kb_drop(c);
-        if (!light_init()) return;
-        /* dark first: the white screen is drawn behind it, the App's first
-         * light() shows it exactly on time */
-        xSemaphoreTake(s_light_mu, portMAX_DELAY);
-        pending_drop();
-        s_li.lamp = true;
-        s_li.on = true;
-        s_li.last_on_us = 0;
-        s_li.pct = c->light_pct ? c->light_pct : (uint8_t)ui_brightness();
-        sw_start();
-        apply(false, -1);
-        xSemaphoreGive(s_light_mu);
-        c->full = true;
-        lv_obj_remove_flag(c->strip, LV_OBJ_FLAG_HIDDEN);
-        ui_go_lamp(true);
-        ui_statusbar_front();           /* hidden while ui_app_page_full() */
-        lv_refr_now(NULL);
-    } else {
-        xSemaphoreTake(s_light_mu, portMAX_DELAY);
-        pending_drop();
-        apply(false, -1);               /* dark while the page is drawn again */
-        s_li.lamp = false;
-        xSemaphoreGive(s_light_mu);
-        c->full = false;
-        lv_obj_add_flag(c->strip, LV_OBJ_FLAG_HIDDEN);
-        ui_go_lamp(false);
-        if (c->why != SG_APP_PAGE_LOCK) {
-            lv_refr_now(NULL);
-            p4_backlight_set(ui_brightness());
-        }
-        ui_app_page_light_report();
+    if (!on) full_off(ctx);
+    else if (light_init()) full_on(ctx, false);
+}
+
+static bool h_lamp(void *ctx, bool on)
+{
+    pg_t *c = pg_of(ctx);
+    if (!c || (on && !c->ops->touch)) return false;
+    if (c->full == on) return !on || c->bare;
+    if (!on) full_off(ctx);
+    else if (light_init()) full_on(ctx, true);
+    return c->full == on;
+}
+
+static void h_dock_shift(void *ctx, int px)
+{
+    pg_t *c = pg_of(ctx);
+    if (!c) return;
+    px = LV_CLAMP(0, px, SG_APP_DOCK_AWAY);
+    if (px == c->shift) return;
+    bool from_place = c->shift == 0, to_place = px == 0;
+    c->shift = px;
+    if (from_place || to_place) {
+        lv_obj_set_height(c->app, to_place ? SG_APP_PAGE_H : UI_H);
+        cover_sync(c, ctx);
     }
+    ui_go_shift(px);
+}
+
+static bool h_pixels(void *ctx, const sg_app_pixels_t *job)
+{
+    return pg_of(ctx) && ui_app_px(job);
+}
+
+/* ---- test builds: how a movement ran, from every_frame(true) to (false) ---- */
+
+#if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+static uint32_t s_mv_f0;
+static int64_t s_mv_t0;
+
+static void moves_start(void)
+{
+    ui_fps_start();
+    ui_fps_gap_reset();
+    s_mv_f0 = ui_fps_frames();
+    s_mv_t0 = esp_timer_get_time();
+}
+
+static void moves_report(void)
+{
+    uint32_t gap, late, f = ui_fps_frames() - s_mv_f0;
+    int64_t ms = (esp_timer_get_time() - s_mv_t0) / 1000;
+    ui_fps_gap_get(&gap, &late);
+    ui_fps_stop();
+    uint32_t jobs, us;
+    ui_app_px_stats(&jobs, &us);
+    if (ms < 100) return;
+    ESP_LOGI(TAG, "MOVED %lu frames in %lld ms (%lld a second), longest gap %lu us, %lu later than 25 ms, %lu pixel jobs in %lu us a frame",
+             (unsigned long)f, (long long)ms, (long long)(f * 1000 / ms), (unsigned long)gap, (unsigned long)late,
+             (unsigned long)jobs, (unsigned long)(f ? us / f : 0));
+}
+#else
+static void moves_start(void)
+{
+}
+
+static void moves_report(void)
+{
+}
+#endif
+
+static void h_every_frame(void *ctx, bool on)
+{
+    pg_t *c = pg_of(ctx);
+    if (!c || c->every == on) return;
+    c->every = on;
+    ui_nav_every_frame(on);
+    if (on) moves_start();
+    else moves_report();
+}
+
+static bool h_picture(void *ctx, const void *jpeg, size_t len, uint16_t w, uint16_t h, uint8_t *out)
+{
+    if (!pg_of(ctx) || !jpeg || !out || !w || !h) return false;
+    sg_image_t img;
+    int64_t t0 = esp_timer_get_time();
+    if (sg_image_decode(jpeg, len, w, h, SG_IMAGE_FIT, SG_IMAGE_BGR888, &img) != SG_IMAGE_OK) return false;
+    bool ok = img.width == w && img.height == h && img.src_width == w && img.src_height == h;
+    /* a copy: the decoder's memory belongs to the profile and goes at a lock */
+    for (int y = 0; ok && y < h; y++) memcpy(out + (size_t)y * w * 3, img.pixels + (size_t)y * img.stride, (size_t)w * 3);
+    sg_image_free(&img);
+    ESP_LOGI(TAG, "picture %u x %u: %lld ms", w, h, (long long)((esp_timer_get_time() - t0) / 1000));
+    return ok;
 }
 
 static void h_light(void *ctx, bool on)
@@ -434,7 +581,7 @@ static sg_app_err_t h_release(void *ctx)
 {
     pg_t *c = pg_of(ctx);
     if (!c) return SG_APP_OK;
-    if (c->full) h_full_screen(ctx, false);
+    if (c->full) full_off(ctx);
     if (c->wifi) ui_dock_wifi_hold(false);
     c->wifi = false;
     if (c->bg) {
@@ -462,6 +609,11 @@ static void close_app(ui_page_t *p)
     kb_drop(c);
     if (c->ops->close) c->ops->close(st, c->why, c->hctx);
     h_release(p);                       /* whatever it did not give back */
+    h_dock_shift(p, 0);
+    h_every_frame(p, false);
+    ui_app_px_close();
+    if (c->cover) lv_obj_delete(c->cover);
+    c->cover = NULL;
     s_open = NULL;
     ESP_LOGI(TAG, "%s: page closed (%s)", c->d->id, c->why == SG_APP_PAGE_LOCK ? "lock" : "closed");  // log-ok: an App ID
 }
@@ -514,6 +666,8 @@ static void build(ui_page_t *p)
         .app_offered = h_app_offered, .app_open = h_app_open, .keep_awake = h_keep_awake,
         .set_backlight = h_set_backlight, .pause_wifi = h_pause_wifi, .hold_background = h_hold_background,
         .release = h_release, .full_screen = h_full_screen, .light = h_light, .light_at = h_light_at,
+        .lamp = h_lamp, .dock_shift = h_dock_shift, .every_frame = h_every_frame, .picture = h_picture,
+        .pixels = h_pixels,
     };
     if (s_open && s_open != p) close_app(s_open);       /* one App open at a time */
     s_open = p;
@@ -605,7 +759,8 @@ ui_app_lock_t ui_app_page_lock(void)
 
 bool ui_app_page_full(void)
 {
-    return s_open && ((const pg_t *)s_open->ctx)->full;
+    const pg_t *c = s_open ? s_open->ctx : NULL;
+    return c && (c->full || c->shift);
 }
 
 static pg_t *top_pg(void)

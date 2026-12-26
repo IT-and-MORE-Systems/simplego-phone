@@ -18,6 +18,8 @@
  *  - conflicts: the Apps it cannot run beside, and why, in plain words;
  *  - a page of its own (SDK 2, hook SG_HOOK_PAGE): an LVGL parent above the
  *    host's Dock, GO's events, and what the host does for it (sg_app_page_host_t);
+ *    since SDK 3 also the screen as a lamp with nothing on it, the Dock out of
+ *    the way, pictures and frames at the display's rate;
  *  - the remove warning: what Remove deletes;
  *  - the deactivate policy.
  *
@@ -41,8 +43,18 @@ extern "C" {
 #endif
 
 /** This header's version; a descriptor built against another major version
- *  is refused by the host */
-#define SG_APP_SDK_VERSION  2
+ *  is refused by the host.
+ *
+ *  An App written for SDK 2 builds with SDK 3 as it is: everything of it is
+ *  there and does the same, what is new stands at the end of the structures.
+ *  An App that needs a version says so where it includes this header, so that
+ *  an older Phone's build ends with a clear message:
+ *
+ *      #if SG_APP_SDK_VERSION < 3
+ *      #error "This App needs the Phone's App SDK 3 (sg_app.h)"
+ *      #endif
+ */
+#define SG_APP_SDK_VERSION  3
 
 /* ======================================================================
  * results
@@ -221,6 +233,9 @@ typedef struct {
 
 #define SG_APP_PAGE_W   480
 #define SG_APP_PAGE_H   708
+/** SDK 3: the whole screen's height, and how far the Dock goes to be gone */
+#define SG_APP_SCREEN_H     800
+#define SG_APP_DOCK_AWAY    110
 
 struct _lv_obj_t;                   /* LVGL's lv_obj_t */
 
@@ -246,6 +261,37 @@ typedef enum {
 /** ops.flags: GO's hold on this page belongs to the App (otherwise the host's
  *  hold, the security centre, stays) */
 #define SG_APP_PAGE_GO_HOLD     0x01u
+
+/** SDK 3: a job for the Phone's pixel engine (pixels()): a part of a picture
+ *  into a buffer, some 50 pixels a microsecond, four times as fast as the
+ *  processor reaches the memory. Pictures and buffers are RGB888 as LVGL has
+ *  it, their rows follow each other without a gap. */
+typedef struct {
+    const void *px;                 /* NULL: no picture, the place is filled with `colour` */
+    uint16_t w, h;
+} sg_app_pic_t;
+
+typedef struct {
+    sg_app_pic_t from;
+    uint16_t x, y, w, h;            /* the part of it */
+    /* over it, mix of 255: the same part of another picture of the same
+     * size, or a colour (0xRRGGBB) if there is none */
+    sg_app_pic_t over;
+    uint32_t colour;
+    uint8_t mix;
+    uint8_t scale16;                /* 0 or 16: as large as it is, else larger, in 1/16; then without `mix` */
+    /* external RAM: LVGL's buffer in a draw event, or one of the App's that
+     * begins on, and is a multiple of, 128 bytes (to_w * to_h * 3) */
+    void *to;
+    uint16_t to_w, to_h, to_x, to_y;
+    /* nothing else draws now in the rows of `to` just above and below: the
+     * engine does all of the job, else the processor does up to three rows
+     * at either end. Needed for a scaled one. */
+    bool alone;
+    /* do not wait for it: nobody touches these rows of `to` until
+     * pixels(ctx, NULL) has waited for all that was put off */
+    bool later;
+} sg_app_pixels_t;
 
 /** What the host does for an open page. ctx is handed back to every call.
  *  The pointer stays valid until close() returns. */
@@ -278,6 +324,29 @@ typedef struct {
     void (*full_screen)(void *ctx, bool on);
     void (*light)(void *ctx, bool on);
     void (*light_at)(void *ctx, uint32_t t_ms, bool on);
+
+    /* ---- SDK 3 ---- */
+
+    /* The whole screen as a lamp and nothing else: no GO, no handles, no
+     * status bar, no note of the host over it. Dark until light(true), switched
+     * by light() and light_at() as full_screen() is. Every touch anywhere goes
+     * to ops.touch, which the App must have (false without it: such a lamp
+     * could not be ended). lamp(false), or release(), shows the screen again
+     * as it was, the Dock with its open side, its menu and its state. */
+    bool (*lamp)(void *ctx, bool on);
+    /* The Dock down by px, 0: in its place, SG_APP_DOCK_AWAY: out of the
+     * screen. While it is not in its place it takes no touch, and the App's
+     * parent is SG_APP_SCREEN_H high. release() brings it back. */
+    void (*dock_shift)(void *ctx, int px);
+    /* Something of the App moves: a frame at each refresh of the display
+     * instead of LVGL's own period. Off again when it stands. */
+    void (*every_frame)(void *ctx, bool on);
+    /* A JPEG of exactly w x h pixels into out: LVGL's RGB888, rows of w * 3
+     * bytes. It takes some ten ms: before a movement, not in one. */
+    bool (*picture)(void *ctx, const void *jpeg, size_t len, uint16_t w, uint16_t h, uint8_t *out);
+    /* A job for the pixel engine; NULL: wait for those put off. False: it was
+     * not done, the App does it itself. */
+    bool (*pixels)(void *ctx, const sg_app_pixels_t *job);
 } sg_app_page_host_t;
 
 /** page: the App's page. open returns the page's state (NULL: it cannot be
@@ -291,6 +360,8 @@ typedef struct {
     void (*close)(void *state, sg_app_page_why_t why, void *ctx);
     bool (*go)(void *state, sg_app_go_t ev, void *ctx);
     bool (*back)(void *state, void *ctx);
+    /* SDK 3: a finger was set down on the lamp (lamp()), at t_ms of now_ms */
+    void (*touch)(void *state, uint32_t t_ms, void *ctx);
 } sg_hook_page_ops_t;
 
 /* lock_surface, lock_unlock_path, lock_hint, boot_entry and radio_claim are
