@@ -50,9 +50,10 @@ if(IDF_TARGET STREQUAL "esp32p4" AND _sg_defaults MATCHES "sdkconfig\\.defaults\
     idf_build_set_property(SIMPLEGO_TOR 1)
 endif()
 
-# Apps 16: the fonts of the host that are the same as an App component's own
-# (the same Inter file, size, characters and converter options): the App
-# then links these instead of a second copy.
+# Apps 16: the host's Inter fonts an App component may link instead of its
+# own copies (the same file, size and characters, but fewer kerning pairs:
+# lines can get a few pixels wider). SOS Light uses them, its pages look the
+# same; Tradecraft brings its own, a line wrapped with these.
 if(IDF_TARGET STREQUAL "esp32p4")
     idf_build_set_property(SG_APP_HOST_FONTS
         "inter_400_13;inter_400_14;inter_400_15;inter_400_17;inter_400_18;inter_400_20;inter_500_14;inter_500_15;inter_500_17;inter_500_21;inter_600_14;inter_600_17")

@@ -61,6 +61,6 @@ dependencies:
     rules:
       - if: "target == esp32p4"
   simplego-app-tradecraft:
-    override_path: "../../simplego-app-tradecraft"  # commit 38f4c953ec195d79842362cb7041b4eecb4a6e14
+    override_path: "../../simplego-app-tradecraft"  # commit 9b82ae5e99027eeb7646ac2285cf6ab3a7f86379
     rules:
       - if: "target == esp32p4"
