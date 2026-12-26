@@ -39,6 +39,12 @@ FILES(incognito_1) FILES(incognito_2)
 #if CONFIG_SIMPLEGO_TOR_PLATFORM
 FILES(tor_1) FILES(tor_2)
 #endif
+#if CONFIG_SIMPLEGO_APP_SOS_LIGHT
+FILES(sos_1) FILES(sos_2) FILES(sos_3)
+#endif
+#if CONFIG_SIMPLEGO_APP_TRADECRAFT
+FILES(tradecraft_1) FILES(tradecraft_2) FILES(tradecraft_3)
+#endif
 
 #define PER_APP 3
 static const struct {
@@ -49,6 +55,12 @@ static const struct {
     [UI_APP_INCOGNITO] = { 2, { BOTH(incognito_1), BOTH(incognito_2) } },
 #if CONFIG_SIMPLEGO_TOR_PLATFORM
     [UI_APP_TOR] = { 2, { BOTH(tor_1), BOTH(tor_2) } },
+#endif
+#if CONFIG_SIMPLEGO_APP_SOS_LIGHT
+    [UI_APP_SOS] = { 3, { BOTH(sos_1), BOTH(sos_2), BOTH(sos_3) } },
+#endif
+#if CONFIG_SIMPLEGO_APP_TRADECRAFT
+    [UI_APP_TRADECRAFT] = { 3, { BOTH(tradecraft_1), BOTH(tradecraft_2), BOTH(tradecraft_3) } },
 #endif
 };
 

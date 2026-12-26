@@ -20,6 +20,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "ui_go.h"
+#include "screens/ui_app_page.h"
 #include "theme/ui_theme.h"
 #include "ui_strings.h"
 #include "ui_spring.h"
@@ -104,6 +105,8 @@ typedef struct {
     lv_timer_t *tap_wait;       /* a tap waits DOUBLE_MS for a second one */
     lv_timer_t *hold_wait;      /* a press in a conversation: the hold */
     bool held;                  /* this press was a hold: its release is no tap */
+    bool used;                  /* Apps 16: this press was the App page's */
+    bool tap_used;              /* and the waiting tap with it */
     ui_go_look_t look;
     const lv_image_dsc_t *glow_src[3];  /* the glow drawn */
     bool glow_off;              /* no glow (a conversation) */
@@ -1083,6 +1086,7 @@ static void fire(ui_go_gesture_t gesture, int x, int y)
 static uint32_t hold_ms(void)
 {
     if (s_go.mode == UI_GO_CHAT) return HOLD_MS;
+    if (s_go.mode == UI_GO_HOME && ui_app_page_hold_claimed()) return 0;    /* Apps 16: the App's */
     ui_page_t *top = ui_nav_top();
     return s_go.mode == UI_GO_HOME && top && top->def->go_hold ? HOLD_PAGE_MS : 0;
 }
@@ -1107,6 +1111,7 @@ static void btn_event(lv_event_t *e)
         g->held = false;
         go_apply();
         scale_to(rest_scale() * 92 / 100);      /* 0.92 (template release 1) */
+        g->used = ui_app_page_go(SG_APP_GO_DOWN);
         uint32_t hold = hold_ms();
         if (hold) {
             lv_timer_set_period(g->hold_wait, ui_ms(hold));
@@ -1121,6 +1126,8 @@ static void btn_event(lv_event_t *e)
             g->axis = abs(dx) > abs(dy) ? 'x' : 'y';
             g->dragging = true;
             lv_timer_pause(g->hold_wait);
+            ui_app_page_go(SG_APP_GO_CANCEL);       /* a drag is no App press */
+            g->used = false;
             if (g->axis == 'x') {
                 /* template release 1: GO keeps its press scale (0.92) while it opens */
                 open_stop();
@@ -1181,6 +1188,9 @@ static void btn_event(lv_event_t *e)
                 chev_fade(true);
             }
         }
+        /* Apps 16: the App page hears the release, or that the press ended otherwise */
+        if (code == LV_EVENT_PRESS_LOST || held) ui_app_page_go(SG_APP_GO_CANCEL);
+        else if (!was_drag && ui_app_page_go(SG_APP_GO_UP)) g->used = true;
         if (code == LV_EVENT_PRESS_LOST || held) return;
         if (was_drag) {
             if (axis == 'y' && dy > DOWN_FIRE) fire(UI_GO_DOWN, UI_GO_CX, UI_GO_CY);
@@ -1200,6 +1210,7 @@ static void btn_event(lv_event_t *e)
             return;
         }
         g->last_tap = now;
+        g->tap_used = g->used;
         lv_timer_set_period(g->tap_wait, ui_ms(DOUBLE_MS));
         lv_timer_reset(g->tap_wait);
         lv_timer_resume(g->tap_wait);
@@ -1224,6 +1235,7 @@ static void tap_wait_cb(lv_timer_t *t)
     lv_timer_pause(t);
     if (!s_go.last_tap) return;
     s_go.last_tap = 0;
+    if (s_go.tap_used) return;          /* the App used that press: a second one still locks */
     fire(UI_GO_TAP, UI_GO_CX, UI_GO_CY);
 }
 
@@ -1470,6 +1482,17 @@ ui_go_mode_t ui_go_mode(void)
 lv_obj_t *ui_go_dock(void)
 {
     return s_go.dock;
+}
+
+void ui_go_lamp(bool on)
+{
+    go_t *g = &s_go;
+    if (!g->dock) return;
+    lv_obj_set_style_bg_opa(g->dock, on ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(g->dock, on ? 0 : 1, 0);
+    ui_bg_dock_hide(on);
+    ui_bg_freeze(on);
+    lv_obj_invalidate(g->dock);
 }
 
 void ui_go_front(void)

@@ -43,6 +43,10 @@ extern const sg_app_desc_t p4_app_incognito;
 #define P4_APP_VAULT_ID     "simplego.vault"
 #define P4_APP_TOR_ID       "simplego.tor"
 #define P4_APP_INCOGNITO_ID "simplego.incognito"
+#define P4_APP_SOS_ID       "simplego.sos_light"
+#define P4_APP_TRADECRAFT_ID "simplego.tradecraft"
+/** All Apps a build can carry (ui_app_t; some may be left out of it) */
+#define P4_APPS_ALL         5
 
 /** Once, before the first profile opens: the port, the Apps, the host's
  *  quick functions and its side of every hook type */
@@ -56,9 +60,10 @@ void p4_apps_close(sg_lock_state_t why);
 /** Standby (LVGL task) */
 void p4_apps_lock_state(sg_lock_state_t s);
 
-/* ---- the profile's record of the Vault and Incognito (Phone 22) ---- */
+/* ---- the profile's record of the Vault and Incognito (Phone 22), and of
+ * the Apps with pages (Apps 16, a record of its own) ---- */
 
-/** The Apps page's order: n entries of 0 Vault, 1 Tor, 2 Incognito */
+/** The Apps page's order: P4_APPS_ALL entries (ui_app_t's values) */
 const uint8_t *p4_apps_order(void);
 /** Move an App to the top of the order (stored) */
 void p4_apps_order_first(uint8_t app);
@@ -83,6 +88,9 @@ void p4_apps_test_lab_show(bool on);
 bool p4_apps_test_lab_shown(void);
 /** Tests: one line per App (state, hooks, services) and the ledger */
 void p4_apps_test_report(void);
+
+/** The record key of an App's settings (SDK 2): "app_" and the ID's name */
+void p4_apps_settings_key(const sg_app_desc_t *d, char out[16]);
 
 /* used by the descriptors' files */
 bool p4_apps_wipe_should_fail(const char *id);

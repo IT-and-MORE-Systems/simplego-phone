@@ -149,6 +149,18 @@ static void port_release(int h)
 }
 
 static int s_host_erased;
+static int s_settings_wipes, s_settings_fail;
+
+static sg_app_err_t port_settings_wipe(const sg_app_desc_t *d)
+{
+    (void)d;
+    s_settings_wipes++;
+    if (s_settings_fail > 0) {
+        s_settings_fail--;
+        return SG_APP_E_FAIL;
+    }
+    return SG_APP_OK;
+}
 static sg_app_err_t port_host_erase(void)
 {
     s_host_erased++;
@@ -184,6 +196,7 @@ static const sg_apphost_port_t PORT = {
     .grant = port_grant,
     .release = port_release,
     .host_erase = port_host_erase,
+    .settings_wipe = port_settings_wipe,
     .dock_load = port_dock_load,
     .dock_save = port_dock_save,
 };
@@ -219,7 +232,7 @@ typedef struct {
     int running;
 } counter_t;
 
-static counter_t c_vault, c_tor, c_inc, c_fail, c_bt, c_conf;
+static counter_t c_vault, c_tor, c_inc, c_fail, c_bt, c_conf, c_page;
 static char s_order[256];
 
 /* a lock while a step runs: in the next service start, stop or wipe the
@@ -412,6 +425,22 @@ static const sg_app_desc_t BAD = {
     .sdk_version = SG_APP_SDK_VERSION, .id = "lab.bad", .services = BAD_SVC, .n_services = 1,
 };
 
+/* SDK 2: an App with a page of its own (like SOS Light and Tradecraft),
+ * absent on a fresh device; a hidden one keeps running without its page */
+static const sg_hook_page_ops_t PAGE_OPS = { SG_APP_PAGE_GO_HOLD, NULL, NULL, NULL, NULL };
+static const sg_hook_t PAGE_HOOKS[] = {
+    { SG_HOOK_PAGE, "S_APP_PAGE", &PAGE_OPS, NULL },
+    { SG_HOOK_WIPE, "S_APP_LOST_PAGE", &WIPE, &c_page },
+};
+static const sg_app_desc_t PAGEAPP = {
+    .sdk_version = SG_APP_SDK_VERSION, .id = "lab.page", .name_key = "S_APP_PAGE", .version = 1,
+    .default_state = SG_APP_ABSENT, .deactivate_policy = SG_APP_STOP_KEEP_DATA,
+    .hooks = PAGE_HOOKS, .n_hooks = SG_APP_COUNT_OF(PAGE_HOOKS), .remove_warning_key = "S_APP_LOST_PAGE",
+};
+static const sg_app_desc_t PAGEOLD = {
+    .sdk_version = 1, .id = "lab.old", .hooks = PAGE_HOOKS, .n_hooks = SG_APP_COUNT_OF(PAGE_HOOKS),
+};
+
 static const char *const DOCK_DEFAULTS[SG_DOCK_KEY_COUNT] = {
     "security",
     "simplego.incognito/standby", "simplego.incognito/deactivate", "free", "free",
@@ -453,6 +482,39 @@ static int ledger_back(void)
 /* ======================================================================
  * cases
  * ====================================================================*/
+
+/* SDK 2: the page hook follows Activate, Deactivate, Remove and a new
+ * opening of the profile; a descriptor of SDK 1 is refused */
+static void case_page(void)
+{
+    CHECK(sg_apphost_add(&PAGEOLD) == SG_APP_E_ARG);
+    CHECK(sg_apphost_add(&PAGEAPP) == SG_APP_OK);
+    CHECK(!sg_apphost_installed("lab.page"));
+    CHECK(sg_hooks_of(SG_HOOK_PAGE, "lab.page") == NULL);
+    CHECK(sg_apphost_activate("lab.page", false) == SG_APP_E_NOT_INSTALLED);
+    CHECK(sg_apphost_install("lab.page") == SG_APP_OK);
+    for (int i = 0; i < 20; i++) {
+        CHECK(sg_apphost_activate("lab.page", false) == SG_APP_OK);
+        const sg_hook_t *h = sg_hooks_of(SG_HOOK_PAGE, "lab.page");
+        CHECK(h != NULL && ((const sg_hook_page_ops_t *)h->ops)->flags == SG_APP_PAGE_GO_HOLD);
+        CHECK(sg_hooks_count(SG_HOOK_PAGE) == 1);
+        CHECK(sg_apphost_deactivate("lab.page") == SG_APP_OK);
+        CHECK(sg_hooks_of(SG_HOOK_PAGE, "lab.page") == NULL);
+    }
+    CHECK(sg_apphost_activate("lab.page", false) == SG_APP_OK);
+    sg_apphost_close(SG_LOCK_DEACTIVATED);
+    CHECK(sg_hooks_of(SG_HOOK_PAGE, "lab.page") == NULL);
+    sg_apphost_open();
+    CHECK(sg_hooks_of(SG_HOOK_PAGE, "lab.page") != NULL);
+    /* its settings are the host's: a failed wipe of them keeps it installed */
+    s_settings_fail = 1;
+    CHECK(sg_apphost_remove("lab.page") == SG_APP_E_WIPE);
+    CHECK(sg_apphost_installed("lab.page") && s_settings_wipes == 1);
+    CHECK(sg_apphost_remove("lab.page") == SG_APP_OK);
+    CHECK(c_page.wipes == 2 && s_settings_wipes == 2);
+    CHECK(!sg_apphost_installed("lab.page"));
+    CHECK(sg_hooks_of(SG_HOOK_PAGE, "lab.page") == NULL);
+}
 
 static void case_setup(void)
 {
@@ -913,6 +975,7 @@ int main(int argc, char **argv)
     case_late_end();
     case_wipe_fail_and_erase();
     case_lock_during_step();
+    case_page();
     printf("%d ok, %d failed\n%s\n", s_ok, s_bad, s_bad ? "FAIL" : "PASS");
     return s_bad ? 1 : 0;
 }

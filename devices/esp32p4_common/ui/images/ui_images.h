@@ -372,6 +372,8 @@ extern lv_image_dsc_t ui_img_sr_spaces_dark;   /* 36x36, Section row: spaces, op
 extern lv_image_dsc_t ui_img_c18_vault;   /* 30x30, Level-2 cell icon: vault (accent) */
 extern lv_image_dsc_t ui_img_c18_sec_tor;   /* 30x30, Level-2 cell icon: sec_tor (accent) */
 extern lv_image_dsc_t ui_img_c18_calculator;   /* 30x30, Level-2 cell icon: calculator (accent) */
+extern lv_image_dsc_t ui_img_c18_sos_light;   /* 30x30, Level-2 cell icon: sos_light (accent) */
+extern lv_image_dsc_t ui_img_c18_tradecraft;   /* 30x30, Level-2 cell icon: tradecraft (accent) */
 extern lv_image_dsc_t ui_img_c18_spaces;   /* 30x30, Level-2 cell icon: spaces (accent) */
 extern lv_image_dsc_t ui_img_c18_star;   /* 30x30, Level-2 cell icon: star (accent) */
 extern lv_image_dsc_t ui_img_c18_people;   /* 30x30, Level-2 cell icon: people (accent) */
@@ -398,6 +400,8 @@ extern lv_image_dsc_t ui_img_c18_chats_dark;   /* 30x30, Level-2 cell icon: chat
 extern lv_image_dsc_t ui_img_c18_vault_off;   /* 30x30, Level-2 cell icon: vault, off (accent) */
 extern lv_image_dsc_t ui_img_c18_sec_tor_off;   /* 30x30, Level-2 cell icon: sec_tor, off (accent) */
 extern lv_image_dsc_t ui_img_c18_calculator_off;   /* 30x30, Level-2 cell icon: calculator, off (accent) */
+extern lv_image_dsc_t ui_img_c18_sos_light_off;   /* 30x30, Level-2 cell icon: sos_light, off (accent) */
+extern lv_image_dsc_t ui_img_c18_tradecraft_off;   /* 30x30, Level-2 cell icon: tradecraft, off (accent) */
 extern lv_image_dsc_t ui_img_a18_sec_refresh;   /* 30x30, Level-2 action: sec_refresh (accent) */
 extern lv_image_dsc_t ui_img_a18_bag;   /* 30x30, Level-2 action: bag (accent) */
 extern lv_image_dsc_t ui_img_a18_settings;   /* 30x30, Level-2 action: settings (accent) */
@@ -413,6 +417,10 @@ extern lv_image_dsc_t ui_img_app84_sec_tor;   /* 108x108, App page: sec_tor (acc
 extern lv_image_dsc_t ui_img_app84_sec_tor_off;   /* 112x112, App page: sec_tor, off (accent) */
 extern lv_image_dsc_t ui_img_app84_calculator;   /* 108x108, App page: calculator (accent) */
 extern lv_image_dsc_t ui_img_app84_calculator_off;   /* 112x112, App page: calculator, off (accent) */
+extern lv_image_dsc_t ui_img_app84_sos_light;   /* 108x108, App page: sos_light (accent) */
+extern lv_image_dsc_t ui_img_app84_sos_light_off;   /* 112x112, App page: sos_light, off (accent) */
+extern lv_image_dsc_t ui_img_app84_tradecraft;   /* 108x108, App page: tradecraft (accent) */
+extern lv_image_dsc_t ui_img_app84_tradecraft_off;   /* 112x112, App page: tradecraft, off (accent) */
 extern lv_image_dsc_t ui_img_a20_card;   /* 32x32, App page, what it may use: card (accent) */
 extern lv_image_dsc_t ui_img_a20_net;   /* 32x32, App page, what it may use: net (accent) */
 extern lv_image_dsc_t ui_img_a20_lock;   /* 32x32, App page, what it may use: lock (accent) */
@@ -452,7 +460,7 @@ typedef struct {
     const uint8_t *z;
     uint32_t z_size;
 } ui_img_packed_t;
-#define UI_IMG_PACKED_N 365
+#define UI_IMG_PACKED_N 373
 extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 
 /** Make every packed image and every accent image one that is unpacked
@@ -461,7 +469,7 @@ extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 void ui_images_unpack(void);
 
 /* the images drawn in gold, recoloured for the accent (ui_accent.c) */
-#define UI_IMG_ACCENT_N 256
+#define UI_IMG_ACCENT_N 264
 extern lv_image_dsc_t *const ui_img_accent[UI_IMG_ACCENT_N];
 
 #endif /* UI_IMAGES_H */

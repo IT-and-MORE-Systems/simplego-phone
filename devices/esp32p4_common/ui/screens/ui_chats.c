@@ -15,6 +15,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "ui_screens.h"
+#include "ui_app_page.h"
 #include "widgets/ui_go.h"
 #include "widgets/ui_emoji.h"
 #include "ui_preview.h"
@@ -51,6 +52,9 @@ void ui_go_gesture(ui_go_gesture_t gesture, int x, int y)
 {
     ui_page_t *top = ui_nav_top();
     if (!top) return;
+    /* Apps 16: while an App's signal makes the screen a lamp, only the
+     * double tap (the lock) does anything: no page comes over the light */
+    if (ui_app_page_full() && gesture != UI_GO_DOUBLE) return;
     /* Phone 24b: a menu out of the dock shows: GO is its X */
     if (ui_sheet_dock_gesture(gesture == UI_GO_TAP)) return;
     /* the chat menu shows: a GO tap puts it away */
@@ -74,7 +78,8 @@ void ui_go_gesture(ui_go_gesture_t gesture, int x, int y)
     }
     if (gesture == UI_GO_HOLD) {
         /* Phone 19e: held on the chat list: the security centre */
-        if (top->def == &ui_pg_chats) ui_nav_push(&ui_pg_security, 0, UI_TR_BOARD);
+        /* Apps 16: also on an App's page that does not claim the hold */
+        if (top->def == &ui_pg_chats || top->def == &ui_pg_app) ui_nav_push(&ui_pg_security, 0, UI_TR_BOARD);
         return;
     }
     if (gesture == UI_GO_TAP) {

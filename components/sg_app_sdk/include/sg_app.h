@@ -16,6 +16,8 @@
  *    (sg_quickfn_t), addressed by the token "<appId>/<fn>";
  *  - package proposals: whole Dock assignments it suggests (sg_pkg_proposal_t);
  *  - conflicts: the Apps it cannot run beside, and why, in plain words;
+ *  - a page of its own (SDK 2, hook SG_HOOK_PAGE): an LVGL parent above the
+ *    host's Dock, GO's events, and what the host does for it (sg_app_page_host_t);
  *  - the remove warning: what Remove deletes;
  *  - the deactivate policy.
  *
@@ -40,7 +42,7 @@ extern "C" {
 
 /** This header's version; a descriptor built against another major version
  *  is refused by the host */
-#define SG_APP_SDK_VERSION  1
+#define SG_APP_SDK_VERSION  2
 
 /* ======================================================================
  * results
@@ -152,6 +154,7 @@ typedef enum {
     SG_HOOK_LOCK_STATE,
     SG_HOOK_RADIO_CLAIM,
     SG_HOOK_PAYLOAD,                /* Phone 27: the App's payloads from contacts */
+    SG_HOOK_PAGE,                   /* SDK 2: the App's own page */
     SG_HOOK_TYPE_COUNT,
 } sg_hook_type_t;
 
@@ -201,6 +204,94 @@ typedef struct {
     void (*on_payload)(int slot, const uint8_t *data, size_t len, void *ctx);
     void (*on_status)(int slot, uint32_t seq, uint8_t status, void *ctx);
 } sg_hook_payload_ops_t;
+
+/* ---- page (SDK 2): an App's own page ----
+ *
+ * While the hook is registered (the App is active) the host can open the
+ * App's page: it gives the App an LVGL object of SG_APP_PAGE_W x
+ * SG_APP_PAGE_H px above its Dock, brings the transition, the status bar and
+ * the Dock itself, and calls close when the page goes: by the App's own
+ * chevron (host->close), the host's way back, GO's tap home, Deactivate,
+ * Remove or a lock. A lock closes the page before anything of the lock is
+ * shown, and nothing of it comes back after the unlock. A closed page holds
+ * no memory and runs no task or timer: close() must free all of it.
+ *
+ * Every call is on the UI (LVGL) task, under its lock. No call may block.
+ */
+
+#define SG_APP_PAGE_W   480
+#define SG_APP_PAGE_H   708
+
+struct _lv_obj_t;                   /* LVGL's lv_obj_t */
+
+typedef enum {
+    SG_APP_LANG_EN = 0,
+    SG_APP_LANG_DE,
+} sg_app_lang_t;
+
+/** Why a page goes */
+typedef enum {
+    SG_APP_PAGE_CLOSED = 0,         /* the App or the host closed it */
+    SG_APP_PAGE_LOCK,               /* a lock: at once, what the user typed is zeroed */
+} sg_app_page_why_t;
+
+/** GO on an open page (the host keeps GO's gestures: a second tap locks, a
+ *  drag opens search, scan or a link) */
+typedef enum {
+    SG_APP_GO_DOWN = 0,             /* GO is pressed */
+    SG_APP_GO_UP,                   /* GO is let go */
+    SG_APP_GO_CANCEL,               /* the press became a drag or was lost */
+} sg_app_go_t;
+
+/** ops.flags: GO's hold on this page belongs to the App (otherwise the host's
+ *  hold, the security centre, stays) */
+#define SG_APP_PAGE_GO_HOLD     0x01u
+
+/** What the host does for an open page. ctx is handed back to every call.
+ *  The pointer stays valid until close() returns. */
+typedef struct {
+    void *ctx;
+    uint8_t lang;                   /* sg_app_lang_t: the device's language */
+    uint32_t (*now_ms)(void *ctx);  /* the clock of light_at, ms since the start */
+    /* close this page (the App's chevron); the page is gone after the call returns */
+    void (*close)(void *ctx);
+    /* the on-screen keyboard for a text field of the App (NULL: away) */
+    void (*keyboard)(void *ctx, struct _lv_obj_t *textarea);
+    /* the App's settings, sealed with the profile, deleted when the App is
+     * removed; false: nothing stored or it could not be written */
+    bool (*load)(void *ctx, void *buf, size_t cap, size_t *len);
+    bool (*save)(void *ctx, const void *buf, size_t len);
+    /* another App, by its ID: offered now (installed and active), open it */
+    bool (*app_offered)(void *ctx, const char *app_id);
+    void (*app_open)(void *ctx, const char *app_id);
+    /* a signal: the requests below hold until release(), which the host also
+     * does by itself when the page goes. None may block. */
+    sg_app_err_t (*keep_awake)(void *ctx);          /* the automatic lock waits, it falls due at release */
+    sg_app_err_t (*set_backlight)(void *ctx, uint8_t percent);
+    sg_app_err_t (*pause_wifi)(void *ctx);
+    sg_app_err_t (*hold_background)(void *ctx);     /* what runs behind the page waits */
+    sg_app_err_t (*release)(void *ctx);
+    /* the whole screen as a lamp: white, only GO and the Dock's handles over
+     * it, dark until light(true). Switched with the backlight, so it is
+     * exact and never tears. light_at(t, on) switches at t of now_ms (one
+     * pending switch: a new one replaces it; light() cancels it). */
+    void (*full_screen)(void *ctx, bool on);
+    void (*light)(void *ctx, bool on);
+    void (*light_at)(void *ctx, uint32_t t_ms, bool on);
+} sg_app_page_host_t;
+
+/** page: the App's page. open returns the page's state (NULL: it cannot be
+ *  built, the host shows nothing). go and back are optional. go returns true
+ *  if the press was the App's (DOWN, UP): the host then does not treat it as
+ *  its tap. back returns true if the App used the host's way back (a sub
+ *  page), else the page is closed. */
+typedef struct {
+    uint8_t flags;                  /* SG_APP_PAGE_* */
+    void *(*open)(struct _lv_obj_t *parent, const sg_app_page_host_t *host, void *ctx);
+    void (*close)(void *state, sg_app_page_why_t why, void *ctx);
+    bool (*go)(void *state, sg_app_go_t ev, void *ctx);
+    bool (*back)(void *state, void *ctx);
+} sg_hook_page_ops_t;
 
 /* lock_surface, lock_unlock_path, lock_hint, boot_entry and radio_claim are
  * declared; their ops come with the host lock (build step 2) and Incognito

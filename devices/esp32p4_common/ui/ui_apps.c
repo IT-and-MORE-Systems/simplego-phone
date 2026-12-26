@@ -10,6 +10,14 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "ui_apps.h"
+#include "screens/ui_app_page.h"
+#include "sdkconfig.h"
+#if CONFIG_SIMPLEGO_APP_SOS_LIGHT
+#include "sos_phone.h"
+#endif
+#if CONFIG_SIMPLEGO_APP_TRADECRAFT
+#include "tc_phone.h"
+#endif
 #include "ui_app_preview.h"
 #include "ui_main.h"
 #include "ui_dock.h"
@@ -60,6 +68,18 @@ static const char *TAG = "UI_APPS";
  * carry no pictures)
  * ====================================================================*/
 
+/* Apps 16: the Apps of their own repositories, where the build carries them */
+#if CONFIG_SIMPLEGO_APP_SOS_LIGHT
+#define SOS_DESC    (&simplego_sos_light_app)
+#else
+#define SOS_DESC    NULL
+#endif
+#if CONFIG_SIMPLEGO_APP_TRADECRAFT
+#define TC_DESC     (&simplego_tradecraft_app)
+#else
+#define TC_DESC     NULL
+#endif
+
 static const struct {
     const sg_app_desc_t *d;
     const lv_image_dsc_t *icon, *icon_off;
@@ -72,6 +92,10 @@ static const struct {
                      &ui_img_app84_sec_tor_off, P4_APP_SIZE_TOR },
     [UI_APP_INCOGNITO] = { &p4_app_incognito, &ui_img_c18_calculator, &ui_img_c18_calculator_off,
                            &ui_img_app84_calculator, &ui_img_app84_calculator_off, P4_APP_SIZE_INCOGNITO },
+    [UI_APP_SOS] = { SOS_DESC, &ui_img_c18_sos_light, &ui_img_c18_sos_light_off, &ui_img_app84_sos_light,
+                     &ui_img_app84_sos_light_off, P4_APP_SIZE_SOS_LIGHT },
+    [UI_APP_TRADECRAFT] = { TC_DESC, &ui_img_c18_tradecraft, &ui_img_c18_tradecraft_off, &ui_img_app84_tradecraft,
+                            &ui_img_app84_tradecraft_off, P4_APP_SIZE_TRADECRAFT },
 };
 
 /* the descriptors' i18n keys */
@@ -93,6 +117,11 @@ static const struct {
     K(S_AT_U1), K(S_AT_U2), K(S_AV_ABOUT), K(S_AV_D1), K(S_AV_D2), K(S_AV_D3), K(S_AV_D4), K(S_AV_D5), K(S_AV_K1),
     K(S_AV_K2), K(S_AV_K3), K(S_AV_LEAVES), K(S_AV_LINE), K(S_AV_N1), K(S_AV_N2), K(S_AV_SET), K(S_AV_STORED),
     K(S_AV_U1), K(S_AV_U2),
+    K(S_SOS_NAME), K(S_SOS_LINE), K(S_SOS_ABOUT), K(S_SOS_D1), K(S_SOS_D2), K(S_SOS_D3), K(S_SOS_D4), K(S_SOS_N1),
+    K(S_SOS_STORED), K(S_SOS_LEAVES), K(S_SOS_U1), K(S_SOS_U2), K(S_SOS_K1), K(S_SOS_K2), K(S_SOS_K3),
+    K(S_SOS_K4), K(S_SOS_NEEDS), K(S_SOS_LOST), K(S_TC_NAME), K(S_TC_LINE), K(S_TC_ABOUT), K(S_TC_D1), K(S_TC_D2),
+    K(S_TC_D3), K(S_TC_D4), K(S_TC_D5), K(S_TC_D6), K(S_TC_N1), K(S_TC_STORED), K(S_TC_LEAVES), K(S_TC_U1),
+    K(S_TC_K1), K(S_TC_K2), K(S_TC_K3), K(S_TC_K4), K(S_TC_LOST), K(S_AP_C_SAFETY), K(S_AP_C_REFERENCE),
 };
 #undef K
 
@@ -120,7 +149,7 @@ static const char *info_text(const char *key)
 
 static int app_index(const sg_app_desc_t *d)
 {
-    for (int i = 0; i < UI_APP_COUNT; i++) {
+    for (int i = 0; d && i < UI_APP_COUNT; i++) {
         if (APP[i].d == d) return i;
     }
     return -1;
@@ -128,7 +157,7 @@ static int app_index(const sg_app_desc_t *d)
 
 static const sg_app_desc_t *desc_of(const char *id)
 {
-    if (id && id[0] >= '0' && id[0] <= '2' && !id[1]) return APP[id[0] - '0'].d;
+    if (id && id[0] >= '0' && id[0] < '0' + UI_APP_COUNT && !id[1]) return APP[id[0] - '0'].d;
     return sg_apphost_find(id);
 }
 
@@ -143,17 +172,17 @@ void ui_apps_load(void)
 
 bool ui_app_installed(ui_app_t a)
 {
-    return a < UI_APP_COUNT && sg_apphost_installed(APP[a].d->id);
+    return a < UI_APP_COUNT && APP[a].d && sg_apphost_installed(APP[a].d->id);
 }
 
 bool ui_app_active(ui_app_t a)
 {
-    return a < UI_APP_COUNT && sg_apphost_active(APP[a].d->id);
+    return a < UI_APP_COUNT && APP[a].d && sg_apphost_active(APP[a].d->id);
 }
 
 bool ui_app_required(ui_app_t a)
 {
-    return a < UI_APP_COUNT && sg_apphost_required(APP[a].d->id);
+    return a < UI_APP_COUNT && APP[a].d && sg_apphost_required(APP[a].d->id);
 }
 
 bool ui_apps_section(int sec)
@@ -187,6 +216,7 @@ bool ui_apps_status_line(uint8_t *tone)
 static void refresh(void)
 {
     uint32_t dirty = p4_apps_dirty_take();
+    if (dirty & (1u << SG_HOOK_PAGE)) ui_app_page_sync();    /* its App went: the page goes */
     ui_home_apps_changed();
     if (dirty & (1u << SG_HOOK_STATUS_LINE)) ui_home_status_sync();
     if (dirty & (1u << SG_HOOK_QUICK_FN)) ui_go_handles_sync();
@@ -738,7 +768,7 @@ static void page_show(view_t v, const sg_app_desc_t *d)
 
 void ui_apps_show(ui_app_t a)
 {
-    if (a < UI_APP_COUNT) page_show(ui_app_active(a) ? V_SET : V_APP, APP[a].d);
+    if (a < UI_APP_COUNT && APP[a].d) page_show(ui_app_active(a) ? V_SET : V_APP, APP[a].d);
 }
 
 void ui_apps_show_settings(void)
@@ -748,7 +778,11 @@ void ui_apps_show_settings(void)
 
 static void app_open(const sg_app_desc_t *d)
 {
-    /* its section entry, else its settings */
+    /* Apps 16: its own page, else its section entry, else its settings */
+    if (ui_app_page_offered(d->id)) {
+        ui_app_page_open(d->id);
+        return;
+    }
     const sg_hook_t *h = sg_app_hook(d, SG_HOOK_SECTION_ENTRY);
     const sg_hook_section_ops_t *so = h ? h->ops : NULL;
     if (so && so->open && app_index(d) >= 0) so->open(h->ctx);
@@ -783,7 +817,9 @@ static void cell_long(lv_event_t *e)
     lv_obj_t *s = ui_menu(top->root, app_name(d), sub);
     if (on) {
         ui_menu_item(s, &ui_img_lr_open_44, ui_str(S_APP_OPEN), NULL, UI_MENU_CHEVRON, ctx_open, NULL);
-        ui_menu_item(s, &ui_img_lr_settings_44, ui_str(S_APP_SETTINGS), NULL, UI_MENU_CHEVRON, ctx_settings, NULL);
+        /* an App with a page of its own keeps its settings on it */
+        if (!sg_app_hook(d, SG_HOOK_PAGE))
+            ui_menu_item(s, &ui_img_lr_settings_44, ui_str(S_APP_SETTINGS), NULL, UI_MENU_CHEVRON, ctx_settings, NULL);
     }
     ui_menu_item(s, &ui_img_lr_info_44, ui_str(S_APP_INFO), NULL, UI_MENU_CHEVRON, ctx_info, NULL);
     if (!sg_apphost_required(d->id)) {
@@ -901,7 +937,9 @@ static int page_apps(const sg_app_desc_t **out, int max)
 {
     int n = 0;
     const uint8_t *order = p4_apps_order();
-    for (int i = 0; i < UI_APP_COUNT && n < max; i++) out[n++] = APP[order[i]].d;
+    for (int i = 0; i < UI_APP_COUNT && n < max; i++) {
+        if (APP[order[i]].d) out[n++] = APP[order[i]].d;
+    }
     if (p4_apps_test_lab_shown()) {
         for (int i = 0; i < sg_apphost_count() && n < max; i++) {
             const sg_app_desc_t *d = sg_apphost_at(i);
@@ -1661,7 +1699,7 @@ void ui_apps_init(void)
 
 void ui_app_test_install(ui_app_t a)
 {
-    if (a >= UI_APP_COUNT) return;
+    if (a >= UI_APP_COUNT || !APP[a].d) return;
     sg_apphost_install(APP[a].d->id);
     if (a == UI_APP_VAULT) job_start(OP_ACT, APP[a].d, false, true);   /* Phone 22: installed and on */
     else refresh();
@@ -1669,7 +1707,7 @@ void ui_app_test_install(ui_app_t a)
 
 void ui_app_test_required(ui_app_t a, bool on)
 {
-    if (a >= UI_APP_COUNT) return;
+    if (a >= UI_APP_COUNT || !APP[a].d) return;
     sg_apphost_set_required(APP[a].d->id, on);
     refresh();
 }

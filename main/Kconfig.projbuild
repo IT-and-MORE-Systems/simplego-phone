@@ -55,6 +55,31 @@ menu "Network Configuration"
 
 endmenu
 
+menu "Apps"
+    depends on SIMPLEGO_P4_COMMON
+
+config SIMPLEGO_APP_SOS_LIGHT
+    bool "SOS Light in the image"
+    default y if SIMPLEGO_DEVICE_ESP32P4_WS43
+    default n
+    help
+        The SOS Light App (simplego-app-sos-light). Off on the JC4880 by
+        default: its 5.25 MB app slots have no room for it (the overlay
+        devices/esp32p4_jc4880/sdkconfig.defaults.apps builds it with the
+        one large slot).
+
+config SIMPLEGO_APP_TRADECRAFT
+    bool "Tradecraft in the image"
+    default y if SIMPLEGO_DEVICE_ESP32P4_WS43
+    default n
+    # its variables go to PSRAM (its linker fragment), not to the internal RAM
+    select SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY if SPIRAM
+    help
+        The Tradecraft App (simplego-app-tradecraft), see SOS Light. It turns on
+        external .bss, which also moves lwIP's few KB to PSRAM.
+
+endmenu
+
 menu "ESP32-P4 boards"
     depends on SIMPLEGO_P4_COMMON
 

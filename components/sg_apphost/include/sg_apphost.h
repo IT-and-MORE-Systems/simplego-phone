@@ -52,7 +52,7 @@
 extern "C" {
 #endif
 
-#define SG_APPHOST_APPS_MAX     8
+#define SG_APPHOST_APPS_MAX     12
 #define SG_APPHOST_SVC_MAX      4       /* services per App */
 #define SG_APPHOST_HOOKS_MAX    48      /* registered hooks, all Apps */
 #define SG_APPHOST_HOST_FN_MAX  8       /* host quick functions */
@@ -82,6 +82,9 @@ typedef struct {
     void (*release)(int handle);
     /* the host's own part of Erase all, after every App's wipe; optional */
     sg_app_err_t (*host_erase)(void);
+    /* SDK 2: what the host keeps for an App with a page (its settings), gone
+     * at Remove and Erase all, after the App's wipes; optional */
+    sg_app_err_t (*settings_wipe)(const sg_app_desc_t *d);
     /* the Dock's keys as text ("dock.right.1=<token>\n..."); optional */
     bool (*dock_load)(char *buf, size_t cap, size_t *len);
     bool (*dock_save)(const char *buf, size_t len);
@@ -133,6 +136,9 @@ sg_app_err_t sg_apphost_erase_all(void);
  *  Nothing changes for a service that stopped in its time or was started
  *  again. Writes no record. Any task but an interrupt. */
 void sg_apphost_service_ended(const char *id, const char *service);
+/** The UI shows or is held (SDK 2): the running services' svc_on_ui, in the
+ *  order the Apps were added. The task that holds the UI. */
+void sg_apphost_ui(sg_ui_event_t ev);
 /** Standby (or any lock state without a close): the running services hear
  *  it, in the reverse order of activation. Any task. */
 void sg_apphost_lock_state(sg_lock_state_t s);

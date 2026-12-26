@@ -1,0 +1,10 @@
+# Apps 16: overlay for the development board with the Apps of their own
+# repositories (SOS Light, Tradecraft). Phone alone nearly fills the normal
+# 5.25 MB app slot, so the image takes one large slot (the table of
+# sdkconfig.defaults.devtor, without Tor; updates over USB, no OTA
+# fallback). Data partitions keep their places.
+#   idf.py -DSDKCONFIG_DEFAULTS="devices/esp32p4_jc4880/sdkconfig.defaults;devices/esp32p4_jc4880/sdkconfig.defaults.apps" build
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="devices/esp32p4_jc4880/partitions_dev_tor.csv"
+CONFIG_PARTITION_TABLE_FILENAME="devices/esp32p4_jc4880/partitions_dev_tor.csv"
+CONFIG_SIMPLEGO_APP_SOS_LIGHT=y
+CONFIG_SIMPLEGO_APP_TRADECRAFT=y

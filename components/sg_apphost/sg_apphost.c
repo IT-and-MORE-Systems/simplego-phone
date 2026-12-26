@@ -73,7 +73,7 @@ static void U(void)
 
 static const char *const HOOK_NAME[SG_HOOK_TYPE_COUNT] = {
     "settings_page", "section_entry", "status_line", "quick_fn", "lock_hint", "lock_unlock_path",
-    "lock_surface", "boot_entry", "wipe", "lock_state", "radio_claim", "payload",
+    "lock_surface", "boot_entry", "wipe", "lock_state", "radio_claim", "payload", "page",
 };
 
 const char *sg_hook_type_name(sg_hook_type_t t)
@@ -115,7 +115,7 @@ static bool visible_hook(sg_hook_type_t t)
 {
     return t == SG_HOOK_SECTION_ENTRY || t == SG_HOOK_QUICK_FN || t == SG_HOOK_STATUS_LINE ||
            t == SG_HOOK_LOCK_SURFACE || t == SG_HOOK_LOCK_UNLOCK_PATH || t == SG_HOOK_LOCK_HINT ||
-           t == SG_HOOK_BOOT_ENTRY;
+           t == SG_HOOK_BOOT_ENTRY || t == SG_HOOK_PAGE;
 }
 
 static int idx_of(const char *id)
@@ -793,7 +793,8 @@ sg_app_err_t sg_apphost_deactivate(const char *id)
 }
 
 /* every service's svc_wipe, then the App's wipe hooks (from the descriptor:
- * Remove has unwired them already); false: one did not confirm, or another
+ * Remove has unwired them already), then what the host keeps for an App with
+ * a page (SDK 2: its settings); false: one did not confirm, or another
  * profile is open and the rest was not run */
 static bool wipe_app(int a, uint32_t g)
 {
@@ -813,6 +814,12 @@ static bool wipe_app(int a, uint32_t g)
         const sg_hook_wipe_ops_t *w = d->hooks[h].ops;
         sg_app_err_t e = w && w->wipe ? w->wipe(d->hooks[h].ctx) : SG_APP_OK;
         logf_("app host: %s wipe: %s", d->id, sg_apphost_err_name(e));
+        ok = ok && e == SG_APP_OK;
+    }
+    if (P->settings_wipe && sg_app_hook(d, SG_HOOK_PAGE)) {
+        if (next_open(g)) return false;
+        sg_app_err_t e = P->settings_wipe(d);
+        logf_("app host: %s settings wipe: %s", d->id, sg_apphost_err_name(e));
         ok = ok && e == SG_APP_OK;
     }
     return ok;
@@ -934,6 +941,20 @@ void sg_apphost_lock_state(sg_lock_state_t s)
 {
     if (!S || !S->open) return;
     lock_notify(s);
+}
+
+void sg_apphost_ui(sg_ui_event_t ev)
+{
+    if (!S || !S->open) return;
+    for (int a = 0; a < S->n; a++) {
+        const sg_app_desc_t *d = S->app[a].d;
+        for (int s = 0; s < d->n_services; s++) {
+            L();
+            bool run = (S->app[a].running >> s) & 1;
+            U();
+            if (run && d->services[s].svc_on_ui) d->services[s].svc_on_ui(ev, d->services[s].ctx);
+        }
+    }
 }
 
 /* ---- the profile ---- */

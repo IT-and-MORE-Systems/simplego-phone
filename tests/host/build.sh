@@ -22,6 +22,7 @@
 #                 stored appearance record means
 # test_app_host   the App host core (Phone 26): lifecycle, hooks, grants,
 #                 lock order, conflicts, the Dock's keys, Erase all
+# test_app_record the record of the Apps with pages across firmware versions
 # test_rx_watch   a connection that answers nothing for 60 s after a command
 #                 is lost; a slow one that answers within the limit is not
 # test_keepalive  Phone 27c: the PING only after an idle period, its bounds,
@@ -144,6 +145,9 @@ gcc -O1 -Wall -Wextra -I "$R/devices/esp32p4_common/ui" "$HERE/test_ui_prefs.c" 
 # Phone 26: the App host core (components/sg_apphost) with a stand-in host
 gcc -O1 -Wall -Wextra -I "$R/components/sg_app_sdk/include" -I "$R/components/sg_apphost/include" \
     "$R/components/sg_apphost/sg_apphost.c" "$HERE/test_app_host.c" -o "$OUT/test_app_host"
+# Apps 16: the record of the Apps with pages (which are installed, the order)
+gcc -O1 -Wall -Wextra -I "$R/devices/esp32p4_common/apps" \
+    "$R/devices/esp32p4_common/apps/p4_apps_record.c" "$HERE/test_app_record.c" -o "$OUT/test_app_record"
 
 # a connection whose receive direction died (smp_rx_watch.h), on a virtual clock
 gcc -O1 -Wall -Wextra -I "$R/components/simplego_core/private_include" "$HERE/test_rx_watch.c" -o "$OUT/test_rx_watch"
@@ -424,4 +428,4 @@ gcc -O1 -Wall -Wextra $XFTP_INC $XFTP_SRC "$HERE/xftp_lab.c" $XFTP_TLS "$OUT/zst
     "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" "$OUT/libwolf_host.a" -DXFTP_LAB_IMAGE -I "$IMG/include" $IMG_OBJ \
     -D__USE_MINGW_ANSI_STDIO=1 -o "$OUT/xftp_lab" -lws2_32 -lcrypt32 -ladvapi32 -pthread
 
-echo "built: $OUT/test_power_cut $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
+echo "built: $OUT/test_power_cut $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"

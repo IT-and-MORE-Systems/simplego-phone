@@ -1076,7 +1076,9 @@ static int32_t cell_fill(conv_ctx_t *c, lv_obj_t *cell, const char *text, bool o
             if (card) lv_obj_set_style_margin_hor(rich, 9, 0);
             /* a press on a link or a secret still swipes and holds */
             lv_obj_add_flag(rich, LV_OBJ_FLAG_EVENT_BUBBLE);
-            w = LV_MAX(w, lv_obj_get_width(rich) + (card ? 18 : 0));
+            /* the width ui_rich_create set: lv_obj_get_width() is still 0
+             * before the next layout, and the bubble cut the text */
+            w = LV_MAX(w, lv_obj_get_style_width(rich, LV_PART_MAIN) + (card ? 18 : 0));
         }
     }
     if (body_txt[0] && !rich) {

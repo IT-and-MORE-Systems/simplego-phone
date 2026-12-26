@@ -36,6 +36,8 @@ typedef enum {
     UI_APP_VAULT = 0,
     UI_APP_TOR,
     UI_APP_INCOGNITO,
+    UI_APP_SOS,                 /* Apps 16: components of their own repositories; */
+    UI_APP_TRADECRAFT,          /* absent where the build leaves them out */
     UI_APP_COUNT,
 } ui_app_t;
 

@@ -29,6 +29,12 @@ macro(p4_app_pictures)
     endforeach()
 endmacro()
 p4_app_pictures(vault_1 vault_2 vault_3 incognito_1 incognito_2)
+if(CONFIG_SIMPLEGO_APP_SOS_LIGHT)
+    p4_app_pictures(sos_1 sos_2 sos_3)
+endif()
+if(CONFIG_SIMPLEGO_APP_TRADECRAFT)
+    p4_app_pictures(tradecraft_1 tradecraft_2 tradecraft_3)
+endif()
 set(DEVICE_INCLUDE_DIRS
     "${P4_COMMON}/app"
     "${P4_COMMON}/apps"
@@ -71,6 +77,10 @@ set(DEVICE_REQUIRES
     sg_image
     sg_markdown
     sg_apphost
+    # Apps 16: components of their own repositories (main/idf_component.yml),
+    # empty when CONFIG_SIMPLEGO_APP_* leaves them out
+    simplego-app-sos-light
+    simplego-app-tradecraft
 )
 # Phone 19t: the Tor transport, in a build with sdkconfig.defaults.devtor
 # (the root CMakeLists.txt adds the component and sets this property)

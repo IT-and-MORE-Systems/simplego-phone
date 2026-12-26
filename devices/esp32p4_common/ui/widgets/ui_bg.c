@@ -2164,6 +2164,18 @@ static const p4_holder_t s_holder = {
 
 static lv_obj_t *s_dock_view;
 
+void ui_bg_dock_hide(bool on)
+{
+    if (!s_dock_view) return;
+    bool hidden = on;
+    if (!on) {
+        for (bg_view_t *v = s_views; v; v = v->next) {
+            if (v->obj == s_dock_view) hidden = v->kind == UI_BG_OFF;
+        }
+    }
+    lv_obj_set_hidden(s_dock_view, hidden);
+}
+
 void ui_bg_dock_sync(void)
 {
     lv_obj_t *dock = ui_go_dock();

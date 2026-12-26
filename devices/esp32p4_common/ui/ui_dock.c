@@ -40,6 +40,7 @@ typedef struct {
 
 static dock_t s_dock = DOCK_DEFAULT;
 static bool s_muted;
+static bool s_held;             /* Apps 16: a signal holds the Wi-Fi off */
 static bool s_mute_applied;     /* what the Wi-Fi was last switched to */
 static volatile bool s_mute_busy;
 
@@ -147,12 +148,37 @@ static void mute_work(void *arg)
     else p4_wifi_start();
 }
 
+static void wifi_apply(void);
+
 static void mute_done(void *arg)
 {
     s_mute_applied = (bool)(intptr_t)arg;
     s_mute_busy = false;
     /* switched again while the Wi-Fi was being switched: once more */
-    if (s_muted != s_mute_applied) ui_dock_mute_set(s_muted);
+    if ((s_muted || s_held) != s_mute_applied) wifi_apply();
+}
+
+/* the Wi-Fi off while muted or held, on the worker */
+static void wifi_apply(void)
+{
+    bool off = s_muted || s_held;
+    if (s_mute_busy || off == s_mute_applied) return;
+    /* a Deactivated lock takes the Wi-Fi down itself (p4_main): no switch
+     * back on behind it */
+    if (ui_lock_profile_goes()) return;
+    s_mute_busy = true;
+    if (!ui_work(mute_work, mute_done, (void *)(intptr_t)off)) {
+        s_mute_busy = false;
+        ESP_LOGE(TAG, "Wi-Fi switch: no worker");
+    }
+}
+
+void ui_dock_wifi_hold(bool on)
+{
+    if (on == s_held) return;
+    s_held = on;
+    ESP_LOGI(TAG, "Wi-Fi %s by a signal", on ? "held off" : "let go");  // log-ok: fixed words
+    wifi_apply();
 }
 
 bool ui_dock_muted(void)
@@ -167,17 +193,13 @@ void ui_dock_mute_set(bool on)
         ESP_LOGI(TAG, "mute %s", on ? "on" : "off");  // log-ok: fixed state
         ui_go_handles_sync();
     }
-    if (s_mute_busy || on == s_mute_applied) return;
-    s_mute_busy = true;
-    if (!ui_work(mute_work, mute_done, (void *)(intptr_t)on)) {
-        s_mute_busy = false;
-        ESP_LOGE(TAG, "mute: no worker");
-    }
+    wifi_apply();
 }
 
 void ui_dock_mute_forget(void)
 {
     s_muted = false;
+    s_held = false;
     s_mute_applied = false;
 }
 

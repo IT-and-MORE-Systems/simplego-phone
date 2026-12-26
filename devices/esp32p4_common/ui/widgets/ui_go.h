@@ -91,6 +91,10 @@ ui_go_mode_t ui_go_mode(void);
 /** The dock object (to draw it into a page snapshot) */
 lv_obj_t *ui_go_dock(void);
 
+/** Apps 16: the screen is a lamp: the dock shows no ground and no
+ *  background, GO, its chevrons and the handles stay */
+void ui_go_lamp(bool on);
+
 /** The dock above everything else on the screen */
 void ui_go_front(void);
 
