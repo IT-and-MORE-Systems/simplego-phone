@@ -1,0 +1,82 @@
+/**
+ * SimpleGo - cut_env.h
+ * Power cut test: the device's surroundings (cut_env.c). A RAM disk with
+ * ESP-IDF's FatFs, the sealed records (one write each), and a power supply
+ * that ends at a chosen write, or a card that reports an error there.
+ *
+ * Everything the test keeps over a restart is in *H, on the host's heap.
+ * A restart puts every static variable of the program back to what it was
+ * at the start (cut_boot), so no module of the device keeps its RAM.
+ *
+ * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
+ * SPDX-License-Identifier: AGPL-3.0
+ */
+#ifndef CUT_ENV_H
+#define CUT_ENV_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef enum {
+    CUT_NONE = 0,
+    CUT_WHOLE,          /* the power goes after write k */
+    CUT_HALF,           /* the power goes in the middle of write k: half a sector, a record not at all */
+    CUT_ERR_ONE,        /* write k fails, the later ones work */
+    CUT_ERR_ALL,        /* from write k on every write fails (card and key store) */
+    CUT_ERR_CARD,       /* from write k on every write to the card fails */
+} cut_mode_t;
+
+typedef enum { STEP_SECTOR, STEP_RECORD, STEP_NET } cut_step_t;
+
+#define KV_MAX 512
+typedef struct { char k[16]; uint32_t n; uint8_t *v; } kv_t;
+
+typedef struct {
+    /* the plan */
+    cut_mode_t mode;
+    long at;                        /* the write it happens at */
+    long steps;                     /* writes so far */
+    long n_sector, n_record, n_net; /* the same by kind */
+    bool armed;                     /* a cut may jump */
+    void *jb[5];
+    /* the disk: 64 KB pages, made at the first write */
+    uint8_t **pg;
+    struct { uint32_t s; uint8_t old[512]; } *undo;
+    size_t nundo, cundo;
+    bool rec;
+    bool no_card;
+    /* the records */
+    kv_t kv[KV_MAX], kv0[KV_MAX];
+    uint8_t *va;                    /* their bytes */
+    size_t va_n, va_mark, va_cap;
+    bool other_side;                /* the peer's ratchet works: nothing of it is stored */
+    /* a reproducible run */
+    uint64_t rng;
+    int64_t now;
+    bool verbose;
+    bool stopping;
+} cut_env_t;
+extern cut_env_t *HE;
+
+void env_init(void);                /* once, before the first static state is made */
+void env_statics_keep(void);        /* what a restart goes back to */
+void env_format(void);              /* a new card and no records */
+void env_boot(void);                /* a restart: statics, heap, card mounted */
+bool env_step(cut_step_t kind, bool *half);   /* one write: false = it fails; half: write half, then env_cut() */
+void env_cut(void);
+void env_base(void);                /* from here on rollback() comes back to this state */
+void env_rollback(void);
+
+/* the card, read behind the device's back */
+typedef struct { int files, shared, freed, shorter, lost; char what[160]; } fsck_t;
+void env_fsck(fsck_t *r);
+/* names of the files whose content holds the marker; 0 none */
+int env_scan(const char *marker, char *names, size_t cap);
+/* records that hold it */
+int env_scan_records(const char *marker);
+long env_file_size(const char *name83);
+int env_list(char (*out)[13], int cap);
+
+#endif

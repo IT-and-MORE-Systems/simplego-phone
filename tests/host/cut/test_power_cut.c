@@ -1,0 +1,900 @@
+/**
+ * SimpleGo - test_power_cut.c
+ * Phone 38: the power goes at every write, or the card reports an error
+ * there. What a contact sent and what the user wrote must survive it.
+ *
+ * Each case runs once without a cut. Then it runs again for every write it
+ * makes (a sector of the card, a sealed record, a message to the relay):
+ * the power goes after the write and in the middle of it, or the write
+ * fails. The device starts again, the relay delivers what was not
+ * acknowledged, two more messages arrive and the user writes one. Then the
+ * chat, the outbox, the ratchet, the Vault and the file system are looked
+ * at. The numbers count runs that break a rule:
+ *
+ *   1  a message the relay got an ACK for is not in the chat, twice or in
+ *      the wrong place
+ *   2  a second tick went out for a message that is not stored
+ *   3  the chat does not open, takes no messages, or another message
+ *      changed
+ *   4  the next message does not decrypt, in one direction or the other
+ *   5  an own message went out and is not in the chat, or "waiting" stands
+ *      for a message that is not in the outbox
+ *   6  a note or a file is lost, or two names share clusters
+ *   7  something was dropped in silence
+ *   8  a deleted text is still in a file or a record
+ *   S  the stored ratchet is not the one the device works with
+ *
+ * test_power_cut [-v] [-report] [-more] [-gN] [case...]
+ *   -gN      which kinds: 1 one cut, 2 an error and the device goes on, 4 an
+ *            error and a restart, 8 two cuts (sum; all without it)
+ *   case     the short names in CASES, or "situations"
+ *   -report  only the table, no failure (for the numbers of older code)
+ *   -more    more lengths of the chat, more cuts during the start after a cut
+ *
+ * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
+ * SPDX-License-Identifier: AGPL-3.0
+ */
+#define CUT_HARNESS
+#include "cut_port.h"
+#include "cut_world.h"
+#include <stdarg.h>
+#include "simplego_core.h"
+#include "smp_chat_local.h"
+#include "sg_files.h"
+#include "sg_vault.h"
+#include "sg_xftp.h"
+
+#define SECRET "SECRETTEXT"
+
+typedef enum {
+    RX = 1,             /* the relay repeats it: in the end it must have happened */
+    OWN,                /* the user wrote it: before or after */
+    ALL_OR_NONE,        /* the old lines are all there or all gone */
+} rule_t;
+
+typedef struct {
+    const char *key, *name;
+    void (*prep)(int m);
+    void (*op)(void);
+    rule_t rule;
+    void (*settle)(void);
+    int (*vault)(char *why, size_t cap, bool last);     /* the Vault's own checks; last: everything was delivered */
+    const char *gone;                           /* must not be found any more */
+    int len[6];                                 /* old messages in the chat; 0 ends the list, -1 is none */
+} case_t;
+
+/* everything that has to outlive a restart */
+typedef struct {
+    snap_t base, ref, s0, s1, s2;
+    long total;
+    uint32_t note, item, item0, folder;
+    int m;
+    long runs, bad[9];
+    bool hit[9];                    /* in this run */
+    bool ref_differs;
+    long all_runs, all_bad[9];
+    char why[9][200];
+    int shown;
+    bool verbose, report, more;
+    const case_t *c;
+    int others;
+} test_t;
+static test_t *T;
+
+/* ============================================================
+ * Old state of the chat and the card
+ * ============================================================ */
+
+static void other_files(int from, int n)
+{
+    static uint8_t b[20000];
+    memset(b, 0x5a, sizeof(b));
+    for (int i = from; i < from + n; i++) {
+        char p[48];
+        snprintf(p, sizeof(p), "/sdcard/simplego/data/o%07d.dat", i);
+        cut_file_t *f = cut_fopen(p, "wb");
+        if (f) { cut_fwrite(b, 1, sizeof(b), f); cut_fclose(f); }
+    }
+}
+
+static void old_chat(int m)
+{
+    other_files(0, 20 + m % 5);
+    for (int i = 0; i < m; i++) {
+        char id[16], t[64];
+        snprintf(id, sizeof(id), "m%d", i);
+        snprintf(t, sizeof(t), i == 1 ? SECRET " of message %d" : "message number %d", i);
+        peer_text(id, t);
+        relay_pump();
+        W->qn = W->qh = 0;
+        if (i == 0) other_files(100, 14);
+        if (i % 4 == 2) {
+            snprintf(t, sizeof(t), "own number %d", i);
+            user_text(t);
+            app_settle();
+            peer_read();
+        }
+    }
+    /* a free place in the directory, or two, in another sector than the
+     * chat's: a name that moves is written there and then taken away here */
+    cut_remove("/sdcard/simplego/data/o0000007.dat");
+    if (m % 2 == 0) cut_remove("/sdcard/simplego/data/o0000009.dat");
+    W->on = 0;
+}
+
+/* ============================================================
+ * The cases
+ * ============================================================ */
+
+static void op_rx(void) { relay_pump(); }
+
+static void p_text(int m) { (void)m; peer_text("new", "a new message"); }
+
+static void p_long(int m)
+{
+    (void)m;
+    static char t[12001];
+    for (int i = 0; i < 12000; i++) t[i] = (char)('a' + i % 26);
+    peer_text("new", t);
+}
+
+/* turns of the conversation: the contact answers, the ratchet and its KEM move */
+static void p_turn(int m)
+{
+    (void)m;
+    user_text("a question");
+    app_settle();
+    peer_read();
+    W->on = 0;
+    peer_text("new", "the answer");
+}
+
+static void p_batch(int m)
+{
+    (void)m;
+    static const char *const ids[] = { "b1", "b2", "b3" };
+    char j[900], *p = j;
+    *p++ = '[';
+    for (int i = 0; i < 3; i++)
+        p += sprintf(p, "%s{\"v\":\"1-16\",\"msgId\":\"b%d\",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"text\",\"text\":\"part %d\"}}}",
+                     i ? "," : "", i + 1, i + 1);
+    strcpy(p, "]");
+    peer_say(j, 2900, 3, ids);
+}
+
+static void change(const char *event, const char *ref, const char *rest)
+{
+    char j[700];
+    snprintf(j, sizeof(j), "{\"v\":\"1-16\",\"msgId\":\"chg\",\"event\":\"%s\",\"params\":{\"msgId\":\"%s\"%s}}", event, ref, rest);
+    peer_say(j, 2900, 0, NULL);
+}
+static void p_edit_long(int m) { (void)m; change("x.msg.update", "m1", ",\"content\":{\"type\":\"text\",\"text\":\"this text is much longer than the one that was there before it was changed, and longer still, so that it needs more room than any spare place its record may have had from the beginning\"}"); }
+static void p_edit_short(int m) { (void)m; change("x.msg.update", "m1", ",\"content\":{\"type\":\"text\",\"text\":\"short\"}"); }
+static void p_delete(int m) { (void)m; change("x.msg.del", "m1", ""); }
+static void p_react(int m) { (void)m; change("x.msg.react", "m1", ",\"reaction\":{\"type\":\"emoji\",\"emoji\":\"\xF0\x9F\x91\x8D\"},\"add\":true"); }
+
+/* a batch that brings a text and changes an old message */
+static void p_mixed(int m)
+{
+    (void)m;
+    static const char *const ids[] = { "b1", "b2" };
+    peer_say("[{\"v\":\"1-16\",\"msgId\":\"b1\",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"text\",\"text\":\"first\"}}},"
+             "{\"v\":\"1-16\",\"msgId\":\"c1\",\"event\":\"x.msg.update\",\"params\":{\"msgId\":\"m1\",\"content\":{\"type\":\"text\",\"text\":\"changed\"}}},"
+             "{\"v\":\"1-16\",\"msgId\":\"c2\",\"event\":\"x.info\",\"params\":{\"profile\":{\"displayName\":\"New Name\",\"fullName\":\"\"}}},"
+             "{\"v\":\"1-16\",\"msgId\":\"b2\",\"event\":\"x.call.inv\",\"params\":{\"callId\":\"Y2FsbA==\",\"invitation\":{\"callType\":{}}}}]", 2900, 2, ids);
+}
+
+static void p_timed(int m)
+{
+    (void)m;
+    const char *id = "new";
+    peer_say("{\"v\":\"1-16\",\"msgId\":\"new\",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"text\",\"text\":\"TIMEDTEXT that goes\"},\"ttl\":60}}", 2900, 1, &id);
+}
+static void op_timed(void)
+{
+    relay_pump();
+    user_reads();
+    HE->now += 120;
+    app_turn();
+}
+static void s_timed(void)
+{
+    user_reads();
+    HE->now += 3600;
+    app_turn();
+}
+
+static void p_none(int m) { (void)m; }
+static void op_clear(void)
+{
+    smp_request_clear_history(SLOT);
+    app_turn();
+}
+
+static void op_direct(void)
+{
+    user_text("an own message");
+    app_turn();
+}
+static void op_wait(void)
+{
+    W->offline = true;
+    user_text("an own message");
+    app_turn();
+    W->offline = false;
+    app_settle();
+}
+static void p_waiting(int m)
+{
+    (void)m;
+    W->offline = true;
+    user_text("waits already");
+    user_text("waits too");
+    W->offline = false;
+}
+static void op_flush(void) { app_settle(); }
+
+static void p_receipt(int m)
+{
+    (void)m;
+    user_text("an own message");
+    app_settle();
+    peer_read();
+    W->on = 0;
+    uint8_t v[1 + 1 + 8 + 1 + 32] = { 'V', 1, 0, 0, 0, 0, 0, 0, 0, 9, 32 };
+    peer_raw(v, sizeof(v));
+}
+
+/* ---- notes ---- */
+
+#define NOTE_OLD "the old text of the note, " SECRET
+#define NOTE_NEW "the new text of the note, which is longer than the old one was"
+
+static void p_note(int m)
+{
+    (void)m;
+    uint32_t id = 0;
+    sg_vault_write(&id, "Other note", "stays as it is");
+    T->item0 = id;
+    id = 0;
+    sg_vault_write(&id, "Title", NOTE_OLD);
+    T->note = id;
+}
+static void p_note_new(int m) { (void)m; uint32_t id = 0; sg_vault_write(&id, "Other note", "stays as it is"); T->item0 = id; T->note = 0; }
+static void op_note_new(void) { uint32_t id = 0; sg_vault_write(&id, "New note", NOTE_NEW); }
+static void op_note_change(void) { uint32_t id = T->note; sg_vault_write(&id, "Title", NOTE_NEW); }
+static void op_note_delete(void) { sg_vault_delete(T->note); }
+
+/* the notes and the Vault's list agree, each opens, with its old or its new text */
+static int notes_check(char *why, size_t cap, bool must, bool may_go)
+{
+    sg_note_info_t *l = cut_calloc(SG_VAULT_MAX_NOTES, sizeof(*l));
+    sg_files_node_t *f = cut_calloc(64, sizeof(*f));
+    char *tx = cut_calloc(1, SG_NOTE_TEXT_MAX);
+    int n = sg_vault_list(l, SG_VAULT_MAX_NOTES), k = sg_files_list(SG_AREA_NOTES, 0, f, 64), rc = 0;
+    bool other = false, it = false;
+    for (int i = 0; i < k && !rc; i++) {
+        char ti[SG_NOTE_TITLE_MAX];
+        if (sg_vault_read(f[i].note, ti, sizeof(ti), tx, SG_NOTE_TEXT_MAX, NULL) != 0) {
+            snprintf(why, cap, "the note \"%s\" is listed and does not open", f[i].name);
+            rc = 1;
+        } else if (strcmp(ti, "Other note") == 0) {
+            other = strcmp(tx, "stays as it is") == 0;
+        } else if (strcmp(tx, NOTE_OLD) == 0 || strcmp(tx, NOTE_NEW) == 0) {
+            it = true;
+        } else {
+            snprintf(why, cap, "the note has another text");
+            rc = 1;
+        }
+    }
+    if (!rc && n != k) { snprintf(why, cap, "%d note(s) stored, %d in the Vault", n, k); rc = 1; }
+    if (!rc && !other) { snprintf(why, cap, "another note is gone"); rc = 1; }
+    if (!rc && must && !may_go && !it) { snprintf(why, cap, "the note is gone"); rc = 1; }
+    cut_free(l); cut_free(f); cut_free(tx);
+    return rc;
+}
+static int v_note(char *w, size_t c, bool last) { (void)last; return notes_check(w, c, true, false); }
+static int v_note_new(char *w, size_t c, bool last) { (void)last; return notes_check(w, c, false, true); }
+static int v_note_del(char *w, size_t c, bool last) { (void)last; return notes_check(w, c, true, true); }
+
+/* ---- files ---- */
+
+static const char B64A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+static void b64u(char **o, const uint8_t *d, size_t n)
+{
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = ((uint32_t)d[i] << 16) | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+        *(*o)++ = B64A[v >> 18];
+        *(*o)++ = B64A[(v >> 12) & 63];
+        *(*o)++ = i + 1 < n ? B64A[(v >> 6) & 63] : '=';
+        *(*o)++ = i + 2 < n ? B64A[v & 63] : '=';
+    }
+}
+/* an XFTP description of one chunk of 64 KB, its line ends escaped for JSON */
+static void descr_json(char *o)
+{
+    uint8_t k[64];
+    for (int i = 0; i < 64; i++) k[i] = (uint8_t)(i * 7 + 1);
+    uint8_t p8[48];
+    memcpy(p8, "\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20", 16);
+    memcpy(p8 + 16, k, 32);
+    o += sprintf(o, "chunkSize: 64kb\\ndigest: "); b64u(&o, k, 64);
+    o += sprintf(o, "\\nkey: "); b64u(&o, k, 32);
+    o += sprintf(o, "\\nnonce: "); b64u(&o, k, 24);
+    o += sprintf(o, "\\nparty: recipient\\nreplicas:\\n- chunks:\\n  - 1:"); b64u(&o, k, 24);
+    *o++ = ':'; b64u(&o, p8, 48);
+    *o++ = ':'; b64u(&o, k + 8, 32);
+    o += sprintf(o, "\\n  server: xftp://"); b64u(&o, k, 32);
+    o += sprintf(o, "@a.example:443\\nsize: 64kb\\n");
+}
+static void file_msg(const char *id, const char *name)
+{
+    static char d[2000], j[3000];
+    descr_json(d);
+    snprintf(j, sizeof(j), "{\"v\":\"1-16\",\"msgId\":\"%s\",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"file\",\"text\":\"\"},"
+             "\"file\":{\"fileName\":\"%s\",\"fileSize\":9000,\"fileDescr\":{\"fileDescrText\":\"%s\",\"fileDescrPartNo\":0,\"fileDescrComplete\":true}}}}",
+             id, name, d);
+    peer_say(j, 6000, 1, &id);
+}
+static void file_bytes(uint8_t *b, uint8_t v) { for (int i = 0; i < 9000; i++) b[i] = (uint8_t)(v + i * 3); }
+
+static int download(const char *id, uint8_t v)
+{
+    sg_files_dl_t *dl = NULL;
+    sg_xftp_sink_t s;
+    if (sg_files_download_begin(SLOT, id, "Contact", &dl, &s) != SG_FILES_OK) return -1;
+    static uint8_t b[9000];
+    file_bytes(b, v);
+    int rc = s.begin(s.ctx, 9000, "x");
+    if (rc == 0) rc = s.write(s.ctx, b, 5000);
+    if (rc == 0) rc = s.write(s.ctx, b + 5000, 4000);
+    if (rc == 0) rc = s.commit(s.ctx);
+    if (rc != 0) s.abort(s.ctx);
+    sg_files_download_end(dl);
+    return rc;
+}
+static void with_file(const char *id, const char *name, uint8_t v)
+{
+    file_msg(id, name);
+    relay_pump();
+    W->qn = W->qh = 0;
+    W->on = 0;
+    if (download(id, v) != 0) { printf("the file did not load\n"); exit(3); }
+}
+static uint32_t item_named(const char *name)
+{
+    static sg_files_node_t f[64];
+    int n = sg_files_recent(f, 64);
+    for (int i = 0; i < n; i++) if (strcmp(f[i].name, name) == 0) return f[i].id;
+    return 0;
+}
+static void p_offer(int m) { (void)m; with_file("f0", "witness.txt", 1); file_msg("f1", "second.txt"); }
+static void p_file(int m)
+{
+    p_offer(m);
+    relay_pump();
+    W->qn = W->qh = 0;
+    W->on = 0;
+}
+static void op_file_in(void) { download("f1", 2); }
+static void p_file_there(int m)
+{
+    (void)m;
+    with_file("f0", "witness.txt", 1);
+    with_file("f1", "second.txt", 2);
+    T->item = item_named("second.txt");
+    sg_files_node_t n;
+    if (!T->item || sg_files_get(T->item, &n) != SG_FILES_OK) { printf("no item\n"); exit(3); }
+    if (sg_files_folder_new((sg_area_t)n.area, 0, "Folder", &T->folder) != SG_FILES_OK) { printf("no folder\n"); exit(3); }
+}
+static void op_file_move(void) { sg_files_move(T->item, T->folder); }
+static void op_file_name(void)
+{
+    sg_files_rename(T->item, "a much longer name than the one it had before, longer than the index keeps in its own record.txt");
+}
+static void op_file_del(void)
+{
+    sg_files_delete(T->item);
+    sg_files_chat_remove(SLOT, "f1");
+}
+
+static bool item_reads(uint32_t id, uint8_t v)
+{
+    uint8_t *b = NULL;
+    size_t n = 0;
+    static uint8_t w[9000];
+    file_bytes(w, v);
+    bool ok = sg_files_load(id, 20000, &b, &n) == SG_FILES_OK && n == 9000 && memcmp(b, w, 9000) == 0;
+    sg_files_free(b, n);
+    return ok;
+}
+static int files_check(char *why, size_t cap, bool second, bool offered)
+{
+    uint32_t w = item_named("witness.txt");
+    if (!w || !item_reads(w, 1)) { snprintf(why, cap, "another file of the Vault is %s", w ? "damaged" : "gone"); return 1; }
+    sg_files_chat_t c;
+    int g = sg_files_chat_get(SLOT, "f1", &c);
+    uint32_t s = 0;
+    static sg_files_node_t f[64];
+    int n = sg_files_recent(f, 64);
+    for (int i = 0; i < n; i++) if (f[i].id != w) s = f[i].id;
+    if (s && !item_reads(s, 2)) { snprintf(why, cap, "the file is listed and does not open"); return 1; }
+    if (second && !s) { snprintf(why, cap, "the file is gone from the Vault"); return 1; }
+    if (offered && g != SG_FILES_OK) { snprintf(why, cap, "the file cannot be loaded any more"); return 1; }
+    if (g == SG_FILES_OK && c.state == SG_FILES_CHAT_PENDING) {
+        char *d = NULL; size_t dl = 0;
+        if (sg_files_chat_pending_data(SLOT, "f1", &d, &dl, NULL, NULL) != SG_FILES_OK) { snprintf(why, cap, "the file's description is gone"); return 1; }
+        cut_free(d);
+        if (offered && download("f1", 2) != 0) { snprintf(why, cap, "the file does not load after the cut"); return 1; }
+    }
+    return 0;
+}
+static int v_file(char *w, size_t c, bool last) { (void)last; return files_check(w, c, false, true); }
+static int v_offer(char *w, size_t c, bool last) { return files_check(w, c, false, last); }
+static int v_file_there(char *w, size_t c, bool last) { (void)last; return files_check(w, c, true, true); }
+static int v_file_del(char *w, size_t c, bool last) { (void)last; return files_check(w, c, false, false); }
+
+static const case_t CASES[] = {
+    { "first",   "first message of a chat",        p_text,       op_rx,          RX,  NULL, NULL, NULL, { -1 } },
+    { "text",    "a received message",             p_text,       op_rx,          RX,  NULL, NULL, NULL, { 2, 9, 16, 23 } },
+    { "turn",    "an answer (the KEM moves)",      p_turn,       op_rx,          RX,  NULL, NULL, NULL, { 2, 11 } },
+    { "long",    "a long received message",        p_long,       op_rx,          RX,  NULL, NULL, NULL, { 2, 7 } },
+    { "batch",   "a batch of three",               p_batch,      op_rx,          RX,  NULL, NULL, NULL, { 2, 12 } },
+    { "mixed",   "a batch: text, edit, name, call", p_mixed,     op_rx,          RX,  NULL, NULL, NULL, { 3, 12 } },
+    { "editl",   "an edit, longer",                p_edit_long,  op_rx,          RX,  NULL, NULL, SECRET, { 3, 9 } },
+    { "edits",   "an edit, shorter",               p_edit_short, op_rx,          RX,  NULL, NULL, SECRET, { 3, 9 } },
+    { "delete",  "a deletion",                     p_delete,     op_rx,          RX,  NULL, NULL, SECRET, { 3, 9 } },
+    { "react",   "a reaction",                     p_react,      op_rx,          RX,  NULL, NULL, NULL, { 3, 9 } },
+    { "timed",   "a disappearing message",         p_timed,      op_timed,       RX,  s_timed, NULL, "TIMEDTEXT", { 2, 9 } },
+    { "clear",   "clearing the chat",              p_none,       op_clear,       ALL_OR_NONE, NULL, NULL, SECRET, { 3, 9 } },
+    { "direct",  "an own message, sent at once",   p_none,       op_direct,      OWN, NULL, NULL, NULL, { -1, 2, 9 } },
+    { "wait",    "an own message that waits",      p_none,       op_wait,        OWN, NULL, NULL, NULL, { 2, 9 } },
+    { "status",  "two waiting messages go out",    p_waiting,    op_flush,       RX,  NULL, NULL, NULL, { 2, 9 } },
+    { "receipt", "the second tick arrives",        p_receipt,    op_rx,          RX,  NULL, NULL, NULL, { 2, 9 } },
+    { "noten",   "a new note",                     p_note_new,   op_note_new,    OWN, NULL, v_note_new, NULL, { 1 } },
+    { "notec",   "a note changed",                 p_note,       op_note_change, OWN, NULL, v_note, NULL, { 1 } },
+    { "noted",   "a note deleted",                 p_note,       op_note_delete, OWN, NULL, v_note_del, NULL, { 1 } },
+    { "offer",   "a file is offered",              p_offer,      op_rx,          RX,  NULL, v_offer, NULL, { 1 } },
+    { "filein",  "a file into the Vault",          p_file,       op_file_in,     OWN, NULL, v_file, NULL, { 1 } },
+    { "filemv",  "a file moved",                   p_file_there, op_file_move,   OWN, NULL, v_file_there, NULL, { 1 } },
+    { "filenm",  "a file renamed",                 p_file_there, op_file_name,   OWN, NULL, v_file_there, NULL, { 1 } },
+    { "filedel", "a file deleted",                 p_file_there, op_file_del,    OWN, NULL, v_file_del, NULL, { 1 } },
+};
+#define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
+
+/* ============================================================
+ * What is looked at
+ * ============================================================ */
+
+static void bad(int rule, const char *fmt, ...)
+{
+    char t[200];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(t, sizeof(t), fmt, a);
+    va_end(a);
+    T->hit[rule] = true;
+    if (!T->why[rule][0]) snprintf(T->why[rule], sizeof(T->why[rule]), "%s", t);
+    if (T->verbose) printf("      rule %d: %s\n", rule, t);
+}
+
+/* a received line by its id, an own one by its text (its id is random) */
+static bool same_line(const line_t *a, const line_t *b)
+{
+    if (a->dir != b->dir) return false;
+    return a->dir ? strcmp(a->id, b->id) == 0 : a->hash == b->hash;
+}
+static int find_line(const snap_t *s, const line_t *l, int from)
+{
+    for (int i = from; i < s->n; i++) if (same_line(&s->l[i], l)) return i;
+    return -1;
+}
+static bool same_form(const line_t *a, const line_t *b)
+{
+    return a->hash == b->hash && a->flags == b->flags && strcmp(a->re, b->re) == 0 && strcmp(a->own, b->own) == 0 && a->ttl == b->ttl;
+}
+
+static bool went_out(const char *id)
+{
+    char tag[48];
+    snprintf(tag, sizeof(tag), "text %s", id);
+    for (int i = 0; i < W->on; i++) if (strcmp(W->o[i].tag, tag) == 0) return true;
+    return false;
+}
+
+/* right after the restart, before the relay delivers anything again */
+static void look_first(const snap_t *s)
+{
+    if (!s->open) { bad(3, "the chat does not open"); return; }
+    for (int i = 0; i < W->qn; i++) {
+        const rmsg_t *m = &W->q[i];
+        bool tick = false;
+        char tag[40];
+        snprintf(tag, sizeof(tag), "receipt %llu", (unsigned long long)m->snd_id);
+        for (int k = 0; k < W->on; k++) tick |= strcmp(W->o[k].tag, tag) == 0;
+        for (int k = 0; k < m->nids; k++) {
+            bool timed = T->c->settle == s_timed;       /* it may be gone already, as it should */
+            if (snap_find(s, m->ids[k], 0) >= 0 || timed) continue;
+            if (m->acked) bad(1, "acknowledged, but \"%s\" is not in the chat", m->ids[k]);
+            if (tick) bad(2, "the second tick went out for \"%s\", which is not stored", m->ids[k]);
+        }
+    }
+    int waiting = 0;
+    for (int i = 0; i < s->n; i++) {
+        if (s->l[i].dir == HISTORY_DIR_SENT && s->l[i].st == HISTORY_STATUS_PENDING) waiting++;
+    }
+    if (waiting != outbox_waiting()) bad(5, "%d message(s) \"waiting\" in the chat, %d in the outbox", waiting, outbox_waiting());
+    for (int i = 0; i < W->on; i++) {
+        if (strncmp(W->o[i].tag, "text ", 5) == 0 && snap_find(s, W->o[i].tag + 5, 0) < 0)
+            bad(5, "an own message went out and is not in the chat");
+    }
+}
+
+/* after everything was delivered: s against the run without a cut */
+static void look_last(const snap_t *s)
+{
+    const snap_t *r = &T->ref, *b = &T->base;
+    if (!s->open) { bad(3, "the chat does not open"); return; }
+    if (!relay_empty()) bad(3, "the chat takes no message any more: the relay keeps it");
+    int at = -1, missing_old = 0, old = 0;
+    for (int i = 0; i < r->n; i++) {
+        const line_t *l = &r->l[i];
+        int k = find_line(s, l, 0), was = find_line(b, l, 0);
+        if (was >= 0) old++;
+        if (k < 0) {
+            if (i < 3 && s->n >= SNAP_MAX - 2) continue;        /* scrolled out */
+            if (was >= 0) { missing_old++; if (T->c->rule != ALL_OR_NONE) bad(3, "the old message \"%s\" is gone", l->head); }
+            else if (strcmp(l->id, "later1") == 0 || strcmp(l->id, "later2") == 0 || strcmp(l->head, "own later") == 0)
+                bad(3, "a later message cannot be read");
+            else if (l->dir) bad(1, "the message \"%s\" is not in the chat", l->id);
+            else if (T->c->rule == RX) bad(5, "the own message \"%s\" is not in the chat", l->head);
+            else if (went_out(l->id)) bad(5, "an own message went out and is not in the chat");
+            continue;
+        }
+        if (find_line(s, l, k + 1) >= 0) bad(1, "\"%s\" is in the chat twice", l->head);
+        if (k < at) bad(1, "\"%s\" is in the wrong place", l->head);
+        at = k;
+        const line_t *g = &s->l[k];
+        if (!same_form(g, l)) {
+            if (was >= 0 && same_form(g, &b->l[was])) {
+                if (T->c->rule == RX) bad(7, "a change of \"%s\" was dropped", l->head);
+            } else {
+                bad(3, "\"%s\" has another form: \"%s\"", l->head, g->head);
+            }
+        }
+        if (l->dir == HISTORY_DIR_SENT && g->st == HISTORY_STATUS_PENDING) bad(5, "\"%s\" waits for ever", l->head);
+        if (l->dir == HISTORY_DIR_SENT && g->st == HISTORY_STATUS_FAILED && l->st != HISTORY_STATUS_FAILED)
+            bad(5, "\"%s\" is marked as not sent", l->head);
+    }
+    for (int i = 0; i < s->n; i++) {
+        const line_t *l = &s->l[i];
+        if (find_line(r, l, 0) >= 0 || find_line(b, l, 0) >= 0) continue;
+        bad(3, "a line nobody wrote: \"%s\"", l->head);
+    }
+    if (T->c->rule == ALL_OR_NONE) {
+        int n = 0;
+        for (int i = 0; i < b->n; i++) n += find_line(s, &b->l[i], 0) >= 0;
+        if (n && n < b->n - 3) bad(3, "%d of %d old messages are left", n, b->n);
+        (void)missing_old; (void)old;
+    }
+}
+
+static void look_card(void)
+{
+    static fsck_t f;
+    env_fsck(&f);
+    if (f.shared || f.freed || f.shorter) bad(6, "%s", f.what);
+}
+
+static bool text_may_be_there(void)
+{
+    /* the old text is still the message's, or the note was not deleted */
+    for (int i = 0; i < T->s1.n; i++) if (strstr(T->s1.l[i].head, T->c->gone)) return true;
+    return false;
+}
+
+/* ============================================================
+ * One run
+ * ============================================================ */
+
+static void afterwards(snap_t *out)
+{
+    relay_pump();
+    app_settle();
+    peer_read();
+    peer_text("later1", "a later message");
+    peer_text("later2", "and one more");
+    for (int i = 0; i < W->qn; i++) W->q[i].tries = 0;
+    relay_pump();
+    user_text("own later");
+    app_settle();
+    if (T->c->settle) T->c->settle();
+    peer_read();
+    snap_take(out);
+}
+
+static void run_one(cut_mode_t mode, long at, bool go_on, long at2)
+{
+    memset(T->hit, 0, sizeof(T->hit));
+    world_rollback();
+    world_boot();
+    char why[160];
+    HE->steps = 0;
+    HE->mode = mode;
+    HE->at = at;
+    HE->armed = true;
+    if (__builtin_setjmp(HE->jb) == 0) T->c->op();
+    HE->armed = false;
+    HE->mode = CUT_NONE;
+    if (go_on) {
+        /* the card works again: the relay is asked once more in the same run */
+        for (int i = 0; i < W->qn; i++) W->q[i].tries = 0;
+        relay_pump();
+        app_settle();
+        if (!ratchet_same_as_stored(why, sizeof(why))) bad(0, "stored and used ratchet differ: %s", why);
+    }
+    if (at2 >= 0) {
+        /* the power goes once more while the device starts and catches up */
+        HE->steps = 0;
+        HE->mode = at2 & 1 ? CUT_HALF : CUT_WHOLE;
+        HE->at = at2 / 2;
+        HE->armed = true;
+        if (__builtin_setjmp(HE->jb) == 0) { world_boot(); relay_pump(); app_settle(); }
+        HE->armed = false;
+        HE->mode = CUT_NONE;
+    }
+    if (T->verbose) printf("   -- %s%s at write %ld%s\n", mode == CUT_WHOLE ? "cut after" : mode == CUT_HALF ? "cut in" : "error", go_on ? " (goes on)" : "", at, at2 >= 0 ? ", then once more" : "");
+    world_boot();
+    snap_take(&T->s0);
+    if (T->verbose) snap_print("after the start", &T->s0);
+    look_first(&T->s0);
+    if (!ratchet_same_as_stored(why, sizeof(why))) bad(0, "stored and used ratchet differ: %s", why);
+    if (T->c->vault && T->c->vault(why, sizeof(why), false) != 0) bad(6, "%s", why);
+    look_card();
+    W->peer_bad = false;
+    afterwards(&T->s1);
+    if (T->verbose) snap_print("afterwards", &T->s1);
+    look_last(&T->s1);
+    if (W->peer_bad) bad(4, "a message of the device does not decrypt at the contact");
+    for (int i = 0; i < W->qn; i++) {
+        /* a message that arrived and is in no form in the chat: it did not decrypt */
+        if (strncmp(W->q[i].nids ? W->q[i].ids[0] : "", "later", 5) == 0 && snap_find(&T->s1, W->q[i].ids[0], 0) < 0)
+            bad(4, "the next message does not arrive: \"%s\"", W->q[i].ids[0]);
+    }
+    if (!ratchet_same_as_stored(why, sizeof(why))) bad(0, "stored and used ratchet differ: %s", why);
+    world_boot();
+    snap_take(&T->s2);
+    if (T->s2.n != T->s1.n || T->s2.open != T->s1.open) bad(3, "after a restart the chat has %d lines, before %d", T->s2.n, T->s1.n);
+    look_card();
+    if (T->c->vault && T->c->vault(why, sizeof(why), true) != 0) bad(6, "%s", why);
+    if (T->c->gone && !text_may_be_there()) {
+        char names[120];
+        bool note = T->c->vault == v_note_del;
+        if (note) {
+            char t[8];
+            if (sg_vault_read(T->note, t, sizeof(t), NULL, 0, NULL) == 0) goto counted;
+        }
+        if (env_scan(T->c->gone, names, sizeof(names)) > 0) bad(8, "the text is still in %s", names);
+        if (env_scan_records(T->c->gone) > 0) bad(8, "the text is still in a record");
+    }
+counted:
+    T->runs++;
+    for (int i = 0; i < 9; i++) T->bad[i] += T->hit[i];
+}
+
+static long reference(void)
+{
+    world_rollback();
+    world_boot();
+    snap_take(&T->base);
+    HE->steps = 0;
+    HE->n_sector = HE->n_record = HE->n_net = 0;
+    T->c->op();
+    long n = HE->steps;
+    if (T->verbose) printf("  %s, %d old messages: %ld writes (%ld sectors, %ld records, %ld to the relay)\n", T->c->name, T->m, n, HE->n_sector, HE->n_record, HE->n_net);
+    long s = HE->n_sector, r = HE->n_record;
+    app_settle();
+    char why[160];
+    memset(T->hit, 0, sizeof(T->hit));
+    if (!ratchet_same_as_stored(why, sizeof(why))) bad(0, "stored and used ratchet differ: %s", why);
+    T->ref_differs = T->hit[0];
+    afterwards(&T->ref);
+    if (T->verbose) snap_print("without a cut", &T->ref);
+    HE->n_sector = s; HE->n_record = r;
+    return n;
+}
+
+/* ============================================================
+ * Situations that are no cut: no card, a full or a damaged history, a
+ * message that does not decrypt
+ * ============================================================ */
+
+static char s_bin[48];              /* the chat's file (a constant after chat_file) */
+
+static void chat_file(void)
+{
+    char n[13];
+    extern bool sg_profile_file_name(const char *l, char out[13]);
+    sg_profile_file_name("chat_05.bin", n);
+    snprintf(s_bin, sizeof(s_bin), "/sdcard/simplego/data/%s", n);
+}
+
+static void patch(long at, const void *b, size_t n)
+{
+    cut_file_t *f = cut_fopen(s_bin, "r+b");
+    cut_fseek(f, at, SEEK_SET);
+    cut_fwrite(b, 1, n, f);
+    cut_fclose(f);
+}
+
+static void d_no_card(void) { HE->no_card = true; }
+static void d_empty(void) { cut_fclose(cut_fopen(s_bin, "wb")); }
+static void d_magic(void) { patch(0, "\0\0\0\0", 4); }
+static void d_header(void) { uint8_t z[32] = { 0 }; patch(0, z, 32); }
+static void d_format(void) { patch(12, "\x77", 1); }
+/* the count of a cut before Phone 38: one more than there are records */
+static void d_count(void) { uint8_t c[2]; cut_file_t *f = cut_fopen(s_bin, "rb"); cut_fseek(f, 6, SEEK_SET); cut_fread(c, 1, 2, f); cut_fclose(f); c[0]++; patch(6, c, 2); }
+static void d_half(void)
+{
+    uint8_t h[40] = { 0, 200, 3 };
+    long n = env_file_size(strrchr(s_bin, '/') + 1);
+    patch(n, h, sizeof(h));
+}
+static void d_length(void) { patch(32 + 400, "\xff\xff\xff\xff\xff\xff\xff\xff", 8); }
+/* the most records the header can count, each unreadable */
+static void d_full(void)
+{
+    uint8_t h[32], r[48];
+    cut_file_t *f = cut_fopen(s_bin, "rb");
+    cut_fread(h, 1, 32, f);
+    cut_fclose(f);
+    memset(r, 0x5a, sizeof(r));
+    r[0] = 0; r[1] = sizeof(r); r[2] = 3;
+    f = cut_fopen(s_bin, "wb");
+    h[6] = h[7] = 0xff;
+    cut_fwrite(h, 1, 32, f);
+    for (int i = 0; i < 65535; i++) cut_fwrite(r, 1, sizeof(r), f);
+    cut_fclose(f);
+}
+static void d_garbled(void) { rmsg_t *m = &W->q[W->qh]; m->env[m->len - 40] ^= 1; }
+
+typedef struct {
+    const char *name;
+    void (*damage)(void);
+    bool restart;               /* between the damage and the message */
+    bool lines;                 /* the old lines must still be there */
+    const char *line;           /* a line of the device that has to say it */
+    bool lost;                  /* the message itself cannot come */
+} sit_t;
+static const sit_t SITS[] = {
+    { "no card while it arrives",       d_no_card, false, true,  NULL, false },
+    { "an empty history file",          d_empty,   true,  false, NULL, false },
+    { "a header without its mark",      d_magic,   true,  true,  NULL, false },
+    { "a header of zeros",              d_header,  true,  true,  NULL, false },
+    { "a header of another format",     d_format,  true,  true,  NULL, false },
+    { "the count of an old cut",        d_count,   true,  true,  NULL, false },
+    { "half a record at the end",       d_half,    true,  true,  NULL, false },
+    { "a broken length in the middle",  d_length,  true,  false, "H",  false },
+    { "65,535 messages in the chat",    d_full,    true,  false, NULL, false },
+    { "a message that does not decrypt", d_garbled, false, true, "U",  true },
+};
+
+static int situations(void)
+{
+    int fails = 0;
+    static const case_t none = { "sit", "", p_text, op_rx, RX, NULL, NULL, NULL, { 9 } };
+    T->c = &none;
+    for (size_t i = 0; i < sizeof(SITS) / sizeof(SITS[0]); i++) {
+        const sit_t *s = &SITS[i];
+        world_new();
+        old_chat(9);
+        snap_take(&T->base);
+        peer_text("new", "a new message");
+        chat_file();
+        s->damage();
+        if (s->restart) world_boot();
+        chat_file();
+        char why[160] = "";
+        relay_pump();
+        bool acked = W->q[0].acked;
+        HE->no_card = false;
+        world_boot();
+        W->q[0].tries = 0;
+        relay_pump();
+        if (relay_empty()) { peer_text("later1", "a later message"); relay_pump(); }
+        user_text("own later");
+        app_settle();
+        peer_read();
+        snap_take(&T->s1);
+        world_boot();
+        snap_take(&T->s2);
+        if (T->verbose) snap_print(s->name, &T->s2);
+        int old = 0;
+        for (int k = 0; k < T->base.n; k++) old += find_line(&T->s2, &T->base.l[k], 0) >= 0;
+        bool said = !s->line;
+        for (int k = 0; k < T->s2.n; k++) said |= (T->s2.l[k].flags & HISTORY_FLAG_INFO_REC) && s->line && T->s2.l[k].head[0] == s->line[0];
+        if (!T->s2.open) snprintf(why, sizeof(why), "the chat does not open");
+        else if (!relay_empty()) snprintf(why, sizeof(why), "the chat takes no message any more");
+        else if (!s->lost && snap_find(&T->s2, "new", 0) < 0) snprintf(why, sizeof(why), "the message is not in the chat%s", acked ? ", and it was acknowledged" : "");
+        else if (snap_find(&T->s2, "later1", 0) < 0) snprintf(why, sizeof(why), "the next message is not in the chat");
+        else if (s->lines && old < T->base.n) snprintf(why, sizeof(why), "%d of %d old messages are left", old, T->base.n);
+        else if (!said) snprintf(why, sizeof(why), "nothing in the chat says so");
+        else if (T->s1.n != T->s2.n) snprintf(why, sizeof(why), "another chat after a restart");
+        printf("%-48s %s%s\n", s->name, why[0] ? "FAIL: " : "ok", why);
+        fails += why[0] != 0;
+    }
+    return fails;
+}
+
+static const char *const MODES[] = { "cut", "error, goes on", "error, restart", "cut twice" };
+
+static int run_case(const case_t *c, int group)
+{
+    T->c = c;
+    long sectors = 0, records = 0, runs = 0;
+    int lens = 0;
+    memset(T->all_bad, 0, sizeof(T->all_bad));
+    memset(T->why, 0, sizeof(T->why));
+    int more[] = { 1, 5, 10, 14, 19, 27, 34, 45 };
+    for (int li = 0; li < 14; li++) {
+        int m = li < 6 ? c->len[li] : T->more && c->len[1] ? more[li - 6] : 0;
+        if (m == 0) { if (li < 6) { li = 5; if (!T->more || !c->len[1]) break; } continue; }
+        if (m < 0) m = 0;
+        if (m && m < c->len[0]) continue;
+        T->m = m;
+        world_new();
+        old_chat(m);
+        c->prep(m);
+        if (W->peer_bad) { printf("the case itself is broken\n"); exit(3); }
+        world_base();
+        T->total = reference();
+        sectors += HE->n_sector; records += HE->n_record; lens++;
+        memset(T->bad, 0, sizeof(T->bad));
+        T->bad[0] = T->ref_differs;
+        T->runs = 0;
+        for (long k = 0; k < T->total; k++) {
+            if (group == 0) { run_one(CUT_WHOLE, k, false, -1); run_one(CUT_HALF, k, false, -1); }
+            else if (group == 1) { run_one(CUT_ERR_ONE, k, true, -1); run_one(CUT_ERR_ALL, k, true, -1); run_one(CUT_ERR_CARD, k, true, -1); }
+            else if (group == 2) { run_one(CUT_ERR_ONE, k, false, -1); run_one(CUT_ERR_ALL, k, false, -1); run_one(CUT_ERR_CARD, k, false, -1); }
+            else {
+                int step = T->more ? 1 : 3;
+                for (long j = k % step; j < 60; j += step) run_one(j & 1 ? CUT_HALF : CUT_WHOLE, k, false, j);
+            }
+        }
+        runs += T->runs;
+        for (int i = 0; i < 9; i++) T->all_bad[i] += T->bad[i];
+    }
+    long sum = 0;
+    for (int i = 0; i < 9; i++) sum += T->all_bad[i];
+    printf("%-32s %-15s %3ld+%-2ld %6ld |", c->name, MODES[group], sectors / lens, records / lens, runs);
+    for (int i = 1; i < 9; i++) printf(" %5ld", T->all_bad[i]);
+    printf(" %5ld  %s\n", T->all_bad[0], sum ? "" : "ok");
+    for (int i = 0; i < 9 && sum && !T->report; i++) if (T->why[i][0]) printf("       rule %c: %s\n", i ? '0' + i : 'S', T->why[i]);
+    fflush(stdout);
+    return sum ? 1 : 0;
+}
+
+int main(int argc, char **argv)
+{
+    env_init();
+    T = calloc(1, sizeof(*T));
+    int fails = 0, groups = 15, named = 0;
+    bool sit = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-v") == 0) T->verbose = HE->verbose = true;
+        else if (strcmp(argv[i], "-report") == 0) T->report = true;
+        else if (strcmp(argv[i], "-more") == 0) T->more = true;
+        else if (strncmp(argv[i], "-g", 2) == 0) groups = atoi(argv[i] + 2);
+        else { named++; sit |= strcmp(argv[i], "situations") == 0; }
+    }
+    if (sit || (!named && (groups & 1))) fails += situations();
+    if (groups & 1) printf("%-32s %-15s %6s %6s | %5s %5s %5s %5s %5s %5s %5s %5s %5s\n", "", "", "writes", "runs", "1", "2", "3", "4", "5", "6", "7", "8", "S");
+    for (int k = 0; k < NCASES; k++) {
+        bool want = named == 0;
+        for (int i = 1; i < argc; i++) want |= strcmp(argv[i], CASES[k].key) == 0;
+        for (int g = 0; want && g < 4; g++) if (groups & (1 << g)) fails += run_case(&CASES[k], g);
+    }
+    if (T->report) return 0;
+    printf("%s\n", fails ? "FAIL" : "PASS");
+    return fails ? 1 : 0;
+}

@@ -73,6 +73,12 @@
 #                 (content identical), nothing written to the card; Phone
 #                 24e: the ledger and recovery (two profile keys, a damaged
 #                 index, files.nam missing, names twice, stop and lock)
+# test_power_cut  Phone 38 (cut/): the power goes at every write to the card and
+#                 to the sealed records, or the write fails; what was
+#                 received and written must survive it. The core's sources on
+#                 ESP-IDF's FatFs on a RAM disk, with a relay that repeats
+#                 what was not acknowledged. FATFS: its folder (default: the
+#                 one of IDF_PATH; the Phone is built with ESP-IDF 6.1.1)
 # test_entropy_sources  sntrup761, libsodium X25519 and wolfCrypt (X448,
 #                 X25519, TLS random) draw only from the installed source
 #
@@ -355,6 +361,33 @@ gcc -O1 -Wall -Wextra -I "$SC/include" -I "$SC/private_include" -idirafter "$HER
 # test_sg_ftype   a file's type and vault area from its first bytes (addendum 4)
 gcc -O1 -Wall -Wextra -I "$SC/include" -idirafter "$HERE/stub" "$SC/util/sg_ftype.c" "$HERE/test_sg_ftype.c" -o "$OUT/test_sg_ftype"
 
+# Phone 38: power cuts. Every source with cut_port.h in front: its stdio,
+# heap and clock are the test's (cut_env.c)
+FATFS="${FATFS:-$IDF_PATH/components/fatfs/src}"
+CUT_INC="-DSODIUM_STATIC -I $HERE/cut -I $FATFS $SI -I $SC/include -I $SC/private_include -I $R/components/sntrup761/include -I $R/components/zstd/include -I $J"
+mkdir -p "$OUT/cut"
+rm -f "$OUT"/cut/*.o
+for f in state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store \
+         protocol/smp_ratchet protocol/smp_ratchet_sync protocol/smp_agent protocol/smp_chat \
+         core/smp_chat_rx core/sg_info core/smp_msg_act core/smp_chat_local \
+         util/sg_name util/sg_ftype util/sg_meta util/sg_meta_mp4 util/sg_meta_zip util/sg_inflate util/sg_send \
+         util/sg_seccode xftp/xftp_rx xftp/xftp_descr xftp/xftp_policy; do
+    # shellcheck disable=SC2086
+    gcc -c -O1 -w -include "$HERE/cut/cut_port.h" $CUT_INC "$SC/$f.c" -o "$OUT/cut/$(basename "$f").o" &
+done
+# shellcheck disable=SC2086
+gcc -c -O1 -w -include "$HERE/cut/cut_port.h" $CUT_INC "$J/cJSON.c" -o "$OUT/cut/cJSON.o" &
+for f in ff ffunicode; do
+    # shellcheck disable=SC2086
+    gcc -c -O1 -w $CUT_INC "$FATFS/$f.c" -o "$OUT/cut/$f.o" &
+done
+for f in cut_env cut_world test_power_cut; do
+    # shellcheck disable=SC2086
+    gcc -c -O1 -Wall -Wextra -Wno-array-parameter $CUT_INC "$HERE/cut/$f.c" -o "$OUT/cut/$f.o" &
+done
+wait
+gcc "$OUT"/cut/*.o "$OUT/zstd.o" "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" -o "$OUT/test_power_cut" -ladvapi32
+
 # Picture decoding (components/sg_image): the libjpeg-turbo decoder in 8 bits,
 # LodePNG's decoder, sg_image; every heap block counted (sg_image_host_alloc)
 IMG="$R/components/sg_image"
@@ -389,4 +422,4 @@ gcc -O1 -Wall -Wextra $XFTP_INC $XFTP_SRC "$HERE/xftp_lab.c" $XFTP_TLS "$OUT/zst
     "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" "$OUT/libwolf_host.a" -DXFTP_LAB_IMAGE -I "$IMG/include" $IMG_OBJ \
     -D__USE_MINGW_ANSI_STDIO=1 -o "$OUT/xftp_lab" -lws2_32 -lcrypt32 -ladvapi32 -pthread
 
-echo "built: $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
+echo "built: $OUT/test_power_cut $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
