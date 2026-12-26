@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "nvs_flash.h"
 
+#include "efuse_guard.h"
 #include "simplego_core.h"      /* the core's API: the only core header */
 #include "template_platform.h"
 
@@ -24,6 +25,7 @@ static void on_core_event(const sg_event_t *evt, void *ctx)
 
 void app_main(void)
 {
+    efuse_guard();                        /* first: an image that burns eFuses runs on its board only */
     ESP_LOGI(TAG, "SimpleGo %s", simplego_core_version());
 
     template_platform_register();          /* before simplego_core_init */

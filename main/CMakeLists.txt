@@ -30,11 +30,16 @@ include("${DEVICE_DIR}/device.cmake")
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     message(STATUS "SimpleGo device: ${SIMPLEGO_DEVICE}")
+    # stops a build that would burn eFuses unless it names its board
+    include("${CMAKE_CURRENT_LIST_DIR}/efuse_guard.cmake")
 endif()
 
 idf_component_register(
     SRC_DIRS ${DEVICE_SRC_DIRS}
-    INCLUDE_DIRS ${DEVICE_INCLUDE_DIRS}
+    INCLUDE_DIRS "." ${DEVICE_INCLUDE_DIRS}
     EMBED_FILES ${DEVICE_EMBED_FILES}
     REQUIRES simplego_core ${DEVICE_REQUIRES}
 )
+if(EFUSE_GUARD_MAC)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE "SIMPLEGO_BURN_EFUSES_ON=\"${EFUSE_GUARD_MAC}\"")
+endif()

@@ -28,6 +28,7 @@
 #include "esp_rom_sys.h"
 #include "hal/cache_ll.h"
 
+#include "efuse_guard.h"
 #include "simplego_core.h"
 #include "sg_profile.h"
 #include "sg_mem.h"
@@ -284,6 +285,8 @@ static bool lock_in_place(void)
 
 void app_main(void)
 {
+    /* before the first NVS access: p4_tor_region_reserve() below makes one */
+    efuse_guard();
     /* Phone 19t: stdout and stderr never fail (Tor's Rust code aborts on a
      * failed write to stderr; the USB console fails without a host) */
     p4_console_harden();

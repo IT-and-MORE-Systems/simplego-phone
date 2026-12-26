@@ -2,7 +2,11 @@
 # WARNING: on the first boot ESP-IDF burns a random HMAC key into eFuse
 # BLOCK_KEY1. This is IRREVERSIBLE: the key block can never be changed or
 # erased, and NVS data cannot be read without it. See docs/BUILD_SYSTEM.md.
-#   idf.py -DSDKCONFIG_DEFAULTS="devices/esp32p4_jc4880/sdkconfig.defaults;sdkconfig.defaults.vault" build
+# So the build stops unless it names the ONE board it is for by its MAC
+# address, and the image burns nothing on any other one (main/efuse_guard.cmake,
+# main/efuse_guard.h). It has never been set up or tested on the Phone.
+#   idf.py -DSDKCONFIG_DEFAULTS="devices/<board>/sdkconfig.defaults;sdkconfig.defaults.vault" \
+#          -DSIMPLEGO_BURN_EFUSES_ON=<MAC of that board> build
 CONFIG_NVS_ENCRYPTION=y
 CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
 CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=1
