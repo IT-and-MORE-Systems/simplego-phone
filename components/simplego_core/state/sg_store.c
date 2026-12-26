@@ -11,6 +11,7 @@
 #endif
 #endif
 #include "sg_store.h"
+#include "sg_cardfile.h"
 #include "sg_profile_keys.h"
 #include "core_platform.h"
 #include "sg_entropy.h"
@@ -19,12 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#ifdef _WIN32
-#include <io.h>
-#define fsync(fd) _commit(fd)       /* the host tests */
-#else
-#include <unistd.h>
-#endif
 #include "sodium.h"
 
 #ifndef SG_STORE_DIR
@@ -97,23 +92,26 @@ void (*sg_store_test_destroyed)(void);
 /* Block 0 destroyed (random bytes, on the card before anything else
  * happens), then the file removed (the lock is held). Without block 0 the
  * others cannot be decrypted, and a card may keep old copies of whatever
- * is overwritten: sg_store.h says why the rest is left. */
-static void destroy_file(const char *path)
+ * is overwritten: sg_store.h says why the rest is left. Phone 38: false if
+ * the card did not take it; the name stays then, for the next try. */
+static bool destroy_file(const char *path)
 {
+    int there = sg_cardfile_is(path, NULL);
+    if (there <= 0) return there == 0;
     FILE *f = fopen(path, "r+b");
-    if (f) {
-        uint8_t junk[1024];
-        for (size_t o = 0; o < SG_STORE_BLOCK; o += sizeof(junk)) {
-            randombytes_buf(junk, sizeof(junk));
-            if (fwrite(junk, 1, sizeof(junk), f) != sizeof(junk)) break;
-        }
-        if (fflush(f) == 0) fsync(fileno(f));
-        fclose(f);
-#ifdef SG_FILES_TEST_HOOKS
-        if (sg_store_test_destroyed) sg_store_test_destroyed();
-#endif
+    if (!f) return false;
+    uint8_t junk[1024];
+    bool ok = true;
+    for (size_t o = 0; ok && o < SG_STORE_BLOCK; o += sizeof(junk)) {
+        randombytes_buf(junk, sizeof(junk));
+        ok = fwrite(junk, 1, sizeof(junk), f) == sizeof(junk);
     }
-    remove(path);
+    if (!sg_cardfile_sync(f)) ok = false;
+    if (fclose(f) != 0) ok = false;
+#ifdef SG_FILES_TEST_HOOKS
+    if (sg_store_test_destroyed) sg_store_test_destroyed();
+#endif
+    return ok && remove(path) == 0;
 }
 
 int sg_store_create(uint64_t *id, sg_store_w_t **out)
@@ -482,9 +480,9 @@ int sg_store_delete(uint64_t id)
     char path[64];
     if (!path_of(id, path, sizeof(path))) return SG_STORE_ERR_NOKEY;
     if (!sg_platform_storage_lock(LOCK_MS)) return SG_STORE_ERR_IO;
-    destroy_file(path);
+    bool ok = destroy_file(path);
     sg_platform_storage_unlock();
-    return SG_STORE_OK;
+    return ok ? SG_STORE_OK : SG_STORE_ERR_IO;
 }
 
 int sg_store_put(const uint8_t *data, size_t len, uint64_t *id)

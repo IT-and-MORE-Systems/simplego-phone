@@ -49,8 +49,8 @@ int sg_cardfile_get(const char *path, size_t max, uint8_t **buf, size_t *n);
 bool sg_cardfile_copy(const char *from, uint32_t skip, const char *to);
 
 /** Nobody can read it any more and its name is gone: the first sector (a
- *  salt, a nonce, a stream header) overwritten and on the card, then the
- *  name. True also when it was not there. After a cut in between the file
+ *  salt, a nonce, a stream header) overwritten and on the card, of a small
+ *  file (16 KB) the rest too, then the name. True also when it was not there. After a cut in between the file
  *  begins with SG_CARDFILE_GONE: destroy it again. */
 bool sg_cardfile_destroy(const char *path);
 #define SG_CARDFILE_GONE "SGGONE\0\0"      /* 8 bytes; random ones follow */

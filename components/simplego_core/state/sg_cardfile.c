@@ -22,6 +22,7 @@
 #include "sodium.h"
 
 #define STEP 4096u
+#define SMALL 16384u            /* sg_cardfile_destroy overwrites all of it */
 
 int sg_cardfile_is(const char *path, uint32_t *size)
 {
@@ -89,6 +90,13 @@ bool sg_cardfile_destroy(const char *path)
         memcpy(junk, SG_CARDFILE_GONE, SG_CARDFILE_GONE_LEN);
         size_t k = size < sizeof(junk) ? size : sizeof(junk);
         bool ok = fwrite(junk, 1, k, f) == k && sg_cardfile_sync(f);
+        /* a small file goes as a whole */
+        for (uint32_t p = (uint32_t)k; ok && size <= SMALL && p < size; p += (uint32_t)k) {
+            randombytes_buf(junk, sizeof(junk));
+            k = size - p < sizeof(junk) ? size - p : sizeof(junk);
+            ok = fwrite(junk, 1, k, f) == k;
+        }
+        if (ok) ok = fflush(f) == 0;
         if (fclose(f) != 0) ok = false;
         if (!ok) return false;
     }

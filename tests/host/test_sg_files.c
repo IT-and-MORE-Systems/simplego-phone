@@ -138,6 +138,14 @@ static int dir_files(long *bytes, bool *aligned)
     return n;
 }
 
+/* one of the profile's own files on the card, by its logical name */
+static void own_path(char *out, size_t cap, const char *logical)
+{
+    char n[13] = "";
+    sg_profile_file_name(logical, n);
+    snprintf(out, cap, "%s/%s", SG_STORE_DIR, n);
+}
+
 static void dir_clear(void)
 {
     DIR *d = opendir(SG_STORE_DIR);
@@ -539,8 +547,8 @@ static void test_files(void)
     int slots[8];
     CHECK(sg_files_chat_pending_list(-1, ids, slots, 8) == 1 && slots[0] == 3 && strcmp(ids[0], "msgA") == 0,
           "files: the pending list");
-    CHECK(offer(3, "msgA", SG_XFTP_KIND_IMAGE, "IMG_1.jpg", sizeof(pic)) == 0 && dir_files(NULL, NULL) == 3,
-          "files: offered twice, kept once (index, description, preview)");
+    CHECK(offer(3, "msgA", SG_XFTP_KIND_IMAGE, "IMG_1.jpg", sizeof(pic)) == 0 && dir_files(NULL, NULL) == 4,
+          "files: offered twice, kept once (index and its helper, description, preview)");
 
     CHECK(download(3, "msgA", "Anna", pic, sizeof(pic), false) == 0, "files: downloaded into the store");
     CHECK(sg_files_chat_get(3, "msgA", &ci) == 0 && ci.state == SG_FILES_CHAT_STORED && ci.item != 0,
@@ -606,8 +614,8 @@ static void test_files(void)
     long bytes = 0;
     bool aligned = false;
     int nf = dir_files(&bytes, &aligned);
-    CHECK(nf == 4 && aligned,
-          "files: one stored file for chat and vault (index, ledger, preview, picture), all 4 KB blocks");
+    CHECK(nf == 6 && aligned,
+          "files: one stored file for chat and vault (index, ledger, a helper each, preview, picture), all 4 KB blocks");
 
     /* a second picture lands in the same folder, a file elsewhere */
     offer(3, "msgB", SG_XFTP_KIND_IMAGE, "IMG_2.jpg", 5000);
@@ -960,11 +968,23 @@ static void test_files(void)
     sg_files_close();
     profile(1);
 
-    /* a damaged index is not used */
-    char bin[13], ip[300];
-    sg_profile_file_name("files.bin", bin);
-    snprintf(ip, sizeof(ip), "%s/%s", SG_STORE_DIR, bin);
+    /* a damaged index: its helper has the same (Phone 38), and puts it right */
+    char ip[300], hp[300];
+    own_path(ip, sizeof(ip), "files.bin");
+    own_path(hp, sizeof(hp), "files.old");
+    CHECK(sg_files_open() == 0, "files: the first profile again");
+    int photos = sg_files_count_area(SG_AREA_PHOTOS);
+    sg_files_close();
     flip(ip, 100);
+    CHECK(photos > 0 && sg_files_open() == 0 && sg_files_count_area(SG_AREA_PHOTOS) == photos,
+          "files: a damaged index: the helper has it");
+    sg_files_close();
+    flip(hp, 100);
+    CHECK(sg_files_open() == 0 && sg_files_count_area(SG_AREA_PHOTOS) == photos, "files: and the index is whole again");
+    sg_files_close();
+    /* both damaged: not used */
+    flip(ip, 100);
+    flip(hp, 120);                      /* another byte than before: it stays damaged */
     CHECK(sg_files_open() == 0 && sg_files_count_area(SG_AREA_PHOTOS) == 0, "files: a damaged index is not used");
     sg_files_close();
     dir_clear();
@@ -1565,18 +1585,20 @@ static void test_names(void)
     CHECK(same == 3, "names: all three back after a reopen, the same in the vault and the chat");
     /* the index itself holds at most 63 bytes of a name (an older firmware
      * reads it); the long ones are in files.nam */
-    char nam[13], np[300], bin[13], bp[300], keep[300];
+    char nam[13], np[300], bin[13], bp[300], keep[300], hp[300];
     sg_profile_file_name("files.nam", nam);
     sg_profile_file_name("files.bin", bin);
     snprintf(np, sizeof(np), "%s/%s", SG_STORE_DIR, nam);
     snprintf(bp, sizeof(bp), "%s/%s", SG_STORE_DIR, bin);
     snprintf(keep, sizeof(keep), "%s/keep.nam", SG_STORE_DIR);
+    own_path(hp, sizeof(hp), "files.nmt");
     struct stat nst;
     CHECK(stat(np, &nst) == 0, "names: the long names have their own file");
     {
         /* the index as an older firmware sees it: no files.nam */
         sg_files_close();
         rename(np, keep);
+        remove(hp);
         int good = sg_files_open() == SG_FILES_OK;
         for (int i = 0; i < 3 && good; i++) {
             char mid[16], s64[64];
@@ -1612,10 +1634,12 @@ static void test_names(void)
         sg_files_chat_get(3, "name1", &c1);
         sg_files_close();
         rename(np, keep);                       /* files.nam as it was */
+        remove(hp);
         sg_files_open();
         CHECK(sg_files_rename(c1.item, "Kurz.pdf") == 0, "names: renamed while files.nam is away");
         sg_files_close();
         remove(np);                             /* what this save wrote */
+        remove(hp);
         rename(keep, np);                       /* the stale files.nam back */
         sg_files_node_t n1;
         CHECK(sg_files_open() == SG_FILES_OK && sg_files_get(c1.item, &n1) == 0 && strcmp(n1.name, "Kurz.pdf") == 0,
@@ -1892,10 +1916,12 @@ static void test_recover(void)
     snprintf(lp, sizeof(lp), "%s/%s", SG_STORE_DIR, led);
     sg_files_close();
     remove(lp);
+    own_path(lp, sizeof(lp), "files.ldt");
+    remove(lp);
     sg_files_open();
     before = dir_files(NULL, NULL);
     CHECK(sg_files_test_damage() == 0 && sg_files_recover("Recovered", NULL, NULL, NULL, &st) == 0 && st.total == 0 &&
-              dir_files(NULL, NULL) >= before,
+              dir_files(NULL, NULL) >= before - 1,      /* the damage took the index's helper */
           "recover: without a ledger nothing is found and nothing deleted");
     sg_files_close();
 

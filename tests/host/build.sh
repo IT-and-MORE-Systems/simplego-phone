@@ -347,7 +347,7 @@ gcc -O1 -Wall -Wextra -DHOST_ARGON2 -DSODIUM_STATIC $SI -I "$SC/include" -I "$SC
 gcc -c -O1 -Wall -Wextra "$HERE/test_mem_count.c" -o "$OUT/test_mem_count.o"
 gcc -O1 -Wall -Wextra -DSODIUM_STATIC $SI -I "$SC/include" -I "$SC/private_include" -idirafter "$HERE/stub" \
     -include "$HERE/test_mem_count.h" -DSG_STORE_DIR="\"$OUT/store\"" -DSG_SEND_VECTORS="\"$HERE/vectors/send\"" \
-    -DSG_FILES_TEST_HOOKS "$SC/state/sg_store.c" "$SC/state/sg_files.c" "$SC/util/sg_ftype.c" "$SC/util/sg_meta.c" \
+    -DSG_FILES_TEST_HOOKS "$SC/state/sg_store.c" "$SC/state/sg_files.c" "$SC/state/sg_cardfile.c" "$SC/util/sg_ftype.c" "$SC/util/sg_meta.c" \
     "$SC/util/sg_meta_mp4.c" "$SC/util/sg_meta_zip.c" "$SC/util/sg_inflate.c" "$SC/util/sg_send.c" \
     "$SC/util/sg_name.c" "$HERE/test_sg_files.c" "$HERE/sodium_host_stub.c" "$OUT/test_mem_count.o" "$OUT/libsodium_host.a" \
     -o "$OUT/test_sg_files" -ladvapi32

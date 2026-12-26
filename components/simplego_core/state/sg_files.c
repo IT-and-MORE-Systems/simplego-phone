@@ -15,6 +15,16 @@
  * all little-endian. Sealed with the profile's file key under the name of
  * the .bin file (so .old opens the same way).
  *
+ * Phone 38: how it is written. FatFs renames in two steps, and a power cut
+ * between them left two names on the same clusters; the next deletion of
+ * one freed them under the other. So nothing is renamed any more. Each of
+ * the three files here has a helper beside it (.old for .bin, .nmt for
+ * .nam, .ldt for .led): first the whole new content goes there, then in
+ * place into the file itself. The helper ends with the first 32 bytes of
+ * the file it replaces: while those still stand there, or the file does
+ * not open, the helper is what counts (pair_get). An older firmware reads
+ * the .bin, and the .old when the .bin does not open: what it did before.
+ *
  * Phone 24d: names are kept up to SG_FILES_NAME_MAX - 1 bytes, but the
  * index holds at most 63 of each (shortened in the middle, as sg_name.h),
  * which is what every older firmware reads: one that finds a longer name
@@ -48,6 +58,7 @@
 #include "sg_ftype.h"
 #include "sg_meta.h"
 #include "sg_send.h"
+#include "sg_cardfile.h"
 #include "sg_store.h"
 #include "sg_vault.h"
 #include "sg_profile.h"
@@ -542,63 +553,191 @@ static bool deserialise(idx_t *x, const uint8_t *b, size_t len)
  * The index on the card
  * ------------------------------------------------------------------- */
 
-static int read_whole(const char *path, uint8_t **out, size_t *len)
+/* Phone 38: a sealed file and its helper (see the top of this file) */
+enum { P_IDX, P_NAM, P_LED, PAIRS };
+static const struct {
+    const char *ext, *side;
+    const char *tmp;                    /* what an older firmware renamed from, besides the helper */
+    const char *spare;                  /* sg_cardfile_part */
+} PAIR[PAIRS] = {
+    { "bin", "old", "tmp", "spr" }, { "nam", "nmt", NULL, "nsp" }, { "led", "ldt", NULL, "lsp" },
+};
+#define PAIR_HEAD 32                    /* the length and the nonce: another one with every write */
+static struct {
+    bool side_counts;                   /* the file itself is damaged or older than its helper */
+    bool there;                         /* the file itself exists; head: how it begins */
+    uint8_t head[PAIR_HEAD];
+} s_pair[PAIRS];
+
+typedef struct {
+    char name[13];                      /* the main file's: both are sealed under it */
+    char main[64], side[64], tmp[64], spare[64];
+} pair_path_t;
+
+static bool pair_paths(int w, pair_path_t *p)
 {
-    *out = NULL;
-    *len = 0;
-    if (!sg_platform_storage_lock(5000)) return -1;
-    FILE *f = fopen(path, "rb");
-    int rc = -1;
-    if (f) {
-        fseek(f, 0, SEEK_END);
-        long size = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (size > SG_SEAL_OVERHEAD && (unsigned long)size <= IDX_MAX_BYTES + 4096) {
-            uint8_t *b = malloc((size_t)size);
-            if (b && fread(b, 1, (size_t)size, f) == (size_t)size) {
-                *out = b;
-                *len = (size_t)size;
-                rc = 0;
-            } else {
-                free(b);
-            }
+    char n[13];
+    memset(p, 0, sizeof(*p));
+    if (!idx_name(PAIR[w].ext, p->name) || !idx_name(PAIR[w].side, n)) return false;
+    snprintf(p->main, sizeof(p->main), "%s/%s", SG_STORE_DIR, p->name);
+    snprintf(p->side, sizeof(p->side), "%s/%s", SG_STORE_DIR, n);
+    if (!idx_name(PAIR[w].spare, n)) return false;
+    snprintf(p->spare, sizeof(p->spare), "%s/%s", SG_STORE_DIR, n);
+    if (!PAIR[w].tmp) return true;
+    if (!idx_name(PAIR[w].tmp, n)) return false;
+    snprintf(p->tmp, sizeof(p->tmp), "%s/%s", SG_STORE_DIR, n);
+    return true;
+}
+
+/* pt is the file's content from now on: SG_FILES_OK once the first of the
+ * two copies is on the card. Any other result: the old content counts. */
+static int pair_put(int w, const uint8_t *pt, size_t pl)
+{
+    pair_path_t p;
+    if (!pair_paths(w, &p)) return SG_FILES_ERR_CLOSED;
+    size_t sl = pl + SG_SEAL_OVERHEAD;
+    size_t total = ((4 + sl + PAIR_HEAD + 4095) / 4096) * 4096;
+    uint8_t *out = malloc(total);
+    if (!out) return SG_FILES_ERR_NOMEM;
+    int rc = SG_FILES_ERR_IO;
+    /* the copy that counts now is written last */
+    bool side_first = !s_pair[w].side_counts;
+    for (int k = 0; k < 2; k++) {
+        bool side = (k == 0) == side_first;
+        for (int i = 0; i < 4; i++) out[i] = (uint8_t)(sl >> (8 * i));
+        if (sg_profile_file_seal(p.name, pt, pl, out + 4) != 0) {
+            if (k == 0) rc = SG_FILES_ERR_CLOSED;
+            break;
         }
-        fclose(f);
+        randombytes_buf(out + 4 + sl, total - 4 - sl);
+        if (side && side_first && s_pair[w].there) memcpy(out + total - PAIR_HEAD, s_pair[w].head, PAIR_HEAD);
+        bool ok = false;
+        if (sg_platform_storage_lock(5000)) {
+            ok = sg_cardfile_put(side ? p.side : p.main, out, total);
+            /* what is in it must not count one day */
+            if (!ok && side && side_first) sg_cardfile_destroy(p.side);
+            sg_platform_storage_unlock();
+        }
+        if (!side) {
+            s_pair[w].side_counts = !ok;
+            s_pair[w].there |= ok;
+            if (ok) memcpy(s_pair[w].head, out, PAIR_HEAD);
+        }
+        if (k == 0 && !ok) break;
+        rc = SG_FILES_OK;
     }
-    sg_platform_storage_unlock();
+    sodium_memzero(out, total);
+    free(out);
     return rc;
 }
 
-/* opens a sealed index file: 1 ok, 0 not there, -1 damaged */
-static int idx_load_one(const char *ext, const char *bin83, idx_t *x)
+/* one of the two files opened into a new buffer: 1, 0 not there (or never
+ * written to its end), -1 it does not open, -2 the card did not answer */
+static int pair_open(const char *path, const char *name, uint8_t **pt, size_t *pl, uint8_t *head, uint8_t *tail)
 {
-    char n83[13], path[64];
-    if (!idx_name(ext, n83)) return -1;
-    snprintf(path, sizeof(path), "%s/%s", SG_STORE_DIR, n83);
-    struct stat st;
-    if (!sg_platform_storage_lock(5000)) return -1;
-    bool there = stat(path, &st) == 0;
-    sg_platform_storage_unlock();
-    if (!there) return 0;
     uint8_t *raw = NULL;
     size_t rl = 0;
-    if (read_whole(path, &raw, &rl) != 0) return -1;
-    /* the padding (to 4 KB) follows the sealed part: its length first */
-    int rc = -1;
-    if (rl >= 4 + SG_SEAL_OVERHEAD) {
-        size_t sl = (size_t)raw[0] | ((size_t)raw[1] << 8) | ((size_t)raw[2] << 16) | ((size_t)raw[3] << 24);
-        if (sl >= SG_SEAL_OVERHEAD && sl <= rl - 4) {
-            size_t pl = sl - SG_SEAL_OVERHEAD;
-            uint8_t *pt = malloc(pl ? pl : 1);
-            if (pt && sg_profile_file_open(bin83, raw + 4, sl, pt) == 0) rc = deserialise(x, pt, pl) ? 1 : -1;
-            if (pt) {
-                sodium_memzero(pt, pl);
-                free(pt);
-            }
+    *pt = NULL;
+    *pl = 0;
+    if (!sg_platform_storage_lock(5000)) return -2;
+    int rc = sg_cardfile_get(path, IDX_MAX_BYTES + 8192, &raw, &rl);
+    sg_platform_storage_unlock();
+    if (rc < 0) return -2;
+    if (rc == 0 || rl == 0) {
+        free(raw);
+        return 0;
+    }
+    rc = -1;
+    /* the padding follows the sealed part: its length first */
+    size_t sl = rl >= 4 ? ((size_t)raw[0] | ((size_t)raw[1] << 8) | ((size_t)raw[2] << 16) | ((size_t)raw[3] << 24)) : 0;
+    if (sl >= SG_SEAL_OVERHEAD && sl <= rl - 4) {
+        size_t n = sl - SG_SEAL_OVERHEAD;
+        uint8_t *b = malloc(n ? n : 1);
+        if (!b) {
+            rc = -2;
+        } else if (sg_profile_file_open(name, raw + 4, sl, b) == 0) {
+            *pt = b;
+            *pl = n;
+            rc = 1;
+        } else {
+            sodium_memzero(b, n);
+            free(b);
         }
+        if (head) memcpy(head, raw, PAIR_HEAD);
+        if (tail) memcpy(tail, raw + rl - PAIR_HEAD, PAIR_HEAD);
     }
     free(raw);
     return rc;
+}
+
+/* What a power cut under an older firmware left: two names on the same
+ * clusters, and the file it renamed from. False: the card did not answer. */
+static bool pair_mend(int w, const pair_path_t *p)
+{
+    const char *twin[2] = { p->side, p->tmp };
+    int nt = PAIR[w].tmp ? 2 : 1;
+    if (!sg_platform_storage_lock(5000)) return false;
+    bool ok = sg_cardfile_part_finish(p->main, twin, nt, p->spare);
+    int same = 0;
+    for (int i = 0; ok && i < nt && same == 0; i++) {
+        same = sg_cardfile_twins(p->main, twin[i]);
+        ok = same >= 0;
+    }
+    if (ok && same == 1) {
+        FLOGW("two names on one file, parted");
+        ok = sg_cardfile_part(p->main, twin, nt, p->spare);
+    }
+    /* only the older firmware reads or writes this one; it renamed the .bin
+     * to .old first, so what is in it is not yet the index's */
+    if (ok && PAIR[w].tmp) ok = sg_cardfile_destroy(p->tmp);
+    sg_platform_storage_unlock();
+    return ok;
+}
+
+/* The content into a new buffer (*pt, *pl: wipe and free): 1, 0 there is
+ * none, -1 damaged or not this profile's, -2 the card did not answer. A
+ * change a power cut stopped is finished. */
+static int pair_get(int w, uint8_t **pt, size_t *pl)
+{
+    pair_path_t p;
+    *pt = NULL;
+    *pl = 0;
+    if (!pair_paths(w, &p)) return -2;
+    if (!pair_mend(w, &p)) return -2;
+    uint8_t head[PAIR_HEAD], tail[PAIR_HEAD], *side = NULL;
+    size_t sn = 0;
+    int m = pair_open(p.main, p.name, pt, pl, head, NULL);
+    int s = pair_open(p.side, p.name, &side, &sn, NULL, tail);
+    if (m != 1 && s != 1 && (m == -2 || s == -2)) return -2;
+    s_pair[w].side_counts = false;
+    s_pair[w].there = m != 0;
+    if (m == 1) memcpy(s_pair[w].head, head, PAIR_HEAD);
+    if (s == 1 && (m != 1 || memcmp(tail, head, PAIR_HEAD) == 0)) {
+        if (*pt) {
+            sodium_memzero(*pt, *pl);
+            free(*pt);
+        }
+        *pt = side;
+        *pl = sn;
+        s_pair[w].side_counts = true;
+        if (pair_put(w, side, sn) != SG_FILES_OK) FLOGW("the last change is in the helper file only");
+        return 1;
+    }
+    if (side) {
+        sodium_memzero(side, sn);
+        free(side);
+    }
+    if (m == 1) return 1;
+    return m == 0 && s == 0 ? 0 : -1;
+}
+
+/* The file and its helper go */
+static void pair_drop(int w)
+{
+    pair_path_t p;
+    if (!pair_paths(w, &p) || !sg_platform_storage_lock(5000)) return;
+    if (sg_cardfile_destroy(p.side) && sg_cardfile_destroy(p.main)) memset(&s_pair[w], 0, sizeof(s_pair[w]));
+    sg_platform_storage_unlock();
 }
 
 static int names_save(const idx_t *x);
@@ -607,61 +746,13 @@ static int led_save(void);
 static int idx_save(void)
 {
     idx_t *x = s_x;
-    char bin83[13], tmp83[13], old83[13];
-    if (!idx_name("bin", bin83) || !idx_name("tmp", tmp83) || !idx_name("old", old83)) return SG_FILES_ERR_CLOSED;
     wbuf_t w = { 0 };
     serialise(x, &w);
-    if (w.bad || w.len > IDX_MAX_BYTES) {
-        if (w.b) {
-            sodium_memzero(w.b, w.cap);
-            free(w.b);
-        }
-        return SG_FILES_ERR_NOMEM;
+    int rc = w.bad || w.len > IDX_MAX_BYTES ? SG_FILES_ERR_NOMEM : pair_put(P_IDX, w.b, w.len);
+    if (w.b) {
+        sodium_memzero(w.b, w.cap);
+        free(w.b);
     }
-    size_t sl = w.len + SG_SEAL_OVERHEAD;
-    size_t total = ((4 + sl + 4095) / 4096) * 4096;
-    uint8_t *out = calloc(1, total);
-    int rc = SG_FILES_ERR_NOMEM;
-    if (out) {
-        out[0] = (uint8_t)sl;
-        out[1] = (uint8_t)(sl >> 8);
-        out[2] = (uint8_t)(sl >> 16);
-        out[3] = (uint8_t)(sl >> 24);
-        if (sg_profile_file_seal(bin83, w.b, w.len, out + 4) != 0) {
-            rc = SG_FILES_ERR_CLOSED;
-        } else {
-            randombytes_buf(out + 4 + sl, total - 4 - sl);
-            char tp[64], bp[64], op[64];
-            snprintf(tp, sizeof(tp), "%s/%s", SG_STORE_DIR, tmp83);
-            snprintf(bp, sizeof(bp), "%s/%s", SG_STORE_DIR, bin83);
-            snprintf(op, sizeof(op), "%s/%s", SG_STORE_DIR, old83);
-            rc = SG_FILES_ERR_IO;
-            if (sg_platform_storage_lock(5000)) {
-                FILE *f = fopen(tp, "wb");
-                bool ok = f && fwrite(out, 1, total, f) == total;
-                if (f && fclose(f) != 0) ok = false;
-                if (ok) {
-                    remove(op);
-                    struct stat st;
-                    bool had = stat(bp, &st) == 0;
-                    if (!had || rename(bp, op) == 0) {
-                        if (rename(tp, bp) == 0) {
-                            remove(op);
-                            rc = SG_FILES_OK;
-                        } else if (had) {
-                            rename(op, bp);
-                        }
-                    }
-                }
-                if (rc != SG_FILES_OK) remove(tp);
-                sg_platform_storage_unlock();
-            }
-        }
-        sodium_memzero(out, total);
-        free(out);
-    }
-    sodium_memzero(w.b, w.cap);
-    free(w.b);
     if (rc != SG_FILES_OK) FLOGW("index not saved (%d)", rc);
     else {
         names_save(x);          /* Phone 24d: after the index (an older one keeps working without) */
@@ -674,13 +765,10 @@ static int idx_save(void)
  * Phone 24d: the names longer than the index holds ("files.nam")
  * ------------------------------------------------------------------- */
 
+static uint8_t s_nam_hash[32];          /* of the names last written or read (0: none) */
+
 static int names_save(const idx_t *x)
 {
-    char nam83[13], nmt83[13];
-    if (!idx_name("nam", nam83) || !idx_name("nmt", nmt83)) return SG_FILES_ERR_CLOSED;
-    char np[64], tp[64];
-    snprintf(np, sizeof(np), "%s/%s", SG_STORE_DIR, nam83);
-    snprintf(tp, sizeof(tp), "%s/%s", SG_STORE_DIR, nmt83);
     wbuf_t w = { 0 };
     put(&w, NAM_MAGIC, 4);
     put_le(&w, 0, 4);                   /* the count, set below */
@@ -705,35 +793,17 @@ static int names_save(const idx_t *x)
     int rc = SG_FILES_OK;
     if (w.bad) {
         rc = SG_FILES_ERR_NOMEM;
-    } else if (!count) {
-        if (sg_platform_storage_lock(5000)) {
-            remove(np);
-            sg_platform_storage_unlock();
-        }
     } else {
         for (int k = 0; k < 4; k++) w.b[4 + k] = (uint8_t)(count >> (8 * k));
-        size_t sl = w.len + SG_SEAL_OVERHEAD, total = 4 + sl;
-        uint8_t *out = calloc(1, total);
-        rc = SG_FILES_ERR_NOMEM;
-        if (out) {
-            for (int k = 0; k < 4; k++) out[k] = (uint8_t)(sl >> (8 * k));
-            rc = SG_FILES_ERR_CLOSED;
-            if (sg_profile_file_seal(nam83, w.b, w.len, out + 4) == 0) {
-                rc = SG_FILES_ERR_IO;
-                if (sg_platform_storage_lock(5000)) {
-                    FILE *fp = fopen(tp, "wb");
-                    bool ok = fp && fwrite(out, 1, total, fp) == total;
-                    if (fp && fclose(fp) != 0) ok = false;
-                    if (ok) {
-                        remove(np);
-                        if (rename(tp, np) == 0) rc = SG_FILES_OK;
-                    }
-                    if (rc != SG_FILES_OK) remove(tp);
-                    sg_platform_storage_unlock();
-                }
-            }
-            sodium_memzero(out, total);
-            free(out);
+        uint8_t h[32];
+        static const uint8_t none[32];
+        crypto_hash_sha256(h, w.b, w.len);
+        if (!count) {
+            if (sodium_memcmp(s_nam_hash, none, sizeof(none)) != 0) pair_drop(P_NAM);
+            sodium_memzero(s_nam_hash, sizeof(s_nam_hash));
+        } else if (sodium_memcmp(h, s_nam_hash, sizeof(h)) != 0) {
+            rc = pair_put(P_NAM, w.b, w.len);
+            if (rc == SG_FILES_OK) memcpy(s_nam_hash, h, sizeof(h));
         }
     }
     if (w.b) {
@@ -748,37 +818,20 @@ static node_t *node_find(uint32_t id);
 static cref_t *cref_find(int slot, const char *msg_id);
 
 /* the long names back into the index just loaded, each where the index
- * still has its shortened form */
-static void names_load(void)
+ * still has its shortened form. False: the card did not answer. */
+static bool names_load(void)
 {
-    char nam83[13], path[64];
-    if (!idx_name("nam", nam83)) return;
-    snprintf(path, sizeof(path), "%s/%s", SG_STORE_DIR, nam83);
-    struct stat st;
-    if (!sg_platform_storage_lock(5000)) return;
-    bool there = stat(path, &st) == 0;
-    sg_platform_storage_unlock();
-    if (!there) return;
-    uint8_t *raw = NULL;
-    size_t rl = 0;
-    if (read_whole(path, &raw, &rl) != 0) return;
-    size_t sl = rl >= 4 ? ((size_t)raw[0] | ((size_t)raw[1] << 8) | ((size_t)raw[2] << 16) | ((size_t)raw[3] << 24)) : 0;
     uint8_t *pt = NULL;
     size_t pl = 0;
-    if (sl >= SG_SEAL_OVERHEAD && sl <= rl - 4) {
-        pl = sl - SG_SEAL_OVERHEAD;
-        pt = malloc(pl ? pl : 1);
-        if (pt && sg_profile_file_open(nam83, raw + 4, sl, pt) != 0) {
-            sodium_memzero(pt, pl);
-            free(pt);
-            pt = NULL;
-        }
+    int rc = pair_get(P_NAM, &pt, &pl);
+    if (rc == -2) return false;
+    if (rc != 1) {
+        if (rc < 0) FLOGW("long names not read");
+        /* what is left there goes with the next save */
+        if (rc < 0) memset(s_nam_hash, 0xff, sizeof(s_nam_hash));
+        return true;
     }
-    free(raw);
-    if (!pt) {
-        FLOGW("long names not read");
-        return;
-    }
+    crypto_hash_sha256(s_nam_hash, pt, pl);
     rbuf_t r = { .b = pt, .len = pl };
     int taken = 0;
     if (pl >= 8 && memcmp(pt, NAM_MAGIC, 4) == 0) {
@@ -816,6 +869,7 @@ static void names_load(void)
     sodium_memzero(pt, pl);
     free(pt);
     (void)taken;
+    return true;
 }
 
 /* ---------------------------------------------------------------------
@@ -898,76 +952,6 @@ static bool blob_exists(uint64_t id)
     return there;
 }
 
-/* a sealed side file into a new buffer (*pt, *pl: wipe and free): 1 ok,
- * 0 not there, -1 damaged or not this profile's */
-static int side_load(const char *ext, uint8_t **pt, size_t *pl)
-{
-    *pt = NULL;
-    *pl = 0;
-    char n83[13], path[64];
-    if (!idx_name(ext, n83)) return -1;
-    snprintf(path, sizeof(path), "%s/%s", SG_STORE_DIR, n83);
-    struct stat st;
-    if (!sg_platform_storage_lock(5000)) return -1;
-    bool there = stat(path, &st) == 0;
-    sg_platform_storage_unlock();
-    if (!there) return 0;
-    uint8_t *raw = NULL;
-    size_t rl = 0;
-    if (read_whole(path, &raw, &rl) != 0) return -1;
-    int rc = -1;
-    size_t sl = rl >= 4 ? ((size_t)raw[0] | ((size_t)raw[1] << 8) | ((size_t)raw[2] << 16) | ((size_t)raw[3] << 24)) : 0;
-    if (sl >= SG_SEAL_OVERHEAD && sl <= rl - 4) {
-        size_t n = sl - SG_SEAL_OVERHEAD;
-        uint8_t *b = malloc(n ? n : 1);
-        if (b && sg_profile_file_open(n83, raw + 4, sl, b) == 0) {
-            *pt = b;
-            *pl = n;
-            rc = 1;
-        } else if (b) {
-            sodium_memzero(b, n);
-            free(b);
-        }
-    }
-    free(raw);
-    return rc;
-}
-
-/* a side file sealed and written in place of the old one (through tmp),
- * padded to 4 KB when pad */
-static int side_save(const char *ext, const char *tmp_ext, const uint8_t *pt, size_t pl, bool pad)
-{
-    char n83[13], t83[13];
-    if (!idx_name(ext, n83) || !idx_name(tmp_ext, t83)) return SG_FILES_ERR_CLOSED;
-    char np[64], tp[64];
-    snprintf(np, sizeof(np), "%s/%s", SG_STORE_DIR, n83);
-    snprintf(tp, sizeof(tp), "%s/%s", SG_STORE_DIR, t83);
-    size_t sl = pl + SG_SEAL_OVERHEAD;
-    size_t total = pad ? ((4 + sl + 4095) / 4096) * 4096 : 4 + sl;
-    uint8_t *out = calloc(1, total);
-    if (!out) return SG_FILES_ERR_NOMEM;
-    int rc = SG_FILES_ERR_CLOSED;
-    for (int k = 0; k < 4; k++) out[k] = (uint8_t)(sl >> (8 * k));
-    if (sg_profile_file_seal(n83, pt, pl, out + 4) == 0) {
-        if (total > 4 + sl) randombytes_buf(out + 4 + sl, total - 4 - sl);
-        rc = SG_FILES_ERR_IO;
-        if (sg_platform_storage_lock(5000)) {
-            FILE *fp = fopen(tp, "wb");
-            bool ok = fp && fwrite(out, 1, total, fp) == total;
-            if (fp && fclose(fp) != 0) ok = false;
-            if (ok) {
-                remove(np);
-                if (rename(tp, np) == 0) rc = SG_FILES_OK;
-            }
-            if (rc != SG_FILES_OK) remove(tp);
-            sg_platform_storage_unlock();
-        }
-    }
-    sodium_memzero(out, total);
-    free(out);
-    return rc;
-}
-
 static int cmp_u64(const void *a, const void *b)
 {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
@@ -1005,18 +989,18 @@ static bool led_entry(rbuf_t *r, led_t *e)
 }
 
 /* the ledger's lost files into s_lost (once per opening): those it lists
- * that the index does not hold and whose stored file is still there */
-static void lost_load(void)
+ * that the index does not hold and whose stored file is still there.
+ * False: the card did not answer, the ledger stays as it is. */
+static bool lost_load(void)
 {
-    if (s_lost_loaded) return;
-    s_lost_loaded = true;
+    if (s_lost_loaded) return true;
     uint8_t *pt = NULL;
     size_t pl = 0;
-    int rc = side_load("led", &pt, &pl);
-    if (rc != 1) {
-        if (rc < 0) FLOGW("ledger not read");
-        return;
-    }
+    int rc = pair_get(P_LED, &pt, &pl);
+    if (rc < 0) FLOGW("ledger not read");
+    if (rc == -2) return false;
+    s_lost_loaded = true;
+    if (rc != 1) return true;
     rbuf_t r = { .b = pt, .len = pl };
     if (pl >= 8 && memcmp(pt, LED_MAGIC, 4) == 0) {
         r.pos = 4;
@@ -1039,6 +1023,7 @@ static void lost_load(void)
     crypto_hash_sha256(s_led_hash, pt, pl);
     sodium_memzero(pt, pl);
     free(pt);
+    return true;
 }
 
 /* what an index entry's file is known as: from its first item, else its
@@ -1075,7 +1060,7 @@ static void put_led(wbuf_t *w, uint64_t id, uint64_t size, uint8_t kind, uint8_t
  * it lists the same as before */
 static int led_save(void)
 {
-    lost_load();
+    if (!lost_load()) return SG_FILES_ERR_IO;
     uint32_t nu = 0;
     use_t *u = IDX_CALLOC(s_x->nnodes + s_x->nrefs + 1, sizeof(use_t));
     if (!u) return SG_FILES_ERR_NOMEM;
@@ -1131,7 +1116,7 @@ static int led_save(void)
          * (an emergency profile not used leaves nothing on the card) */
         bool first_empty = count == 0 && sodium_memcmp(s_led_hash, none, sizeof(none)) == 0;
         if (!first_empty && sodium_memcmp(h, s_led_hash, sizeof(h)) != 0) {
-            rc = side_save("led", "ldt", w.b, w.len, true);
+            rc = pair_put(P_LED, w.b, w.len);
             if (rc == SG_FILES_OK) memcpy(s_led_hash, h, sizeof(h));
             else FLOGW("ledger not saved (%d)", rc);
         }
@@ -1229,7 +1214,9 @@ static void purge(bool asked)
         }
         if (!asked && smp_tasks_stopping()) return;
         asked = false;
-        sg_store_delete(b->id);
+        /* Phone 38: the card did not take it: it stays listed as going, the
+         * next save or the next open goes on */
+        if (sg_store_delete(b->id) != SG_STORE_OK) return;
         blob_remove_at(i);
     }
 }
@@ -1370,44 +1357,44 @@ int sg_files_open(void)
         mx_give();
         return SG_FILES_ERR_CLOSED;
     }
-    char bin83[13];
-    if (!idx_name("bin", bin83)) {
+    uint8_t *pt = NULL;
+    size_t pl = 0;
+    int rc = pair_get(P_IDX, &pt, &pl);
+    if (rc == -2) {
+        /* Phone 38: not read is not damaged: nothing is started anew */
+        FLOGW("the card does not give the file index");
         mx_give();
-        return SG_FILES_ERR_CLOSED;
+        return SG_FILES_ERR_IO;
     }
     idx_t *x = idx_new();
+    if (x && rc == 1 && !deserialise(x, pt, pl)) {
+        idx_free(x);
+        x = idx_new();
+        rc = -1;
+    }
+    if (pt) {
+        sodium_memzero(pt, pl);
+        free(pt);
+    }
     if (!x) {
         mx_give();
         return SG_FILES_ERR_NOMEM;
     }
-    int rc = idx_load_one("bin", bin83, x);
-    if (rc != 1) {
-        idx_t *y = idx_new();
-        int r2 = y ? idx_load_one("old", bin83, y) : -1;
-        if (r2 == 1) {
-            idx_free(x);
-            x = y;
-            rc = 1;
-        } else {
-            idx_free(y);
-            if (rc == -1 || r2 == -1) {
-                /* damaged: start again rather than lose the device's use.
-                 * Phone 24e: the stored files stay on the card; the new
-                 * index has no IDX_LEDGER, so recovery brings back what the
-                 * ledger lists (sg_files_recover) */
-                FLOGW("file index damaged, a new one is started");
-            }
-            idx_free(x);
-            x = idx_new();
-            if (!x) {
-                mx_give();
-                return SG_FILES_ERR_NOMEM;
-            }
-            rc = 0;
-        }
+    if (rc == -1) {
+        /* damaged: start again rather than lose the device's use.
+         * Phone 24e: the stored files stay on the card; the new
+         * index has no IDX_LEDGER, so recovery brings back what the
+         * ledger lists (sg_files_recover) */
+        FLOGW("file index damaged, a new one is started");
+        rc = 0;
     }
     s_x = x;
-    if (rc == 1) names_load();          /* Phone 24d: the names longer than the index holds */
+    if (rc == 1 && !names_load()) {     /* Phone 24d: the names longer than the index holds */
+        idx_free(s_x);
+        s_x = NULL;
+        mx_give();
+        return SG_FILES_ERR_IO;
+    }
     /* Phone 24e: an index without the flag (a new one, or one an older
      * firmware started) may have lost files the ledger lists */
     s_rec_due = !(s_x->flags & IDX_LEDGER);
@@ -1444,6 +1431,8 @@ void sg_files_close(void)
     s_x = NULL;
     memset(s_fresh, 0, sizeof(s_fresh));
     lost_free();                        /* Phone 24e */
+    memset(s_pair, 0, sizeof(s_pair));
+    sodium_memzero(s_nam_hash, sizeof(s_nam_hash));
     s_rec_due = false;
     mx_give();
 }
@@ -1492,10 +1481,12 @@ int sg_files_set_auto_copy(bool on)
 int sg_files_own_files(char (*out)[13], int cap)
 {
     int n = 0;
-    /* Phone 24d: the long names; Phone 24e: the ledger */
-    static const char *const ext[] = { "bin", "old", "tmp", "nam", "nmt", "led", "ldt" };
-    for (int k = 0; k < 7 && n < cap; k++) {
-        if (idx_name(ext[k], out[n])) n++;
+    /* the index, the long names (Phone 24d) and the ledger (Phone 24e) */
+    for (int w = 0; w < PAIRS; w++) {
+        const char *ext[] = { PAIR[w].ext, PAIR[w].side, PAIR[w].spare, PAIR[w].tmp };
+        for (int k = 0; k < 4 && n < cap; k++) {
+            if (ext[k] && idx_name(ext[k], out[n])) n++;
+        }
     }
     mx_take();
     bool opened = false;
@@ -2688,14 +2679,28 @@ int sg_files_note_put(uint32_t note, const char *title, int64_t edited, uint32_t
     if (!note) return SG_FILES_ERR_ARG;
     if (!enter()) return SG_FILES_ERR_CLOSED;
     node_t *found = NULL;
+    bool same = true;
+    char *shown = malloc(SG_FILES_NAME_MAX);
+    if (!shown) {
+        mx_give();
+        return SG_FILES_ERR_NOMEM;
+    }
+    copy_name(shown, title);
     for (uint32_t i = 0; i < s_x->nnodes; i++) {
         node_t *n = &s_x->nodes[i];
         if (!n->folder && n->area == SG_AREA_NOTES && n->note == note) {
             /* every copy shows the note's title */
-            copy_name(n->name, title);
+            same &= n->added == edited && strcmp(n->name, shown) == 0;
+            memcpy(n->name, shown, SG_FILES_NAME_MAX);
             n->added = edited;
             found = n;
         }
+    }
+    sodium_memzero(shown, SG_FILES_NAME_MAX);
+    free(shown);
+    if (found && same) {                /* Phone 38: nothing to write */
+        mx_give();
+        return SG_FILES_OK;
     }
     int rc = SG_FILES_OK;
     if (!found) {
@@ -3221,15 +3226,16 @@ static int dl_write(void *ctx, const uint8_t *d, size_t n)
     return 0;
 }
 
+/* the file did not come whole (the store took it back) or the index did not
+ * take it: destroyed, then out of the index */
 static void dl_forget_blob(sg_files_dl_t *dl)
 {
     if (!dl->blob || !enter()) return;
-    for (uint32_t i = 0; i < s_x->nblobs; i++) {
-        if (s_x->blobs[i].id == dl->blob) {
-            blob_remove_at(i);
-            idx_save();
-            break;
-        }
+    blob_t *b = blob_find(dl->blob);
+    if (b) {
+        b->refs = 0;
+        b->doomed = true;
+        idx_commit();
     }
     mx_give();
     dl->blob = 0;
@@ -3256,6 +3262,7 @@ static int dl_commit(void *ctx)
     blob_t *b = blob_find(dl->blob);
     cref_t *c = cref_find(dl->slot, dl->msg_id);
     if (b && c) {
+        const uint64_t descr = c->descr, size = c->size;    /* Phone 38: as it was, should the card fail */
         b->state = BLOB_OK;
         b->kind = c->kind;
         b->refs = 1;
@@ -3277,6 +3284,22 @@ static int dl_commit(void *ctx)
         }
         rc = idx_commit() == SG_FILES_OK ? 0 : -1;
         dl->committed = rc == 0;
+        if (rc != 0) {
+            /* not on the card: the chat offers the file as before, and
+             * dl_abort() destroys what was loaded */
+            const uint32_t item = c->item;
+            c->item = 0;
+            c->blob = 0;
+            c->descr = descr;
+            c->size = size;
+            c->state = SG_FILES_CHAT_PENDING;
+            blob_t *d = blob_find(descr);
+            if (d) {
+                d->refs++;
+                d->doomed = false;
+            }
+            if (item) node_remove(item);
+        }
     } else if (b) {
         /* the chat's entry went meanwhile (the contact was deleted) */
         b->doomed = true;
