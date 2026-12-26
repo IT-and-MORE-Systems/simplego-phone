@@ -174,11 +174,12 @@ In a shell with ESP-IDF 6.1.1 exported (on Windows: the ESP-IDF PowerShell of th
 git clone --recursive --shallow-submodules https://github.com/IT-and-MORE-Systems/simplego-phone.git
 cd simplego-phone
 idf.py build
-idf.py -p <port> erase-flash        # once, on a board that had another firmware
 idf.py -p <port> flash monitor
 ```
 
 The TLS library (wolfSSL 5.9.4) and the picture decoders are git submodules; `--recursive` fetches them. In an existing clone run `git submodule update --init --depth 1`.
+
+A board that had another firmware normally starts as a new device without further steps. If it shows "Storage cannot be read" at its very first start, erase it once with `idf.py -p <port> erase-flash` and flash it again ([why](docs/BUILD_SYSTEM.md#a-board-that-had-another-firmware)). Never erase a device that is in use: contacts, keys and profiles are gone then.
 
 A plain `idf.py build` builds for the Phone; no `set-target` step is needed. Replace `<port>` with your port (Windows: for example `COM6`; Linux: for example `/dev/ttyACM0`, where your user must be in the `dialout` group).
 

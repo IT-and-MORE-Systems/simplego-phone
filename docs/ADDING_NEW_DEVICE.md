@@ -92,7 +92,7 @@ idf.py -B build-my_board -DSDKCONFIG_DEFAULTS="devices/my_board/sdkconfig.defaul
 
 The target comes from the defaults file. Edition overlays go after it, e.g. `;sdkconfig.defaults.vault` for encrypted NVS (read [BUILD_SYSTEM.md](BUILD_SYSTEM.md) first: Vault burns an eFuse key for good, so the build stops unless `SIMPLEGO_BURN_EFUSES_ON` names the board's MAC address).
 
-The first line of `app_main` is `efuse_guard()` (`main/efuse_guard.h`), before anything touches the NVS. An NVS that does not start is **never erased** by the firmware, whatever ESP-IDF's examples do: contacts, keys and the device secret are in it. `sg_profile_boot()` and `simplego_core_load()` can say that the storage cannot be read (`SG_PROFILE_UNREADABLE`, `SIMPLEGO_CORE_UNREADABLE`); the device then shows a page that says so and starts nothing else. A board that had another firmware is erased once when it is flashed for the first time (`idf.py erase-flash`), not by the firmware.
+The first line of `app_main` is `efuse_guard()` (`main/efuse_guard.h`), before anything touches the NVS. An NVS that does not start is **never erased** by the firmware, whatever ESP-IDF's examples do: contacts, keys and the device secret are in it. `sg_profile_boot()` and `simplego_core_load()` can say that the storage cannot be read (`SG_PROFILE_UNREADABLE`, `SIMPLEGO_CORE_UNREADABLE`); the device then shows a page that says so and starts nothing else. A board that had another firmware: see [BUILD_SYSTEM.md](BUILD_SYSTEM.md#a-board-that-had-another-firmware). If `nvs_flash_init()` fails, call `sg_profile_nvs_failed()` before trying again, and never `nvs_flash_erase()`.
 
 ---
 

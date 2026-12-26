@@ -56,14 +56,32 @@ Pictures are embedded only for an App that is in the image: those of Tor only in
 ```bash
 # with ESP-IDF 6.1.1 exported
 idf.py build
-idf.py -p <port> erase-flash        # once, on a board that had another firmware
 idf.py -p <port> flash monitor
 
 # with an overlay, in its own build directory
 idf.py -B build-xip -DSDKCONFIG_DEFAULTS="devices/esp32p4_jc4880/sdkconfig.defaults;devices/esp32p4_jc4880/sdkconfig.defaults.xip" build
 ```
 
-**A board that had another firmware is erased once before the first flash.** The firmware counts a device as new only when the places of its key store are blank; whatever else lies there could be a damaged key store, so it writes nothing and shows "Storage cannot be read" at every start. Never erase a device that is in use: contacts, keys and profiles are gone then.
+### A board that had another firmware
+
+The key store and the NVS then lie where that firmware had something else. The firmware counts such a board as a new device, without any erasing, only if **all** of this is true:
+
+1. Both sectors of the key store were read without an error.
+2. Neither carries a mark of ours (`SGK1`, `SGS1`), not even a damaged one, and neither is a store of ours whose mark alone is gone (its checksum tells).
+3. The NVS started at the first try and holds nothing of ours: no device secret, no kind of a lock, no other device key, no sealed record. Only the note of a first start that a power cut ended (`ks_new`) may be there; that start is begun again.
+
+In every other case it writes nothing and shows "Storage cannot be read. Nothing was deleted.", because the bytes could be a damaged key store. On a board that **never** ran SimpleGo, erase it once and flash it again:
+
+```bash
+idf.py -p <port> erase-flash
+idf.py -p <port> flash
+```
+
+Never erase a device that is in use: contacts, keys and profiles are gone then.
+
+What the NVS of ESP-IDF 6.1.1 makes of other bytes (`tests/host/test_nvs_foreign.c`): it starts with nearly everything and is empty; pages it does not know count as free, and it erases them itself when it needs one, the first at its start. It does **not** start with a page of a newer NVS format or with no free page. Then the page stays until the flash is erased by hand. About one board in seventy with random bytes looks as if it had a damaged mark of ours, and needs erasing, too.
+
+### Boards and overlays
 
 Before a board's `sdkconfig.defaults` the root `CMakeLists.txt` puts `devices/esp32p4_common/sdkconfig.defaults` (and the same for `.devtor`), so a board's file holds only what differs.
 
