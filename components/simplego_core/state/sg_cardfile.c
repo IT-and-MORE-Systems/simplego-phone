@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "sg_cardfile.h"
+#include "smp_storage.h"        /* smp_storage_sd_available */
 
 #include <errno.h>
 #include <stdlib.h>
@@ -33,7 +34,9 @@ int sg_cardfile_is(const char *path, uint32_t *size)
         return 1;
     }
     if (size) *size = 0;
-    return errno == ENOENT ? 0 : -1;
+    /* without a card there is no file system behind the path, and the VFS
+     * says the same as for a missing file */
+    return errno == ENOENT && smp_storage_sd_available() ? 0 : -1;
 }
 
 bool sg_cardfile_sync(FILE *f)

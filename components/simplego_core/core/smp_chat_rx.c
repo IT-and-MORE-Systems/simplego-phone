@@ -253,7 +253,7 @@ static int change_stored(int idx, const char *ref_id, history_update_fn fn,
 {
     esp_err_t err = fn == apply_delete ? smp_history_remove_by_id((uint8_t)idx, ref_id, fn, c)
                                        : smp_history_update_by_id((uint8_t)idx, ref_id, fn, c);
-    if (err == ESP_ERR_NOT_FOUND && smp_storage_sd_available()) {
+    if (err == ESP_ERR_NOT_FOUND) {
         ESP_LOGW(TAG, "%s for a message contact [%d] has not stored", what, idx);
         return 0;
     }

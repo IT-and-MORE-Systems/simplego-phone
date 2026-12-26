@@ -743,6 +743,13 @@ static void patch(long at, const void *b, size_t n)
 }
 
 static void d_no_card(void) { HE->no_card = true; }
+static void d_card_gone(void) { HE->card_gone = true; }
+static void card_back(void)
+{
+    /* the device mounts a card when it starts */
+    HE->no_card = HE->card_gone = false;
+    world_boot();
+}
 static void d_empty(void) { cut_fclose(cut_fopen(s_bin, "wb")); }
 static void d_magic(void) { patch(0, "\0\0\0\0", 4); }
 static void d_header(void) { uint8_t z[32] = { 0 }; patch(0, z, 32); }
@@ -901,6 +908,7 @@ typedef struct {
 } sit_t;
 static const sit_t SITS[] = {
     { "no card while it arrives",       d_no_card, false, true,  NULL, false },
+    { "the card is pulled before it arrives", d_card_gone, false, true, NULL, false },
     { "an empty history file",          d_empty,   true,  false, NULL, false },
     { "a header without its mark",      d_magic,   true,  true,  NULL, false },
     { "a header of zeros",              d_header,  true,  true,  NULL, false },
@@ -934,8 +942,7 @@ static int situations(void)
         char why[160] = "";
         relay_pump();
         bool acked = W->q[0].acked;
-        HE->no_card = false;
-        world_boot();
+        card_back();
         W->q[0].tries = 0;
         relay_pump();
         if (relay_empty()) { peer_text("later1", "a later message"); relay_pump(); }
@@ -966,37 +973,100 @@ static int situations(void)
     return fails;
 }
 
-/* the same for the device's own messages */
+/* the same for what the device does itself; pulled: the card was there and
+ * does not answer any more */
+static void say(const char *name, const char *how, const char *why, int *fails)
+{
+    char t[80];
+    snprintf(t, sizeof(t), "%s%s", name, how);
+    printf("%-48s %s%s\n", t, why[0] ? "FAIL: " : "ok", why);
+    *fails += why[0] != 0;
+}
 static int own_situations(void)
 {
-    char why[2][160] = { "", "" };
     static const case_t none = { "sit", "", p_text, op_rx, RX, NULL, NULL, NULL, { 9 } };
-    T->c = &none;
+    int fails = 0;
+    char names[120];
+    for (int pulled = 0; pulled < 2; pulled++) {
+        const char *how = pulled ? ", card pulled" : ", no card";
+        char why[160] = "";
+        T->c = &none;
 
-    world_new();
-    old_chat(9);
-    HE->no_card = true;
-    int out = W->on;
-    user_text("written without a card");
-    user_text("and another");
-    app_turn();
-    bool early = W->on != out;
-    HE->no_card = false;
-    app_settle();
-    peer_read();
-    world_boot();
-    app_settle();
-    snap_take(&T->s1);
-    if (T->verbose) snap_print("no card while it is written", &T->s1);
-    int a = -1, b = -1;
-    for (int i = 0; i < T->s1.n; i++) {
-        if (strcmp(T->s1.l[i].head, "written without a card") == 0) a = i;
-        if (strcmp(T->s1.l[i].head, "and another") == 0) b = i;
+        world_new();
+        old_chat(9);
+        if (pulled) d_card_gone(); else d_no_card();
+        int out = W->on;
+        user_text("written without a card");
+        user_text("and another");
+        app_turn();
+        bool early = W->on != out;
+        card_back();
+        app_settle();
+        peer_read();
+        world_boot();
+        app_settle();
+        snap_take(&T->s1);
+        if (T->verbose) snap_print("no card while it is written", &T->s1);
+        int a = -1, b = -1;
+        for (int i = 0; i < T->s1.n; i++) {
+            if (strcmp(T->s1.l[i].head, "written without a card") == 0) a = i;
+            if (strcmp(T->s1.l[i].head, "and another") == 0) b = i;
+        }
+        if (early) snprintf(why, sizeof(why), "it went out and was in no chat");
+        else if (a < 0 || b != a + 1 || a != T->s1.n - 2) snprintf(why, sizeof(why), "the two are not in the chat, in order");
+        else if (T->s1.l[a].st != HISTORY_STATUS_SENT || T->s1.l[b].st != HISTORY_STATUS_SENT) snprintf(why, sizeof(why), "the chat does not say that they went out");
+        else if (W->on != out + 2) snprintf(why, sizeof(why), "%d went out, not 2", W->on - out);
+        say("messages are written", how, why, &fails);
+
+        world_new();
+        old_chat(9);
+        W->offline = true;
+        user_text("waits");
+        W->offline = false;
+        if (pulled) d_card_gone(); else d_no_card();
+        app_turn();
+        card_back();
+        app_settle();
+        snap_take(&T->s1);
+        a = -1;
+        for (int i = 0; i < T->s1.n; i++) if (strcmp(T->s1.l[i].head, "waits") == 0) a = i;
+        why[0] = '\0';
+        if (a < 0 || T->s1.l[a].st != HISTORY_STATUS_SENT) snprintf(why, sizeof(why), "the chat does not say that it went out");
+        say("a waiting message goes out", how, why, &fails);
+
+        world_new();
+        old_chat(9);
+        if (pulled) d_card_gone(); else d_no_card();
+        op_clear();
+        card_back();
+        app_turn();
+        snap_take(&T->s1);
+        why[0] = '\0';
+        if (T->s1.n) snprintf(why, sizeof(why), "%d messages are still there", T->s1.n);
+        else if (env_scan(SECRET, names, sizeof(names)) > 0) snprintf(why, sizeof(why), "a text is still in %s", names);
+        peer_text("new", "a new message");
+        relay_pump();
+        snap_take(&T->s1);
+        if (!why[0] && T->s1.n != 1) snprintf(why, sizeof(why), "the chat takes no message");
+        say("the chat is cleared", how, why, &fails);
+
+        world_new();
+        old_chat(2);
+        p_timed(0);
+        relay_pump();
+        user_reads();
+        HE->now += 120;
+        if (pulled) d_card_gone(); else d_no_card();
+        app_turn();
+        card_back();
+        HE->now += 60;
+        app_turn();
+        snap_take(&T->s1);
+        why[0] = '\0';
+        for (int i = 0; i < T->s1.n; i++) if (strstr(T->s1.l[i].head, "TIMEDTEXT")) snprintf(why, sizeof(why), "it is still in the chat");
+        if (!why[0] && env_scan("TIMEDTEXT", names, sizeof(names)) > 0) snprintf(why, sizeof(why), "its text is still in %s", names);
+        say("a message's time is up", how, why, &fails);
     }
-    if (early) snprintf(why[0], sizeof(why[0]), "it went out and was in no chat");
-    else if (a < 0 || b != a + 1 || a != T->s1.n - 2) snprintf(why[0], sizeof(why[0]), "the two are not in the chat, in order");
-    else if (T->s1.l[a].st != HISTORY_STATUS_SENT || T->s1.l[b].st != HISTORY_STATUS_SENT) snprintf(why[0], sizeof(why[0]), "the chat does not say that they went out");
-    else if (W->on != out + 2) snprintf(why[0], sizeof(why[0]), "%d went out, not 2", W->on - out);
 
     world_new();
     old_chat(9);
@@ -1012,12 +1082,8 @@ static int own_situations(void)
     user_reads();
     snap_take(&T->s1);
     int k = snap_find(&T->s1, "b2xkZXIgZmlybXdh", 0);
-    if (k < 0) snprintf(why[1], sizeof(why[1]), "it is not in the chat");
-    else if (T->s1.l[k].st != HISTORY_STATUS_FAILED) snprintf(why[1], sizeof(why[1]), "it waits for ever");
-
-    static const char *const name[2] = { "no card while a message is written", "a line that waits for nothing" };
-    for (int i = 0; i < 2; i++) printf("%-48s %s%s\n", name[i], why[i][0] ? "FAIL: " : "ok", why[i]);
-    return (why[0][0] != 0) + (why[1][0] != 0);
+    say("a line that waits for nothing", "", k < 0 ? "it is not in the chat" : T->s1.l[k].st != HISTORY_STATUS_FAILED ? "it waits for ever" : "", &fails);
+    return fails;
 }
 
 /* and for the Vault's index and the long names: what an old rename left */

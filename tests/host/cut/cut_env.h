@@ -46,7 +46,8 @@ typedef struct {
     struct { uint32_t s; uint8_t old[512]; } *undo;
     size_t nundo, cundo;
     bool rec;
-    bool no_card;
+    bool no_card;                   /* none is mounted */
+    bool card_gone;                 /* it was mounted and does not answer any more */
     /* the records */
     kv_t kv[KV_MAX], kv0[KV_MAX];
     uint8_t *va;                    /* their bytes */

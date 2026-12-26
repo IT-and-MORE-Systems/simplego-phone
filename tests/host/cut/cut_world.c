@@ -387,7 +387,7 @@ void world_new(void)
     HE->rng = 12345;
     HE->now = 1798300000;
     HE->stopping = false;
-    HE->no_card = false;
+    HE->no_card = HE->card_gone = false;
     env_format();
     world_boot();
 
@@ -428,7 +428,7 @@ void world_rollback(void)
     HE->mode = CUT_NONE;
     HE->armed = false;
     HE->stopping = false;
-    HE->no_card = false;
+    HE->no_card = HE->card_gone = false;
     env_rollback();
     *W = *W0;
     HE->rng = 777;

@@ -1375,7 +1375,7 @@ static esp_err_t slot_get(uint8_t slot, const keys_t *k, hist_slot_t **out)
 static esp_err_t slot_begin(uint8_t slot, bool create, keys_t *k, hist_slot_t **s)
 {
     if (!s_initialized) return ESP_ERR_INVALID_STATE;
-    if (!smp_storage_sd_available()) return ESP_ERR_NOT_FOUND;
+    if (!smp_storage_sd_available()) return ESP_ERR_INVALID_STATE;  /* not: there is no such message */
     if (slot >= HISTORY_MAX_SLOTS) return ESP_ERR_INVALID_ARG;
     history_apply_new_contact(slot);
     esp_err_t err = keys_get(slot, create, k);

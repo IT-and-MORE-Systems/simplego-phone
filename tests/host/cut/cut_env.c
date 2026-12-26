@@ -71,7 +71,7 @@ DSTATUS ff_disk_initialize(BYTE d) { (void)d; return 0; }
 DRESULT ff_disk_read(BYTE d, BYTE *b, DWORD s, UINT n)
 {
     (void)d;
-    if (HE->no_card) return RES_ERROR;
+    if (HE->no_card || HE->card_gone) return RES_ERROR;
     for (UINT i = 0; i < n; i++) {
         const uint8_t *q = sec(s + i, false);
         if (q) memcpy(b + 512 * i, q, 512);
@@ -82,7 +82,7 @@ DRESULT ff_disk_read(BYTE d, BYTE *b, DWORD s, UINT n)
 DRESULT ff_disk_write(BYTE d, const BYTE *b, DWORD s, UINT n)
 {
     (void)d;
-    if (HE->no_card) return RES_ERROR;
+    if (HE->no_card || HE->card_gone) return RES_ERROR;
     for (UINT i = 0; i < n; i++) {
         bool here;
         if (!env_step(STEP_SECTOR, &here)) return RES_ERROR;
@@ -201,7 +201,7 @@ void env_boot(void)
     heap_drop();
     statics_back();
     memset(fs(), 0, sizeof(FATFS));
-    if (HE->no_card) return;
+    if (HE->no_card || HE->card_gone) { HE->no_card = true; HE->card_gone = false; return; }
     FRESULT r = f_mount(fs(), "", 1);
     if (r != FR_OK) { printf("mount: %d\n", r); exit(3); }
 }
@@ -261,7 +261,7 @@ cut_file_t *cut_fopen(const char *p, const char *m)
 {
     cut_file_t *f = cut_calloc(1, sizeof(*f));
     BYTE mode = strcmp(m, "rb") == 0 ? FA_READ : strcmp(m, "r+b") == 0 ? FA_READ | FA_WRITE : FA_CREATE_ALWAYS | FA_WRITE;
-    if (!fr_ok(HE->no_card ? FR_NOT_READY : f_open(&f->f, P(p), mode))) { cut_free(f); return NULL; }
+    if (!fr_ok(HE->no_card ? FR_NO_PATH : f_open(&f->f, P(p), mode))) { cut_free(f); return NULL; }
     return f;
 }
 static int put(cut_file_t *f, const void *b, size_t n)
@@ -318,13 +318,13 @@ int cut_ftruncate(cut_file_t *f, long n)
 }
 int cut_fgetc(cut_file_t *f) { uint8_t c; return cut_fread(&c, 1, 1, f) == 1 ? c : EOF; }
 int cut_fputc(int c, cut_file_t *f) { uint8_t b = (uint8_t)c; return cut_fwrite(&b, 1, 1, f) == 1 ? c : EOF; }
-int cut_remove(const char *p) { return fr_ok(HE->no_card ? FR_NOT_READY : f_unlink(P(p))) ? 0 : -1; }
-int cut_rename(const char *a, const char *b) { return fr_ok(HE->no_card ? FR_NOT_READY : f_rename(P(a), P(b))) ? 0 : -1; }
-int cut_mkdir(const char *p) { return fr_ok(HE->no_card ? FR_NOT_READY : f_mkdir(P(p))) ? 0 : -1; }
+int cut_remove(const char *p) { return fr_ok(HE->no_card ? FR_NO_PATH : f_unlink(P(p))) ? 0 : -1; }
+int cut_rename(const char *a, const char *b) { return fr_ok(HE->no_card ? FR_NO_PATH : f_rename(P(a), P(b))) ? 0 : -1; }
+int cut_mkdir(const char *p) { return fr_ok(HE->no_card ? FR_NO_PATH : f_mkdir(P(p))) ? 0 : -1; }
 int cut_stat(const char *p, struct stat *st)
 {
     FILINFO i;
-    if (!fr_ok(HE->no_card ? FR_NOT_READY : f_stat(P(p), &i))) return -1;
+    if (!fr_ok(HE->no_card ? FR_NO_PATH : f_stat(P(p), &i))) return -1;
     memset(st, 0, sizeof(*st));
     st->st_size = (long)i.fsize;
     return 0;
