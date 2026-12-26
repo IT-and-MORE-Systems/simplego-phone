@@ -1098,6 +1098,12 @@ static void btn_event(lv_event_t *e)
     lv_indev_t *indev = lv_indev_active();
     lv_point_t p = {0};
     if (indev) lv_indev_get_point(indev, &p);
+    /* Apps 18: a second finger took the press over (p4_board.c): LVGL says
+     * only this, no release comes any more */
+    if (code == LV_EVENT_INDEV_RESET) {
+        if (!g->pressed) return;
+        code = LV_EVENT_PRESS_LOST;
+    }
 
     if (code == LV_EVENT_PRESSED) {
         lv_anim_delete(&g->ext, ext_exec);
@@ -1436,6 +1442,7 @@ void ui_go_init(lv_obj_t *screen, ui_go_cb_t cb)
     lv_obj_add_event_cb(pill, btn_event, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(pill, btn_event, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(pill, btn_event, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(pill, btn_event, LV_EVENT_INDEV_RESET, NULL);
 
     g->mode = UI_GO_HOME;
     ui_dockbar_init(dock, midl);
