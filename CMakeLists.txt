@@ -56,7 +56,7 @@ endif()
 # same; Tradecraft brings its own, a line wrapped with these.
 if(IDF_TARGET STREQUAL "esp32p4")
     idf_build_set_property(SG_APP_HOST_FONTS
-        "inter_400_13;inter_400_14;inter_400_15;inter_400_17;inter_400_18;inter_400_20;inter_500_14;inter_500_15;inter_500_17;inter_500_21;inter_600_14;inter_600_17")
+        "inter_400_13;inter_400_14;inter_400_15;inter_400_16;inter_400_17;inter_400_18;inter_400_20;inter_500_14;inter_500_15;inter_500_17;inter_500_21;inter_600_14;inter_600_17")
 endif()
 
 # Project name
