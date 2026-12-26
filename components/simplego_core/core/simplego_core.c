@@ -582,13 +582,13 @@ void sg_contact_delete(int idx)
     sodium_memzero(last, sizeof(last));
 #endif
 
-    sodium_memzero(&contacts_db.contacts[idx], sizeof(contact_t));
-
-    // NVS keys, ratchet, reply queue, SD history, history salt, 42d state
-    contact_delete_local_state(idx);
-
+    /* NVS keys, ratchet, reply queue, SD history, history salt, 42d state:
+     * on the App Task (Phone 38), which may be handling a message of this
+     * contact right now */
+    contact_delete_later(idx);
     contacts_db.num_contacts = sg_contact_count();
     save_contacts_to_nvs();
+    smp_app_wake();
 }
 
 sg_pq_status_t sg_contact_pq_status(int idx)

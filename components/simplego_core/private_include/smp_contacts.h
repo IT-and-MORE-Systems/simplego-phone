@@ -27,6 +27,15 @@ bool save_contacts_to_nvs(void);
  *  queue in PSRAM, SD history and history salt. Internal-RAM stack only. */
 void contact_delete_local_state(int idx);
 
+/** Phone 38: the contact goes from contacts_db now (the caller stores the
+ *  list), the rest on the App Task, which may be at work with this contact
+ *  right now. The slot is not given away until that is done, and a power
+ *  cut in between is made up for at the next start (contact_delete_load). */
+void contact_delete_later(int idx);
+void contact_delete_pending(void);  /* App Task, once per turn */
+void contact_delete_load(void);     /* after a start, with contacts_db, before the chats are read */
+bool contact_slot_dying(int idx);
+
 /** Set true before calling add_contact from PSRAM-stack tasks.
  *  NVS write will be skipped; caller must save from Internal SRAM task. */
 extern volatile bool contacts_nvs_deferred;

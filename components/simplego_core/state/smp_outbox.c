@@ -532,7 +532,9 @@ bool outbox_lines(void)
     bool added = false;
     if (!s_ops) return false;
     for (int i = 0; i < SG_MAX_CONTACTS; i++) {
-        if (s_count[i] && !settle(i, &added)) hold(i);
+        if (!s_count[i]) continue;
+        if (!s_ops->contact_active(i)) outbox_delete(i);    /* no line for a contact that is gone */
+        else if (!settle(i, &added)) hold(i);
     }
     if (added) ESP_LOGI(TAG, "a waiting message was missing in its chat, added");
     return added;

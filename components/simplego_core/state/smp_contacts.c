@@ -22,6 +22,7 @@
 #include "smp_storage.h"  // 36a: smp_storage_delete for NVS key cleanup
 #include "smp_ratchet.h"  // Bug #26: ratchet_wipe_slot for contact deletion
 #include "smp_outbox.h"
+#include "smp_chat_local.h"
 #include "smp_history.h"  // Bug #26: smp_history_delete for SD card cleanup
 #include "smp_rotation.h" // Session 49: skip RQ SUB during rotation
 #include "smp_contact_hs.h" // queues known to be gone are not subscribed
@@ -206,9 +207,67 @@ bool save_contact_single(int idx) {
 // secrets in NVS and could erase another contact's ratchet (slot 0x10
 // erased "rat_10", the key of slot 10). Needs an internal-RAM stack
 // (App Task or LVGL task) for the NVS writes.
+/* Phone 38: contacts whose local state still has to go. In RAM, so that
+ * nobody new comes into the slot before, and in the record "del_map", so
+ * that a power cut leaves nothing of them behind. */
+#define DEL_KEY "del_map"
+enum { DYING_NO, DYING_READY, DYING_SOON };     /* SOON: still being taken out of contacts_db */
+static volatile uint8_t s_dying[MAX_CONTACTS];
+
+static bool del_save(void)
+{
+    uint8_t map[(MAX_CONTACTS + 7) / 8] = { 0 };
+    bool any = false;
+    for (int i = 0; i < MAX_CONTACTS; i++) {
+        if (!s_dying[i]) continue;
+        map[i / 8] |= (uint8_t)(1u << (i % 8));
+        any = true;
+    }
+    if (!any) return !smp_storage_exists(DEL_KEY) || smp_storage_delete(DEL_KEY) == ESP_OK;
+    return smp_storage_save_blob_sync(DEL_KEY, map, sizeof(map)) == ESP_OK;
+}
+
+bool contact_slot_dying(int idx)
+{
+    return idx >= 0 && idx < MAX_CONTACTS && s_dying[idx];
+}
+
+void contact_delete_later(int idx)
+{
+    if (idx < 0 || idx >= MAX_CONTACTS || !contacts_db.contacts) return;
+    s_dying[idx] = DYING_SOON;
+    if (!del_save()) ESP_LOGW(TAG, "Slot [%d]: its deletion is not on record", idx);
+    sodium_memzero(&contacts_db.contacts[idx], sizeof(contact_t));
+    s_dying[idx] = DYING_READY;
+}
+
+void contact_delete_pending(void)
+{
+    bool any = false;
+    for (int i = 0; contacts_db.contacts && i < MAX_CONTACTS; i++) {
+        if (s_dying[i] != DYING_READY) continue;
+        any = true;
+        /* after a start: the power went before the contact list without it
+         * was stored: it is still there, whole */
+        if (!contacts_db.contacts[i].active) contact_delete_local_state(i);
+        s_dying[i] = DYING_NO;
+    }
+    if (any) del_save();
+}
+
+void contact_delete_load(void)
+{
+    uint8_t map[(MAX_CONTACTS + 7) / 8];
+    size_t n = 0;
+    if (smp_storage_load_blob(DEL_KEY, map, sizeof(map), &n) != ESP_OK || n != sizeof(map)) return;
+    for (int i = 0; i < MAX_CONTACTS; i++) s_dying[i] = (map[i / 8] >> (i % 8)) & 1 ? DYING_READY : DYING_NO;
+    contact_delete_pending();
+}
+
 void contact_delete_local_state(int idx)
 {
     if (idx < 0 || idx >= MAX_CONTACTS) return;
+    chat_local_forget(idx);             // Phone 38: a clearing that is not finished
     timed_slot_gone(idx);
 
     char nkey[16];
@@ -383,7 +442,7 @@ int add_contact(smp_tls_t *ssl, uint8_t *block,
                 const uint8_t *session_id, uint16_t version, const char *name) {
     int slot = -1;
     for (int i = 0; i < MAX_CONTACTS; i++) {
-        if (!contacts_db.contacts[i].active) {
+        if (!contacts_db.contacts[i].active && !contact_slot_dying(i)) {
             slot = i;
             break;
         }

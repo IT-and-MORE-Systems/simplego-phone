@@ -857,7 +857,7 @@ int smp_request_add_contact(const char *name)
 
     int free_count = 0;
     for (int i = 0; i < MAX_CONTACTS; i++) {
-        if (!contacts_db.contacts[i].active) free_count++;
+        if (!contacts_db.contacts[i].active && !contact_slot_dying(i)) free_count++;
     }
     if (free_count == 0) {
         ESP_LOGE(TAG_APP, "APP: All %d contact slots full!", MAX_CONTACTS);
@@ -2433,7 +2433,8 @@ static void timed_tick(void)
 
 void sg_timed_boot_run(void)
 {
-    chat_local_finish();     /* Phone 38: a cleared chat a power cut left half */
+    contact_delete_load();   /* Phone 38: a deleted contact, or a cleared chat, */
+    chat_local_finish();     /* that a power cut left half */
     int n = timed_run(sg_wall_now(), NULL);
     if (n) ESP_LOGI(TAG_APP, "%d disappearing message(s) were overdue: gone before the chat list", n);
 }
@@ -2548,6 +2549,7 @@ static void app_save_contacts(void)
 
 static void app_pending_delete(void)
 {
+    contact_delete_pending();        /* Phone 38: contacts the user deleted */
     /* Session 48: NVS cleanup for aborted pending contact.
      * Memory deactivation already happened in smp_abort_pending_contact().
      * This just cleans up the NVS keys (requires Internal SRAM stack). */
