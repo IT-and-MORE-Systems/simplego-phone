@@ -255,6 +255,11 @@ static void history_build_aad(uint32_t msg_index, uint8_t *aad)
  * Contact salt
  * ============================================================ */
 
+/* Phone 38: a slot whose salt is not in the key store, while its file is on
+ * the card: the file's header holds the salt, too, and a record that opens
+ * with it proves it. 1: found, 0: there is none, -1: the card did not say. */
+static int salt_from_file(uint8_t slot, uint8_t *salt);
+
 /* Load the contact salt of a slot. With create=true a missing salt is
  * generated and stored (contacts that existed before format v3). */
 static esp_err_t history_get_salt(uint8_t slot, uint8_t *salt, bool create)
@@ -272,9 +277,17 @@ static esp_err_t history_get_salt(uint8_t slot, uint8_t *salt, bool create)
         sodium_memzero(salt, HISTORY_SALT_LEN);
         return ESP_ERR_INVALID_SIZE;
     }
-    if (err != ESP_ERR_NVS_NOT_FOUND || !create) {
-        return err;
+    if (err != ESP_ERR_NVS_NOT_FOUND && !smp_storage_gone(key)) return err;
+    /* NVS says "not found" also for an entry it dropped as damaged: a new
+     * salt would make the chat one of a former contact, and it would go */
+    int there = salt_from_file(slot, salt);
+    if (there < 0) return ESP_FAIL;
+    if (there > 0) {
+        ESP_LOGW(TAG, "Slot %u: its salt was lost and came back from the chat's file", slot);
+        smp_storage_save_blob_sync(key, salt, HISTORY_SALT_LEN);
+        return ESP_OK;
     }
+    if (!create) return ESP_ERR_NVS_NOT_FOUND;
 
     if (sg_entropy_fill(salt, HISTORY_SALT_LEN) != SG_ENTROPY_OK) {
         ESP_LOGE(TAG, "no random bytes: salt for slot %u not created", slot);
@@ -343,6 +356,7 @@ static void history_apply_new_contact(uint8_t slot)
         /* No salt stored: remove a stale one so it is never reused for
          * the new contact (the first append then tries again). */
         smp_storage_delete(key);
+        s_new_contact[slot] = 1;
         ESP_LOGE(TAG, "no random bytes: salt for new contact in slot %u not created", slot);
         return;
     }
@@ -353,6 +367,7 @@ static void history_apply_new_contact(uint8_t slot)
         /* Without a stored salt the first append creates one. Remove a
          * stale salt so it is never reused for the new contact. */
         smp_storage_delete(key);
+        s_new_contact[slot] = 1;
         ESP_LOGE(TAG, "Salt for new contact in slot %u not stored: %s",
                  slot, esp_err_to_name(err));
         return;
@@ -628,14 +643,38 @@ static uint8_t *history_seal(const uint8_t *key, uint32_t msg_index,
 /* ============================================================
  * Init: Load or generate master key from NVS
  * ============================================================ */
+
+/* Phone 38: the master key is stored twice. If both are gone although this
+ * profile has contacts, it may be back at the next start: this one goes on
+ * without the chats (the relays keep the messages). Only a second start that
+ * does not find it either makes a new one. */
+#define MISSING_KEY "hist_miss"
+static bool may_make_key(void)
+{
+    static bool refused;
+    if (refused) return false;
+    if (sg_contact_count() == 0) return true;
+    uint8_t v = 0;
+    size_t n = 0;
+    if (smp_storage_load_blob(MISSING_KEY, &v, 1, &n) == ESP_OK && n == 1 && v == 1) return true;
+    v = 1;
+    smp_storage_save_blob_sync(MISSING_KEY, &v, 1);
+    refused = true;
+    return false;
+}
+
 esp_err_t smp_history_init(void)
 {
     if (s_initialized) return ESP_OK;
 
     /* Phone 15: the master key is a record of the open profile */
     size_t key_len = 0;
-    esp_err_t err = smp_storage_load_blob(HISTORY_NVS_KEY, s_master_key, HISTORY_MASTER_KEY_LEN, &key_len);
+    esp_err_t err = smp_storage_load_pair(HISTORY_NVS_KEY, s_master_key, HISTORY_MASTER_KEY_LEN, &key_len);
 
+    if (err == ESP_ERR_NVS_NOT_FOUND && !may_make_key()) {
+        ESP_LOGE(TAG, "the master key is gone: no chats in this run");
+        return err;
+    }
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         // First start: generate master key
         ESP_LOGI(TAG, "Generating new master key");
@@ -644,7 +683,7 @@ esp_err_t smp_history_init(void)
             sodium_memzero(s_master_key, sizeof(s_master_key));
             return ESP_FAIL;
         }
-        err = smp_storage_save_blob_sync(HISTORY_NVS_KEY, s_master_key, HISTORY_MASTER_KEY_LEN);
+        err = smp_storage_save_pair(HISTORY_NVS_KEY, s_master_key, HISTORY_MASTER_KEY_LEN);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "NVS write master key failed: %s", esp_err_to_name(err));
             sodium_memzero(s_master_key, sizeof(s_master_key));
@@ -658,6 +697,7 @@ esp_err_t smp_history_init(void)
     } else {
         ESP_LOGI(TAG, "Master key loaded from NVS");
     }
+    if (smp_storage_exists(MISSING_KEY)) smp_storage_delete(MISSING_KEY);
 
     // Ensure message directory exists (mutex-protected)
     sd_lock();
@@ -1209,6 +1249,47 @@ static bool rec_opens(FILE *f, uint32_t pos, uint32_t end, uint8_t slot, const k
     }
     if (keep) heap_caps_free(keep);
     return ok;
+}
+
+static int salt_from_file(uint8_t slot, uint8_t *salt)
+{
+    if (!smp_storage_sd_available() || !sd_lock()) return -1;
+    char path[PATH_LEN];
+    hist_path(slot, "bin", path);
+    uint32_t size = 0;
+    int rc = sg_cardfile_is(path, &size);
+    history_header_t h;
+    uint8_t *buf = NULL;
+    keys_t k = { .have_salt = true };
+    FILE *f = rc == 1 && size > HISTORY_HEADER_SIZE ? fopen(path, "rb") : NULL;
+    if (rc == 1) rc = size <= HISTORY_HEADER_SIZE ? 0 : f && (buf = heap_caps_malloc(REC_MAX, MALLOC_CAP_SPIRAM)) != NULL ? 1 : -1;
+    if (rc == 1 && !header_read(f, &h)) rc = 0;
+    if (rc == 1 && h.rec_format != HISTORY_REC_FMT_V3) rc = 0;
+    if (rc == 1) {
+        memcpy(k.salt, h.salt, HISTORY_SALT_LEN);
+        if (history_derive_v3_key(k.salt, k.v3) != ESP_OK || history_derive_legacy_key(slot, k.legacy) != ESP_OK) rc = -1;
+    }
+    if (rc == 1) {
+        /* one of the first records: a single damaged one does not hide it */
+        bool opens = false, io = true;
+        uint32_t pos = HISTORY_HEADER_SIZE;
+        for (uint32_t i = 0; i < 8 && !opens && io && pos < size; i++) {
+            uint32_t rl = rec_len_at(f, pos, size, &io);
+            if (!rl || pos + rl > size) break;
+            opens = rec_opens(f, pos, size, slot, &k, buf, i, 0, 0, NULL);
+            pos += rl;
+        }
+        rc = opens ? 1 : io ? 0 : -1;
+    }
+    if (rc == 1) memcpy(salt, k.salt, HISTORY_SALT_LEN);
+    if (f) fclose(f);
+    if (buf) {
+        sodium_memzero(buf, REC_MAX);
+        heap_caps_free(buf);
+    }
+    keys_wipe(&k);
+    sd_unlock();
+    return rc;
 }
 
 /* A cut of an older firmware could leave a count that is one too high, and

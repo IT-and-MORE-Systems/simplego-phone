@@ -34,6 +34,7 @@
 #include "smp_chat.h"
 #include "smp_chat_rx.h"
 #include "smp_contacts.h"
+#include "nvs.h"                    // ESP_ERR_NVS_NOT_FOUND
 #include "smp_handshake.h"
 #include "smp_history.h"
 #include "smp_peer.h"
@@ -592,8 +593,16 @@ bool sg_outfile_work(void)
  * The App Task
  * ------------------------------------------------------------------- */
 
+/* Phone 38: the stored queue is there and does not read: it stays for the
+ * next start, what is queued meanwhile is sent in this run only */
+static bool s_unread;
+
 static void store(void)
 {
+    if (s_unread) {
+        s_dirty = false;
+        return;
+    }
     ofq_t *q = calloc(1, sizeof(*q));
     if (!q) return;
     q->magic = OFQ_MAGIC;
@@ -627,7 +636,9 @@ void sg_outfile_load(void)
     unlock();
     ofq_t *q = calloc(1, sizeof(*q));
     size_t got = 0;
-    bool ok = q && smp_storage_load_blob(OFQ_KEY, q, sizeof(*q), &got) == ESP_OK;
+    esp_err_t err = q ? smp_storage_load_blob(OFQ_KEY, q, sizeof(*q), &got) : ESP_ERR_NO_MEM;
+    s_unread = err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND && !smp_storage_gone(OFQ_KEY);
+    bool ok = err == ESP_OK;
     if (ok && got == sizeof(ofq_v1_t) && q->magic == OFQ_MAGIC_V1) {
         /* Phone 24d: the queue of an older firmware: its names (64 bytes) into
          * the new records; stored as OFQ2 with the next change */

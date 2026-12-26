@@ -23,11 +23,13 @@ typedef struct {
     uint8_t  cq_e2e_private[32];
 } home_relay_t;
 
-/* Valid after home_relay_load() or home_relay_set() returned true. */
+/* Valid after home_relay_load() found it or home_relay_set() returned true. */
 extern home_relay_t home_relay;
 
-/** Read the record from NVS. false if there is none. */
-bool home_relay_load(void);
+/** Read the record from NVS (Phone 38: stored twice). UNREADABLE: it is
+ *  there and does not read now; no other relay may take its place. */
+enum { HOME_RELAY_UNREADABLE = -1, HOME_RELAY_NONE = 0, HOME_RELAY_FOUND = 1 };
+int home_relay_load(void);
 
 /** Set host, port and keyHash (the E2E keypair is kept). persist false:
  *  RAM only (test relay builds must not change the stored record). */

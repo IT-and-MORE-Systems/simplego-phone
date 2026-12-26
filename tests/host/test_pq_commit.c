@@ -38,6 +38,8 @@ esp_err_t pq_crypto_dec(uint8_t *ss, const uint8_t *ct, const uint8_t *sk, uint3
 bool pq_crypto_get_precomputed(uint8_t *pk, uint8_t *sk) { (void)pk; (void)sk; return false; }
 esp_err_t pq_crypto_precompute_keypair(void) { return ESP_OK; }
 bool smp_storage_exists(const char *k) { (void)k; return false; }
+bool smp_storage_gone(const char *k) { (void)k; return false; }
+void smp_storage_replace(const char *k) { (void)k; }
 esp_err_t smp_storage_load_blob(const char *k, void *b, size_t n, size_t *o) {
     (void)k; (void)b; (void)n; if (o) *o = 0; return ESP_FAIL;
 }

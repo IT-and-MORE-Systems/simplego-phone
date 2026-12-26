@@ -34,6 +34,7 @@
 #include "smp_outbox.h"
 #include "smp_ratchet.h"
 #include "smp_storage.h"
+#include "nvs.h"                    // ESP_ERR_NVS_NOT_FOUND
 #include "smp_tasks.h"
 #include "smp_timed.h"
 
@@ -256,6 +257,7 @@ static void verify_set(int slot, bool on)
 enum { CLR_WAITING, CLR_CHAT, CLR_FILES, CLR_STEPS };   /* outbox and timers; messages; files only in this chat */
 static uint8_t s_clr[CLR_STEPS][16];
 static bool s_clr_any;
+static bool s_clr_unread;       /* Phone 38: the record is there and does not read: it stays for the next start */
 static int64_t s_clr_next_ms;
 
 static bool clr_is(int step, int slot) { return s_clr[step][slot / 8] >> (slot % 8) & 1; }
@@ -268,6 +270,7 @@ static void clr_set(int step, int slot, bool on)
 static bool clr_save(void)
 {
     s_clr_any = !sodium_is_zero((const uint8_t *)s_clr, sizeof(s_clr));
+    if (s_clr_unread) return false;
     if (!s_clr_any) return !smp_storage_exists(CLR_KEY) || smp_storage_delete(CLR_KEY) == ESP_OK;
     return smp_storage_save_blob_sync(CLR_KEY, s_clr, sizeof(s_clr)) == ESP_OK;
 }
@@ -352,7 +355,9 @@ void chat_local_finish(void)
     memset(s_clr, 0, sizeof(s_clr));
     s_clr_any = false;
     for (int i = 0; i < 128; i++) smp_history_hold((uint8_t)i, false);
-    if (smp_storage_load_blob(CLR_KEY, s_clr, sizeof(s_clr), &n) != ESP_OK || n != sizeof(s_clr)) {
+    esp_err_t err = smp_storage_load_blob(CLR_KEY, s_clr, sizeof(s_clr), &n);
+    s_clr_unread = err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND && !smp_storage_gone(CLR_KEY);
+    if (err != ESP_OK || n != sizeof(s_clr)) {
         memset(s_clr, 0, sizeof(s_clr));
         return;
     }

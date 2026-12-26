@@ -75,7 +75,9 @@ static bool decode_preset(const smp_preset_t *preset, smp_server_t *out) {
 
 // ============== Internal: NVS Load/Save ==============
 
-static bool load_servers_from_nvs(void) {
+/* version: it is a list of another format and is made anew */
+static bool load_servers_from_nvs(bool *version) {
+    *version = false;
     if (!smp_storage_exists(SRV_NVS_KEY)) return false;
 
     /* Allocate max possible size and read entire blob at once.
@@ -96,6 +98,7 @@ static bool load_servers_from_nvs(void) {
         ESP_LOGW(TAG, "NVS version mismatch: got %d, expected %d - re-init",
                  buf[0], SRV_NVS_VERSION);
         free(buf);
+        *version = true;
         return false;
     }
 
@@ -196,7 +199,8 @@ void smp_servers_init(void) {
     load_operators_from_nvs();
 
     // Try loading servers from NVS
-    if (load_servers_from_nvs()) {
+    bool version;
+    if (load_servers_from_nvs(&version)) {
         load_active_index();
         s_initialized = true;
 
@@ -220,9 +224,15 @@ void smp_servers_init(void) {
     // Default active: SimpleGo (last preset)
     s_active_index = s_server_count - 1;
 
-    save_servers_to_nvs();
-    save_operators_to_nvs();
-    save_active_index();
+    // Phone 38: a list that is there and does not read now is not a first
+    // start: the presets serve this run and are not written over it
+    if (!smp_storage_exists(SRV_NVS_KEY) || version) {
+        save_servers_to_nvs();
+        if (!smp_storage_exists(OPS_NVS_KEY)) save_operators_to_nvs();
+        save_active_index();
+    } else {
+        ESP_LOGE(TAG, "The server list cannot be read: the presets for this run");
+    }
 
     s_initialized = true;
 

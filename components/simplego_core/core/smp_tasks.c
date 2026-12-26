@@ -1431,6 +1431,12 @@ static void app_init_run(uint8_t **local_block_out)
 static int app_do_reconnect(void)
 {
     ESP_LOGW(TAG_APP, "=== RECONNECT: Starting ===");
+    /* Phone 38: the home relay's record did not read. No other relay in its
+     * place: our queues are on that one. */
+    if (!home_relay.host[0] && !smp_servers_test_relay_set() && home_relay_load() != HOME_RELAY_FOUND) {
+        ESP_LOGE(TAG_APP, "RECONNECT: the home relay is not known now");
+        return SMP_CONN_ERR_IO;
+    }
 
     /* Close the old connection (the server may already have reset it) */
     smp_server_disconnect(&s_main);

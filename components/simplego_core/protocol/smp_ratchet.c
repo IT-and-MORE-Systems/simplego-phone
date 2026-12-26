@@ -12,6 +12,7 @@
 #include "smp_x448.h"
 #include "smp_crypto.h"
 #include "smp_storage.h"
+#include "nvs.h"               // ESP_ERR_NVS_NOT_FOUND
 #include "pq_crypto_task.h"  // Session 46 Teil E: PQ crypto operations
 #include <string.h>
 #include "esp_log.h"
@@ -1983,9 +1984,10 @@ static void stored_note(void) {
 bool ratchet_is_stored(uint8_t contact_idx) {
     char key[16];
     rat_key(contact_idx, key, sizeof(key));
-    if (smp_storage_exists(key)) return true;
+    /* Phone 38: what NVS dropped as damaged does not come back: nothing waits for it */
+    if (smp_storage_exists(key) && !smp_storage_gone(key)) return true;
     journal_key(contact_idx, key, sizeof(key));
-    return smp_storage_exists(key);
+    return smp_storage_exists(key) && !smp_storage_gone(key);
 }
 
 bool ratchet_load_state(uint8_t contact_idx) {
@@ -2094,7 +2096,7 @@ bool pq_nvs_load(uint8_t contact_idx) {
     bool ok = true;
     for (int i = 0; i < PQ_PARTS; i++) {
         snprintf(key, sizeof(key), "pq_%02x%s", contact_idx, p[i].name);
-        if (!smp_storage_exists(key)) continue;
+        if (!smp_storage_exists(key) || smp_storage_gone(key)) continue;
         size_t len = 0;
         if (smp_storage_load_blob(key, p[i].data, p[i].len, &len) != ESP_OK || len != p[i].len) {
             ESP_LOGE(TAG, "pq_nvs_load: '%s' does not read", key);
@@ -2131,6 +2133,11 @@ uint8_t smp_settings_get_pq_enabled(void) {
     uint8_t val = 1;  // Default: PQ ON
     size_t len = 0;
     esp_err_t ret = smp_storage_load_blob("pq_enabled", &val, sizeof(val), &len);
+    if (ret != ESP_OK && ret != ESP_ERR_NVS_NOT_FOUND) {
+        // Phone 38: there and not readable now: the default for this call only
+        ESP_LOGE(TAG, "PQ setting not readable: ON for now");
+        return 1;
+    }
     if (ret != ESP_OK || len != sizeof(val)) {
         // Key doesn't exist (first boot) - create with default
         val = 1;
@@ -2149,6 +2156,7 @@ void smp_settings_set_pq_enabled(uint8_t val) {
     val = val ? 1 : 0;  // Normalize
     s_pq_enabled = val;
     s_pq_loaded = true;
+    smp_storage_replace("pq_enabled");
     smp_storage_save_blob_sync("pq_enabled", &val, sizeof(val));
     ESP_LOGI(TAG, "PQ setting: saved to NVS = %u", val);
 }

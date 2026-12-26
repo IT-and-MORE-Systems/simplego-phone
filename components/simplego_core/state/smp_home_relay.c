@@ -8,6 +8,7 @@
 
 #include "smp_home_relay.h"
 #include "smp_storage.h"
+#include "nvs.h"                    // ESP_ERR_NVS_NOT_FOUND
 #include <string.h>
 #include "esp_log.h"
 #include "sodium.h"
@@ -26,7 +27,7 @@ home_relay_t home_relay = {0};
 
 static bool save(void) {
     home_record_t rec = { .version = HOME_RECORD_VERSION, .r = home_relay };
-    esp_err_t ret = smp_storage_save_blob_sync(HOME_KEY, &rec, sizeof(rec));
+    esp_err_t ret = smp_storage_save_pair(HOME_KEY, &rec, sizeof(rec));
     sodium_memzero(&rec, sizeof(rec));
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "saving the home relay failed");
@@ -35,10 +36,11 @@ static bool save(void) {
     return true;
 }
 
-bool home_relay_load(void) {
+int home_relay_load(void) {
     home_record_t rec;
     size_t len = 0;
-    bool ok = smp_storage_load_blob(HOME_KEY, &rec, sizeof(rec), &len) == ESP_OK &&
+    esp_err_t err = smp_storage_load_pair(HOME_KEY, &rec, sizeof(rec), &len);
+    bool ok = err == ESP_OK &&
               len == sizeof(rec) && rec.version == HOME_RECORD_VERSION &&
               rec.r.host[0] != '\0' && memchr(rec.r.host, '\0', sizeof(rec.r.host)) &&
               rec.r.port != 0;
@@ -47,7 +49,7 @@ bool home_relay_load(void) {
         ESP_LOGI(TAG, "home relay loaded");
     }
     sodium_memzero(&rec, sizeof(rec));
-    return ok;
+    return ok ? HOME_RELAY_FOUND : err == ESP_ERR_NVS_NOT_FOUND ? HOME_RELAY_NONE : HOME_RELAY_UNREADABLE;
 }
 
 bool home_relay_set(const char *host, uint16_t port, const uint8_t key_hash[32],
@@ -70,7 +72,7 @@ bool home_relay_store_next(const char *host, uint16_t port, const uint8_t key_ha
     strcpy(rec.r.host, host);
     rec.r.port = port;
     memcpy(rec.r.key_hash, key_hash, 32);
-    esp_err_t ret = smp_storage_save_blob_sync(HOME_KEY, &rec, sizeof(rec));
+    esp_err_t ret = smp_storage_save_pair(HOME_KEY, &rec, sizeof(rec));
     sodium_memzero(&rec, sizeof(rec));
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "storing the next home relay failed");

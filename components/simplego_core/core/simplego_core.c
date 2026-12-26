@@ -359,11 +359,16 @@ void simplego_core_run(void)
     // only applies to the first start. A test relay
     // (CONFIG_SIMPLEGO_TEST_RELAY) wins and is not stored: it exists to aim
     // the main connection at a lab relay or a MITM proxy.
-    bool have_home = home_relay_load();
+    int have_home = home_relay_load();
     if (smp_servers_test_relay_set()) {
         ESP_LOGW(TAG, "Test relay set: home relay for this run only");
         home_relay_set(s_active_server->host, s_active_server->port,
                        s_active_server->key_hash, false);
+    } else if (have_home == HOME_RELAY_UNREADABLE) {
+        // Phone 38: it is there and cannot be read now. Our queues are on it:
+        // no other one is written over it, and nothing connects until it
+        // reads again (app_do_reconnect).
+        ESP_LOGE(TAG, "The home relay cannot be read: no connection for now");
     } else if (have_home) {
         smp_server_t *home_srv = smp_servers_find_by_host(home_relay.host);
         if (home_srv) {
@@ -375,8 +380,10 @@ void simplego_core_run(void)
     } else {
         // First start, or a device from before the home relay record:
         // queues are created on (and were created on) the active server.
+        // Phone 38: with contacts it may just as well be lost: used, not
+        // written down.
         home_relay_set(s_active_server->host, s_active_server->port,
-                       s_active_server->key_hash, true);
+                       s_active_server->key_hash, sg_contact_count() == 0);
     }
     home_relay_drop_old_keys();
 

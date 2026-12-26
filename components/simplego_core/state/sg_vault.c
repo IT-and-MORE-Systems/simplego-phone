@@ -87,7 +87,7 @@ static bool idx_load(vault_idx_t *x)
 {
     memset(x, 0, sizeof(*x));
     size_t len = 0;
-    esp_err_t err = smp_storage_load_blob(IDX_REC, x, sizeof(*x), &len);
+    esp_err_t err = smp_storage_load_pair(IDX_REC, x, sizeof(*x), &len);
     if (err == ESP_ERR_NVS_NOT_FOUND) return true;
     if (err != ESP_OK || len < sizeof(uint16_t) || x->count > SG_VAULT_MAX_NOTES) {
         memset(x, 0, sizeof(*x));
@@ -98,12 +98,9 @@ static bool idx_load(vault_idx_t *x)
 
 static bool idx_save(const vault_idx_t *x)
 {
+    /* Phone 38: twice, and also when it is empty */
     size_t len = offsetof(vault_idx_t, id) + (size_t)x->count * sizeof(uint32_t);
-    if (x->count == 0) {
-        smp_storage_delete(IDX_REC);
-        return true;
-    }
-    return smp_storage_save_blob_sync(IDX_REC, x, len) == ESP_OK;
+    return smp_storage_save_pair(IDX_REC, x, len) == ESP_OK;
 }
 
 static bool note_path(uint32_t id, char *path, size_t cap, char n83[13])
@@ -404,7 +401,7 @@ static bool settle(void)
     size_t n = 0;
     esp_err_t err = smp_storage_load_blob(DEL_REC, &id, sizeof(id), &n);
     if (err == ESP_OK && n == sizeof(id)) s_going = id;
-    else if (smp_storage_exists(DEL_REC)) smp_storage_delete(DEL_REC);      /* it does not read */
+    else if (err == ESP_OK || smp_storage_gone(DEL_REC)) smp_storage_delete(DEL_REC);   /* it says nothing */
     if (s_going && !deletion_finish()) return false;
     s_settled = change_finish();
     return s_settled;
