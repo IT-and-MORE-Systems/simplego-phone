@@ -10,6 +10,7 @@
 #include "sdkconfig.h"
 #include "sg_transport_core.h"
 #include "sg_transport_direct.h"
+#include "sg_transport_mode.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 
 #include "simplego_core.h"
@@ -24,12 +26,12 @@
 #include "sg_netleaks.h"
 #include "smp_types.h"          /* MAX_CONTACTS */
 #include "smp_storage.h"
+#include "nvs.h"                /* ESP_ERR_NVS_NOT_FOUND */
 #include "smp_tasks.h"          /* network_task_handle */
 #include "smp_cmd.h"            /* smp_set_onion_allowed */
 
 static const char *TAG = "SG_TRANSPORT";
 
-#define NVS_KEY_MODE     "tr_mode"
 #define NVS_KEY_SLOTGEN  "slot_gen"
 
 /* The managed transport's stream: the inner transport's stream and what
@@ -357,8 +359,7 @@ int simplego_core_set_transport_mode(sg_transport_mode_t mode, uint32_t timeout_
         return 0;
     }
 
-    uint8_t v = (uint8_t)mode;
-    if (smp_storage_save_blob_sync(NVS_KEY_MODE, &v, 1) != ESP_OK) {
+    if (!sg_transport_mode_save(mode)) {
         ESP_LOGE(TAG, "transport mode not stored: in effect until restart only");
     }
 
@@ -439,33 +440,33 @@ const sg_transport_t *simplego_core_transport(void)
 bool simplego_core_stored_tor_strict(void)
 {
     if (smp_storage_init() != ESP_OK) return false;
-    uint8_t v = 0;
-    size_t got = 0;
-    return smp_storage_load_blob(NVS_KEY_MODE, &v, 1, &got) == ESP_OK && got == 1 &&
-           v == SG_TRANSPORT_TOR_STRICT;
+    /* Phone 38: a mode that cannot be read is not DIRECT */
+    sg_transport_mode_t m;
+    sg_transport_mode_load(&m);
+    return m == SG_TRANSPORT_TOR_STRICT;
 }
 
 void sg_core_transport_load(void)
 {
     ensure_init();
-    uint8_t v = 0;
     size_t got = 0;
-    sg_transport_mode_t m = SG_TRANSPORT_DIRECT;
-    if (smp_storage_load_blob(NVS_KEY_MODE, &v, 1, &got) == ESP_OK && got == 1 &&
-        v == SG_TRANSPORT_TOR_STRICT) {
-        m = SG_TRANSPORT_TOR_STRICT;
-    }
-    got = 0;
-    if (smp_storage_load_blob(NVS_KEY_SLOTGEN, s_gen, sizeof(s_gen), &got) != ESP_OK ||
-        got != sizeof(s_gen)) {
+    sg_transport_mode_t m;
+    bool known = sg_transport_mode_load(&m);
+    esp_err_t e = smp_storage_load_blob(NVS_KEY_SLOTGEN, s_gen, sizeof(s_gen), &got);
+    if (e != ESP_OK || got != sizeof(s_gen)) {
         memset(s_gen, 0, sizeof(s_gen));
+        /* there and not read: not the numbers of former contacts again */
+        if (e != ESP_ERR_NVS_NOT_FOUND) {
+            for (int i = 0; i < MAX_CONTACTS; i++) s_gen[i] = esp_random();
+        }
     }
     lock();
     s_mode = m;
     s_target = m;
     unlock();
     smp_set_onion_allowed(m == SG_TRANSPORT_TOR_STRICT);
-    ESP_LOGI(TAG, "transport mode %s (stored)%s", mode_name(m),
+    // log-ok: the mode's fixed name and where it is from
+    ESP_LOGI(TAG, "transport mode %s (%s)%s", mode_name(m), known ? "stored" : "NOT READABLE",
              (m == SG_TRANSPORT_TOR_STRICT && !s_tor) ? ", no Tor transport: relays not reachable" : "");
     sg_platform_transport_mode_changed(m);
 }

@@ -60,11 +60,15 @@ typedef enum {
     SG_LOCK_KIND_NONE = 0,      /* it opens by itself */
     SG_LOCK_KIND_PIN,           /* the host's PIN */
     SG_LOCK_KIND_CALC,          /* the calculator (the App Incognito) */
+    SG_LOCK_KIND_UNREADABLE,    /* Phone 38: the key store cannot be read, and nothing says that the
+                                 * calculator was the lock (then it is CALC): it counts as locked */
 } sg_lock_kind_t;
 
 /** Result of sg_profile_boot() */
 typedef enum {
-    SG_PROFILE_FAILED = -1,     /* no key store and none could be made */
+    SG_PROFILE_UNREADABLE = -2, /* Phone 38: something is stored and cannot be read now. Nothing was
+                                 * written or erased; the device shows a page that says so. */
+    SG_PROFILE_FAILED = -1,     /* a new device, and no key store could be made */
     SG_PROFILE_OPEN = 0,        /* a profile is open (no lock) */
     SG_PROFILE_LOCKED = 1,      /* a calculation or a PIN opens it: sg_profile_unlock */
 } sg_profile_boot_t;
@@ -72,12 +76,24 @@ typedef enum {
 /** After NVS (and, where it exists, the SD card): read the key store. On a
  *  first start create it with slot A (a new master key, no calculator),
  *  moving the core's plaintext state into it if there is any. Without the
- *  calculator the profile opens here. */
+ *  calculator the profile opens here.
+ *
+ *  Phone 38: a device is new only when every trace says so: both places of
+ *  the key store blank, no device secret, no record of a profile. What
+ *  cannot be read is not empty: then this returns SG_PROFILE_UNREADABLE, or
+ *  SG_PROFILE_LOCKED where the calculator was the lock (it stands there and
+ *  opens nothing until the store answers again). */
 sg_profile_boot_t sg_profile_boot(void);
 
 /** What opens the device, from the key store's header; works before
- *  sg_profile_boot() (the device decides on its first screen). */
+ *  sg_profile_boot() (the device decides on its first screen) and, while
+ *  the store can be read, before nvs_flash_init. */
 sg_lock_kind_t sg_profile_lock_kind(void);
+
+/** This firmware (Phone 38 or later) has been through a start on this
+ *  device: the second copies of the key store are there. So what it always
+ *  writes down (sg_transport_mode.h) must be there, too. */
+bool sg_profile_has_copies(void);
 
 /** The kind is the calculator */
 bool sg_profile_calc_enabled(void);

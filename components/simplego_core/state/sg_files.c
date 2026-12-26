@@ -1510,8 +1510,11 @@ int sg_files_own_files(char (*out)[13], int cap)
         if (sg_store_name(s_x->blobs[i].id, out[n])) n++;
     }
     (void)opened;
+    bool known = s_x != NULL;
     mx_give();
-    return n;
+    /* Phone 38: an index that is not there, or was started anew and lacks
+     * files that recovery may still find, does not name all of ours */
+    return known && !sg_files_recover_due() ? n : -1;
 }
 
 /* ---------------------------------------------------------------------

@@ -5,6 +5,14 @@
  * restart can clear its state), on a partition of two sectors in memory whose
  * power can be cut in the middle of any erase or write, and an NVS in memory.
  *
+ * Phone 38, "what cannot be read is not empty": every read fails once or
+ * always, every byte of the store and of what stands beside it is wrong, the
+ * NVS loses an entry or everything, the power goes at every write. Counted
+ * are starts that open without the question, and stores that are lost.
+ *
+ *   test_profile [-report]     -report: the table only, no failure (for the
+ *                              numbers of older code: -DPROFILE_C="...")
+ *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
  */
@@ -14,7 +22,18 @@
 #include <direct.h>
 #define mkdir(p, m) _mkdir(p)           /* the C library here has no mode */
 #endif
-#include "../../components/simplego_core/state/sg_profile.c"
+#ifndef PROFILE_C
+#define PROFILE_C "../../components/simplego_core/state/sg_profile.c"
+#endif
+#include PROFILE_C
+#ifndef KS_SIDE_OFF                     /* the store before Phone 38 */
+#define OLD_CODE 1
+#define SG_PROFILE_UNREADABLE (-2)
+#define SG_LOCK_KIND_UNREADABLE 3
+#define KS_SIDE_OFF 1024
+#define MAKING_KEY "ks_new"
+#define KIND_KEY "lock_k"
+#endif
 
 static int s_ok, s_failed;
 #define CHECK(c, ...) do { if (c) { s_ok++; printf("ok   "); } else { s_failed++; printf("FAIL "); } printf(__VA_ARGS__); printf("\n"); } while (0)
@@ -45,11 +64,14 @@ static uint8_t s_flash[2 * KS_SECTOR];
 static const esp_partition_t s_ks_part = { sizeof(s_flash) };
 static int s_ops, s_cut = -1;           /* the power goes in the middle of operation s_cut */
 static bool s_dead;
-const esp_partition_t *esp_partition_find_first(int t, int s, const char *l) { (void)t; (void)s; (void)l; return &s_ks_part; }
+static int s_reads, s_read_bad = -1;    /* this read of the flash fails, -2: every one */
+static int s_bad_sector = -1;           /* a sector that never answers */
+static const char *s_find = NULL;       /* "": no such partition (the store is in the NVS) */
+const esp_partition_t *esp_partition_find_first(int t, int s, const char *l) { (void)t; (void)s; (void)l; return s_find ? NULL : &s_ks_part; }
 esp_err_t esp_partition_read(const esp_partition_t *p, size_t o, void *d, size_t n)
 {
     (void)p;
-    if (s_dead) return -1;
+    if (s_dead || s_read_bad == -2 || s_reads++ == s_read_bad || (int)(o / KS_SECTOR) == s_bad_sector) return -1;
     memcpy(d, s_flash + o, n);
     return ESP_OK;
 }
@@ -76,7 +98,7 @@ esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t o, size_t n
 }
 
 /* ---- NVS: device keys plain, records sealed as on the device ---- */
-typedef struct { char k[17]; uint8_t v[256]; size_t n; } kv_t;
+typedef struct { char k[17]; uint8_t v[500]; size_t n; } kv_t;
 static kv_t s_nvs[64];
 static kv_t *kv(const char *k, bool make)
 {
@@ -84,16 +106,34 @@ static kv_t *kv(const char *k, bool make)
     for (int i = 0; make && i < 64; i++) if (!s_nvs[i].k[0]) { snprintf(s_nvs[i].k, 17, "%s", k); return &s_nvs[i]; }
     return NULL;
 }
-static bool dev_key(const char *k) { return !strcmp(k, DEV_SECRET_KEY) || !strcmp(k, PIN_WRONG_KEY); }
+static bool dev_key(const char *k)
+{
+    static const char *const d[] = { DEV_SECRET_KEY, PIN_WRONG_KEY, KIND_KEY, MAKING_KEY, "ks", "ks2", "dev_s2" };
+    for (size_t i = 0; i < sizeof(d) / sizeof(d[0]); i++) if (!strcmp(k, d[i])) return true;
+    return false;
+}
 esp_err_t smp_storage_rec_raw_set(const char *k, const void *v, size_t n)
 {
-    if (s_dead || n > 256) return -1;
+    if (s_dead || n > sizeof(s_nvs[0].v)) return -1;
+    if (s_ops++ == s_cut) s_dead = true;                /* a record is written whole or not at all */
+    if (s_dead) return -1;
     kv_t *e = kv(k, true);
     memcpy(e->v, v, n);
     e->n = n;
     return ESP_OK;
 }
 static int s_load_err;                  /* the NVS does not answer */
+static int s_loads, s_load_bad = -1;    /* this load fails, for good in this start (the storage has read it again itself) */
+static char s_load_key[17];             /* and with it every load of the same key */
+void smp_storage_replace(const char *k) { (void)k; }
+int smp_storage_rec_count(void)
+{
+    if (s_load_err) return -1;
+    for (int i = 0; i < 64; i++) if (s_nvs[i].k[0] && !dev_key(s_nvs[i].k)) return 1;
+    return 0;
+}
+static int s_settled;
+bool sg_transport_mode_settle(void) { s_settled++; return true; }
 esp_err_t smp_storage_save_blob(const char *k, const void *v, size_t n)
 {
     if (dev_key(k)) return smp_storage_rec_raw_set(k, v, n);
@@ -102,11 +142,19 @@ esp_err_t smp_storage_save_blob(const char *k, const void *v, size_t n)
     if (!sg_profile_rec_name(k, st) || sg_profile_rec_seal(st, v, n, b) != 0) return -1;
     return smp_storage_rec_raw_set(st, b, n + SG_SEAL_OVERHEAD);
 }
-esp_err_t smp_storage_save_blob_sync(const char *k, const void *v, size_t n) { return smp_storage_save_blob(k, v, n); }
+esp_err_t smp_storage_save_blob_sync(const char *k, const void *v, size_t n)
+{
+#ifndef OLD_CODE
+    if (s_load_key[0] && !strcmp(s_load_key, k)) return 0x103;          /* what does not read is not replaced */
+#endif
+    return smp_storage_save_blob(k, v, n);
+}
 esp_err_t smp_storage_load_blob(const char *k, void *v, size_t cap, size_t *n)
 {
     char st[16];
     if (s_load_err) return s_load_err;
+    if (s_loads++ == s_load_bad) snprintf(s_load_key, sizeof(s_load_key), "%s", k);
+    if (s_load_key[0] && !strcmp(s_load_key, k)) return ESP_ERR_NO_MEM;
     if (!dev_key(k) && !sg_profile_rec_name(k, st)) return -1;
     kv_t *e = kv(dev_key(k) ? k : st, false);
     if (!e) return ESP_ERR_NVS_NOT_FOUND;
@@ -120,15 +168,22 @@ esp_err_t smp_storage_load_blob(const char *k, void *v, size_t cap, size_t *n)
     *n = e->n - SG_SEAL_OVERHEAD;
     return ESP_OK;
 }
-bool smp_storage_exists(const char *k) { char st[16]; return sg_profile_rec_name(k, st) && kv(st, false); }
+bool smp_storage_exists(const char *k)
+{
+    char st[16];
+    return s_load_err || (dev_key(k) ? kv(k, false) != NULL : sg_profile_rec_name(k, st) && kv(st, false));
+}
 esp_err_t smp_storage_delete(const char *k)
 {
     char st[16];
-    kv_t *e = sg_profile_rec_name(k, st) ? kv(st, false) : NULL;
+    kv_t *e = dev_key(k) ? kv(k, false) : sg_profile_rec_name(k, st) ? kv(st, false) : NULL;
+    if (e && s_ops++ == s_cut) s_dead = true;
+    if (s_dead) return -1;
     if (e) memset(e, 0, sizeof(*e));
     return ESP_OK;
 }
-esp_err_t smp_storage_init(void) { return ESP_OK; }
+static bool s_nvs_down;                 /* nvs_flash_init did not come up */
+esp_err_t smp_storage_init(void) { return s_nvs_down ? -1 : ESP_OK; }
 bool smp_storage_sd_available(void) { return false; }
 esp_err_t smp_storage_rec_raw_get(const char *s, uint8_t **o, size_t *l) { (void)s; (void)o; (void)l; return -1; }
 esp_err_t smp_storage_rec_raw_erase(const char *s) { (void)s; return ESP_OK; }
@@ -142,9 +197,21 @@ bool sg_platform_storage_lock(uint32_t t) { (void)t; return false; }
 void sg_platform_storage_unlock(void) { }
 int sg_vault_own_files(char (*o)[13], int c) { (void)o; (void)c; return 0; }
 
-/* the device off and on: the RAM is gone, flash and NVS stay */
-static sg_profile_boot_t restart(void)
+/* the device off and on: the RAM is gone, flash and NVS stay, and with
+ * keep_faults what does not answer */
+static sg_profile_boot_t restart_as(bool keep_faults)
 {
+    if (!keep_faults) {
+        s_read_bad = s_bad_sector = s_load_bad = -1;
+        s_load_err = 0;
+        s_nvs_down = false;
+        s_load_key[0] = '\0';
+    }
+    s_reads = s_loads = 0;
+#ifndef OLD_CODE
+    s_ks_blank = false;
+    s_dsec_other = false;
+#endif
     memset(&s_ks, 0, sizeof(s_ks));
     s_ks_valid = false;
     s_ks_seq = 0;
@@ -159,6 +226,7 @@ static sg_profile_boot_t restart(void)
     s_now += 1000000;
     return sg_profile_boot();
 }
+static sg_profile_boot_t restart(void) { return restart_as(false); }
 
 static uint8_t s_mine[32];              /* the first profile's master key */
 static bool mine(void) { return s_open && memcmp(s_pmk, s_mine, 32) == 0; }
@@ -173,9 +241,333 @@ static bool opens(const char *with)
     return sg_profile_unlock(with) == 1 && mine();
 }
 
-int main(void)
+/* ---- what cannot be read is not empty (Phone 38) ---- */
+
+static const char *const LOCK[] = { NULL, "482913", "123+123" };
+static const char *const LOCK_NAME[] = { "no lock", "a PIN", "the calculator" };
+static uint8_t s_fl0[sizeof(s_flash)];
+static kv_t s_nv0[64];
+static ks_t s_ks0;
+static uint8_t s_ds0[32];
+static long s_runs, s_open_free, s_gone, s_quiet;
+static long s_t_runs, s_t_open, s_t_gone;
+
+/* a device in use with this lock. today: as an older firmware left it, one
+ * copy in this sector, nothing beside it and no note in the NVS */
+static void device(int lock, bool today, int sector)
+{
+    memset(s_flash, 0xff, sizeof(s_flash));
+    memset(s_nvs, 0, sizeof(s_nvs));
+    restart();
+    memcpy(s_mine, s_pmk, 32);
+    uint8_t name[4] = "Lab";
+    smp_storage_save_blob("user_name", name, 4);
+    if (lock == 1) sg_profile_pin_set(LOCK[1]);
+    if (lock == 2) sg_profile_calc_set(LOCK[2]);
+    if (today) {
+        ks_frame_t f;
+        memcpy(&f, s_flash, sizeof(f));
+        if (!frame_ok(&f)) memcpy(&f, s_flash + KS_SECTOR, sizeof(f));
+        memset(s_flash, 0xff, sizeof(s_flash));
+        memcpy(s_flash + sector * KS_SECTOR, &f, sizeof(f));
+        for (int i = 0; i < 64; i++) if (!strcmp(s_nvs[i].k, KIND_KEY)) memset(&s_nvs[i], 0, sizeof(s_nvs[i]));
+    }
+    s_ks0 = s_ks;
+    memcpy(s_ds0, kv(DEV_SECRET_KEY, false)->v, 32);
+    memcpy(s_fl0, s_flash, sizeof(s_flash));
+    memcpy(s_nv0, s_nvs, sizeof(s_nvs));
+}
+static void put_back(void)
+{
+    s_read_bad = s_bad_sector = s_load_bad = -1;
+    s_load_err = 0;
+    s_nvs_down = false;
+    s_load_key[0] = '\0';
+    memcpy(s_flash, s_fl0, sizeof(s_flash));
+    memcpy(s_nvs, s_nv0, sizeof(s_nvs));
+}
+
+/* the next start with everything answering: the old lock is there with its
+ * store and its device secret, so it opens the old profile */
+static bool kept(int lock)
+{
+    sg_profile_boot_t b = restart();
+    if (lock ? b != SG_PROFILE_LOCKED : b != SG_PROFILE_OPEN || !mine()) return false;
+    return s_ks_valid && memcmp(&s_ks, &s_ks0, sizeof(s_ks)) == 0 &&
+           s_dsec_ok && memcmp(s_dsec, s_ds0, 32) == 0;
+}
+
+/* a start with something wrong, then a good one. can_be_kept: a good copy of
+ * everything is still there */
+static void faulty(int lock, bool can_be_kept)
+{
+    static uint8_t fl[sizeof(s_flash)];
+    static kv_t nv[64];
+    memcpy(fl, s_flash, sizeof(fl));
+    memcpy(nv, s_nvs, sizeof(nv));
+    sg_profile_boot_t b = restart_as(true);
+    s_runs++;
+    if (b == SG_PROFILE_OPEN && (lock || !mine())) s_open_free++;
+    if (b == SG_PROFILE_UNREADABLE) s_quiet++;
+    if (can_be_kept) {
+        if (!kept(lock)) s_gone++;
+    } else if (memcmp(fl, s_flash, sizeof(fl)) != 0 || memcmp(nv, s_nvs, sizeof(nv)) != 0) {
+        s_gone++;                       /* nothing to be saved: then nothing is touched either */
+    }
+}
+/* the table: one line per fault, over every kind of device and lock */
+enum { ROWS = 11 };
+static struct { const char *what; long runs, open, gone; } s_row[ROWS];
+static void row(const char *dev, int lock, const char *what)
+{
+    int i = 0;
+    while (i < ROWS - 1 && s_row[i].what && s_row[i].what != what) i++;
+    s_row[i].what = what;
+    s_row[i].runs += s_runs;
+    s_row[i].open += s_open_free;
+    s_row[i].gone += s_gone;
+#ifndef OLD_CODE
+    if (s_open_free || s_gone) printf("     %s, %s, %s: %ld opened, %ld lost\n", dev, LOCK_NAME[lock], what, s_open_free, s_gone);
+#else
+    (void)dev; (void)lock; (void)LOCK_NAME;
+#endif
+    s_t_runs += s_runs;
+    s_t_open += s_open_free;
+    s_t_gone += s_gone;
+    s_runs = s_open_free = s_gone = 0;
+}
+
+static void unreadable_all(bool report)
+{
+    for (int kind = 0; kind < 3; kind++) {
+        /* 0, 1: a device of today, its store in this sector; 2: after its first start with this firmware */
+        const char *dev = kind == 2 ? "after the first start" : kind ? "of today, in sector 1" : "of today, in sector 0";
+        for (int lock = 0; lock < 3; lock++) {
+            device(lock, kind != 2, kind == 1);
+            if (kind == 2) {
+                restart();
+                memcpy(s_fl0, s_flash, sizeof(s_flash));
+                memcpy(s_nv0, s_nvs, sizeof(s_nvs));
+            }
+            int reads = 60, loads = 30;
+            for (int i = 0; i < reads; i++) { put_back(); s_read_bad = i; faulty(lock, true); }
+            row(dev, lock, "one flash read fails");
+            put_back(); s_read_bad = -2; faulty(lock, true);
+            row(dev, lock, "every flash read fails");
+            for (int s = 0; s < 2; s++) { put_back(); s_bad_sector = s; faulty(lock, true); }
+            row(dev, lock, "one sector does not answer");
+            for (int i = 0; i < loads; i++) { put_back(); s_load_bad = i; faulty(lock, true); }
+            row(dev, lock, "one NVS read fails (no memory)");
+            put_back(); s_load_err = ESP_ERR_NO_MEM; faulty(lock, true);
+            row(dev, lock, "every NVS read fails");
+            put_back(); s_nvs_down = true; s_load_err = 0x103; faulty(lock, true);
+            row(dev, lock, "the NVS does not start");
+            bool two = kind == 2;
+            for (int s = 0; s < 2; s++) {
+                for (size_t o = 0; o < sizeof(ks_frame_t) + 72; o++) {
+                    size_t at = (size_t)s * KS_SECTOR + (o < sizeof(ks_frame_t) ? o : KS_SIDE_OFF + o - sizeof(ks_frame_t));
+                    put_back();
+                    if (!two && s != (kind == 1)) continue;             /* the blank one */
+                    s_flash[at] ^= (uint8_t)(1u << (o % 8));
+                    faulty(lock, two || o >= sizeof(ks_frame_t));
+                }
+            }
+            row(dev, lock, "one bit wrong, at every byte of the store");
+            for (int i = 0; i < 64; i++) {
+                put_back();
+                if (!s_nvs[i].k[0]) continue;
+                bool secret = !strcmp(s_nvs[i].k, DEV_SECRET_KEY);
+                memset(&s_nvs[i], 0, sizeof(s_nvs[i]));
+                faulty(lock, two || !secret);
+            }
+            row(dev, lock, "the NVS dropped one entry");
+            put_back(); memset(s_nvs, 0, sizeof(s_nvs)); faulty(lock, two);
+            row(dev, lock, "the NVS was erased");
+            put_back(); memset(s_flash, 0xff, sizeof(s_flash)); faulty(lock, false);
+            row(dev, lock, "the key partition is blank");
+            put_back(); s_flash[100] ^= 1; s_flash[KS_SECTOR + 100] ^= 1; faulty(lock, false);
+            row(dev, lock, "both copies damaged");
+        }
+    }
+    printf("     %-46s %7s %9s %7s\n", "at one start", "starts", "opened", "lost");
+    for (int i = 0; i < ROWS && s_row[i].what; i++) {
+        printf("     %-46s %7ld %9ld %7ld\n", s_row[i].what, s_row[i].runs, s_row[i].open, s_row[i].gone);
+    }
+    printf("%s   %ld starts with something wrong: %ld opened without the question, %ld lost the old profile or wrote over it\n",
+           report || (!s_t_open && !s_t_gone) ? "ok" : "FAIL", s_t_runs, s_t_open, s_t_gone);
+    if (s_t_open || s_t_gone) s_failed += !report;
+    else s_ok++;
+}
+
+#ifndef OLD_CODE
+/* both sectors hold the present store, whole */
+static bool both_same(void)
+{
+    ks_frame_t f;
+    memcpy(&f, s_flash, sizeof(f));
+    return frame_ok(&f) && memcmp(&f.ks, &s_ks, sizeof(s_ks)) == 0 && memcmp(s_flash, s_flash + KS_SECTOR, KS_SECTOR) == 0;
+}
+static bool in_flash(const void *p, size_t n)
+{
+    for (size_t i = 0; i + n <= sizeof(s_flash); i++) if (memcmp(s_flash + i, p, n) == 0) return true;
+    return false;
+}
+
+static void two_copies(void)
+{
+    /* the first start of a new device, cut at every step: it goes on as a new
+     * one, and what it then stores is not lost to a second beginning */
+    int bad = 0, cut = 0;
+    for (; cut < 60; cut++) {
+        memset(s_flash, 0xff, sizeof(s_flash));
+        memset(s_nvs, 0, sizeof(s_nvs));
+        restart();                      /* only for the clean state */
+        memset(s_flash, 0xff, sizeof(s_flash));
+        memset(s_nvs, 0, sizeof(s_nvs));
+        s_ks_valid = false; s_ks_seq = 0; s_ks_sector = -1;
+        sg_profile_wipe();
+        s_dead = false; s_ops = 0; s_cut = cut;
+        sg_profile_boot();
+        bool over = !s_dead;
+        bad += restart() != SG_PROFILE_OPEN || !both_same() || kv(MAKING_KEY, false) != NULL;
+        memcpy(s_mine, s_pmk, 32);
+        bad += restart() != SG_PROFILE_OPEN || !mine();
+        if (over) break;
+    }
+    CHECK(!bad && cut > 5 && cut < 60, "the very first start, cut at each of %d steps: a new device after it, and then it stays", cut);
+
+    /* the first start after the update, cut at every step */
+    bad = 0;
+    int steps = 0;
+    for (int lock = 0; lock < 3; lock++) {
+        for (int sector = 0; sector < 2; sector++) {
+            device(lock, true, sector);
+            for (cut = 0; cut < 60; cut++) {
+                put_back();
+                s_ks_valid = false; s_ks_seq = 0; s_ks_sector = -1;
+                sg_profile_wipe();
+                s_dead = false; s_ops = 0; s_cut = cut;
+                sg_profile_boot();
+                bool over = !s_dead;
+                bad += !kept(lock) || !both_same();
+                if (over) break;
+            }
+            steps += cut;
+        }
+    }
+    CHECK(!bad && steps > 24, "a device of today gets its second copies, cut at each of %d steps: the old lock, two good copies", steps);
+    device(1, true, 0);
+    CHECK(kept(1) && both_same() && opens(LOCK[1]), "and its PIN opens the old profile");
+
+    /* a changed lock: the old one is nowhere, also after a cut */
+    bad = 0;
+    for (cut = 0; cut < 60; cut++) {
+        device(1, false, 0);
+        restart();
+        s_now += 301000000;
+        sg_profile_unlock(LOCK[1]);
+        uint8_t salt[16];
+        memcpy(salt, s_ks.e[primary_of_slot(slot_of(s_entry))].salt, 16);
+        s_ops = 0; s_cut = cut;
+        int rc = sg_profile_pin_set("77001");
+        bool over = !s_dead;
+        restart();
+        bad += !s_ks_valid || !both_same();
+        bool old = memcmp(salt, s_ks.e[0].salt, 16) == 0 || memcmp(salt, s_ks.e[2].salt, 16) == 0;
+        bad += in_flash(salt, 16) != old || (rc == 0 && old);
+        if (over) break;
+    }
+    CHECK(!bad && cut > 5 && cut < 60, "the PIN changed, cut at each of %d steps: after the next start both sectors carry the present store, "
+          "the replaced one is in neither", cut);
+
+    /* the NVS does not come up: the calculator opens nothing, or the profile
+     * would be open without a record */
+    device(2, false, 0);
+    s_nvs_down = true;
+    CHECK(restart_as(true) == SG_PROFILE_LOCKED && sg_profile_unlock(LOCK[2]) == -1 && !s_open, "no NVS: the calculator only calculates");
+    s_nvs_down = false;
+
+    /* what stands there meanwhile */
+    device(2, false, 0);
+    restart();
+    memcpy(s_fl0, s_flash, sizeof(s_flash));
+    s_flash[100] ^= 1; s_flash[KS_SECTOR + 100] ^= 1;
+    CHECK(restart() == SG_PROFILE_LOCKED && sg_profile_lock_kind() == SG_LOCK_KIND_CALC && !s_ks_valid,
+          "the calculator's store unreadable: the calculator stands there");
+    CHECK(sg_profile_unlock(LOCK[2]) != 1 && !s_open && sg_profile_unlock("1+1") != 1, "and only calculates");
+    memcpy(s_flash, s_fl0, sizeof(s_flash));
+    CHECK(sg_profile_unlock(LOCK[2]) == 1 && mine(), "until the store answers again: then the calculation opens it, without a restart");
+    device(2, false, 0);
+    memset(s_flash, 0xff, sizeof(s_flash));
+    CHECK(restart() == SG_PROFILE_LOCKED && sg_profile_lock_kind() == SG_LOCK_KIND_CALC, "the partition blank: the note in the NVS says calculator");
+    device(1, false, 0);
+    s_flash[100] ^= 1; s_flash[KS_SECTOR + 100] ^= 1;
+    CHECK(restart() == SG_PROFILE_UNREADABLE && sg_profile_lock_kind() == SG_LOCK_KIND_UNREADABLE, "the PIN's store unreadable: the page, and it counts as locked");
+    device(0, false, 0);
+    s_flash[100] ^= 1; s_flash[KS_SECTOR + 100] ^= 1;
+    CHECK(restart() == SG_PROFILE_UNREADABLE, "no lock, the store unreadable: the page");
+
+    /* an older firmware made a new secret over the old one, and its user came back */
+    device(1, false, 0);
+    kv(DEV_SECRET_KEY, false)->v[3] ^= 0x55;
+    CHECK(opens(LOCK[1]) && memcmp(kv(DEV_SECRET_KEY, false)->v, s_ds0, 32) == 0,
+          "another secret in the NVS: the copy beside the store opens the profile, and then replaces it");
+    /* wrong PINs are not counted while nothing can be checked */
+    device(1, false, 0);
+    restart();
+    sg_profile_wipe();
+    s_read_bad = -2; s_load_err = ESP_ERR_NO_MEM;
+    CHECK(sg_profile_unlock(LOCK[1]) == -1, "no device secret at the unlock: an error, not a wrong PIN");
+    s_read_bad = -1; s_load_err = 0;
+    s_now += 301000000;
+    CHECK(sg_profile_unlock(LOCK[1]) == 1 && mine() && s_pin_wrong == 0, "and the PIN opens it a moment later");
+    /* a PIN's count that is gone */
+    memset(kv(PIN_WRONG_KEY, false), 0, sizeof(kv_t));
+    CHECK(restart() == SG_PROFILE_LOCKED && sg_profile_pin_wait_ms() == 30000, "the count of wrong PINs is gone: the first wait");
+    s_now += 30000000;
+    CHECK(sg_profile_pin_wait_ms() == 0 && sg_profile_unlock(LOCK[1]) == 1, "which ends");
+    /* the emergency calculation */
+    device(2, false, 0);
+    restart();
+    sg_profile_unlock(LOCK[2]);
+    sg_profile_emergency_set("55+66", true);
+    ks_t was = s_ks;
+    char st[16];
+    sg_profile_rec_name(EMG_REC, st);
+    kv_t emg = *kv(st, false);
+    kv(st, false)->v[30] ^= 1;
+    CHECK(sg_profile_emergency_is_set() && sg_profile_emergency_set("77+88", true) == -1 && sg_profile_calc_off(true) == -1 &&
+              memcmp(&was, &s_ks, sizeof(was)) == 0, "its record unreadable: it counts as set, the other slot is not touched");
+    *kv(st, false) = emg;
+    CHECK(sg_profile_emergency_erases() && sg_profile_calc_off(true) == 0, "readable again: it can be switched off");
+    CHECK(s_settled > 0, "the transport mode was written down before the copies");
+
+    /* a board without the partition: the store in the NVS, twice */
+    s_find = "";
+    memset(s_nvs, 0, sizeof(s_nvs));
+    CHECK(restart() == SG_PROFILE_OPEN && kv("ks", false) && kv("ks2", false) && kv("dev_s2", false), "no key partition: both copies in the NVS");
+    memcpy(s_mine, s_pmk, 32);
+    static const char *const drop[] = { "ks", "ks2", "dev_s", "dev_s2" };
+    bad = 0;
+    for (int i = 0; i < 4; i++) {
+        memset(kv(drop[i], false), 0, sizeof(kv_t));
+        bad += restart() != SG_PROFILE_OPEN || !mine() || !kv(drop[i], false);
+    }
+    CHECK(!bad, "one of them dropped: the profile is there, the copy comes back");
+    memset(kv("ks", false), 0, sizeof(kv_t));
+    memset(kv("ks2", false), 0, sizeof(kv_t));
+    CHECK(restart() == SG_PROFILE_UNREADABLE && !kv("ks", false), "both dropped: not a new device");
+    s_find = NULL;
+}
+#endif
+
+int main(int argc, char **argv)
 {
     if (sodium_init() < 0) return 2;
+    if (argc > 1 && !strcmp(argv[1], "-report")) {
+        unreadable_all(true);
+        return 0;
+    }
 
     /* ---- the waits ---- */
     static const uint32_t want[] = { 0, 0, 0, 0, 0, 30, 60, 120, 240, 300, 300, 300 };
@@ -214,7 +606,7 @@ int main(void)
         { NULL, "482913", "set" }, { "482913", "77001", "changed" }, { "482913", NULL, "switched off" } };
     for (int m = 0; m < 3; m++) {
         int neither = 0, old = 0, neu = 0, cut = 0;
-        for (cut = 0; cut < 20; cut++) {
+        for (cut = 0; cut < 40; cut++) {
             /* the start state */
             restart();
             if (!s_open) { s_now += 301000000; if (sg_profile_unlock("482913") != 1) sg_profile_unlock("77001"); }
@@ -235,8 +627,8 @@ int main(void)
             neu += n;
             if (over) break;
         }
-        CHECK(neither == 0 && old > 0 && neu > 0 && cut >= 3 && cut < 20,
-              "power cut at each of %d flash steps while the PIN is %s: the old lock opened %d times, the new one %d, neither %d",
+        CHECK(neither == 0 && old > 0 && neu > 0 && cut >= 3 && cut < 40,
+              "power cut at each of %d steps while the PIN is %s: the old lock opened %d times, the new one %d, neither %d",
               cut, M[m].what, old, neu, neither);
     }
 
@@ -297,6 +689,11 @@ int main(void)
     CHECK(sg_profile_is_new(), "which has not been used");
     sg_profile_new_done();
     CHECK(!sg_profile_is_new() && opens("123+123"), "and is, from then on; the first profile is there");
+
+    unreadable_all(false);
+#ifndef OLD_CODE
+    two_copies();
+#endif
 
     printf("%d ok, %d failed\n%s\n", s_ok, s_failed, s_failed ? "FAIL" : "PASS");
     return s_failed != 0;

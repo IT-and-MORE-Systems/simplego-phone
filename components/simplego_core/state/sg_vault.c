@@ -119,17 +119,16 @@ static bool note_path(uint32_t id, char *path, size_t cap, char n83[13])
 int sg_vault_own_files(char (*out)[13], int cap)
 {
     vault_idx_t *x = malloc(sizeof(*x));
-    if (!x) return 0;
+    if (!x) return -1;
     int n = 0;
     char path[64];
     if (n < cap && note_path(0, path, sizeof(path), out[n])) n++;
-    if (idx_load(x)) {
-        for (int i = 0; i < x->count && n < cap; i++) {
-            if (note_path(x->id[i], path, sizeof(path), out[n])) n++;
-        }
+    bool known = idx_load(x);
+    for (int i = 0; known && i < x->count && n < cap; i++) {
+        if (note_path(x->id[i], path, sizeof(path), out[n])) n++;
     }
     free(x);
-    return n;
+    return known ? n : -1;
 }
 
 /* A note's file (id 0: the helper) opened into a new buffer (*pt, *len:

@@ -12,6 +12,7 @@
 #include "sg_pin_wait.h"
 #include "nvs.h"
 #include "smp_storage.h"
+#include "sg_transport_mode.h"
 #include "sg_crypto.h"
 #include "sg_entropy.h"
 #include "core_platform.h"
@@ -90,13 +91,43 @@ typedef struct __attribute__((packed)) {
     uint8_t sha[32];
 } ks_frame_t;
 
+/* Phone 38: beside the store in each sector, where an older firmware does not
+ * look: the second copy of the device secret and the kind of the lock (which
+ * the store's header says in the clear, too) */
+typedef struct __attribute__((packed)) {
+    char magic[4];
+    uint8_t version;
+    uint8_t kind;           /* sg_lock_kind_t */
+    uint8_t has_secret;
+    uint8_t reserved;
+    uint8_t secret[32];
+    uint8_t sha[32];
+} ks_side_t;
+
 _Static_assert(sizeof(ks_entry_t) == 89, "key entry size");
 _Static_assert(sizeof(ks_t) == 384, "key store size");
+_Static_assert(sizeof(ks_side_t) == 72, "key store side size");
 
 #define KS_PART_LABEL   "sg_keys"
 #define KS_SECTOR       4096
+#define KS_SIDE_OFF     1024
+#define KS_SIDE_MAGIC   "SGS1"
 #define KS_NVS_KEY      "ks"
+#define KS_NVS_KEY2     "ks2"
 #define DEV_SECRET_KEY  "dev_s"
+#define DEV_SECRET_KEY2 "dev_s2"    /* where the sectors do not hold the second copy */
+#define KIND_KEY        "lock_k"    /* the kind of the lock once more (device key, u8) */
+#define MAKING_KEY      "ks_new"    /* the first key store is being made (device key, u8) */
+#define READ_TRIES      3           /* before something counts as not readable */
+
+/* The device secret is plain in NVS, so a plain copy in the key partition
+ * tells nothing new. With an encrypted NVS it would: there the second copy
+ * is a second record. */
+#if CONFIG_NVS_ENCRYPTION
+#define SIDE_SECRET     0
+#else
+#define SIDE_SECRET     1
+#endif
 #define PIN_WRONG_KEY   "pin_n"     /* wrong PINs in a row (device key, u8) */
 #define EMG_REC         "emg"       /* the profile's emergency calculation */
 #define CLEANUP_REC     "cln"       /* an erase whose cleanup has not ended */
@@ -118,6 +149,7 @@ static ks_t s_ks;
 static bool s_ks_valid;
 static uint32_t s_ks_seq;
 static int s_ks_sector = -1;           /* partition sector of the valid copy */
+static bool s_ks_blank;                /* both places were read and hold nothing at all */
 static const esp_partition_t *s_part;
 
 static bool s_open;
@@ -128,6 +160,7 @@ static uint8_t s_kname[32], s_krec[32], s_kfile[32], s_kstore[32];
 
 static uint8_t s_dsec[32];
 static bool s_dsec_ok;
+static bool s_dsec_other;              /* the NVS holds another one than the key partition */
 
 static int64_t s_last_check_us;
 
@@ -174,37 +207,21 @@ static int slot_of(int entry) { return entry / 2; }
 static int primary_of_slot(int slot) { return slot * 2; }
 
 /* ============================================================
- * Device secret (docs, section 4)
+ * Two places for the key store and the device secret (docs, section 6)
+ *
+ * Phone 38: what cannot be read is not empty. Both places hold the same,
+ * present store; a place that does not answer is neither written nor
+ * erased, and a device counts as new only when every trace says so.
  * ============================================================ */
 
-static int dsec_load(void)
-{
-    if (s_dsec_ok) return 0;
-    size_t len = 0;
-    if (smp_storage_load_blob(DEV_SECRET_KEY, s_dsec, sizeof(s_dsec), &len) == ESP_OK &&
-        len == sizeof(s_dsec)) {
-        s_dsec_ok = true;
-        return 0;
-    }
-    if (rnd(s_dsec, sizeof(s_dsec)) != 0) return -1;
-    if (smp_storage_save_blob_sync(DEV_SECRET_KEY, s_dsec, sizeof(s_dsec)) != ESP_OK) {
-        sodium_memzero(s_dsec, sizeof(s_dsec));
-        return -1;
-    }
-    ESP_LOGI(TAG, "device secret created");
-    s_dsec_ok = true;
-    return 0;
-}
+typedef enum {
+    PLACE_BLANK,        /* read, nothing was ever written there */
+    PLACE_GOOD,
+    PLACE_BAD,          /* read, and it is no key store */
+    PLACE_ERR,          /* it does not answer */
+} place_t;
 
-int sg_device_secret(const uint8_t *in, size_t len, uint8_t out[32])
-{
-    if (dsec_load() != 0) return -1;
-    return hmac(s_dsec, in, len, out);
-}
-
-/* ============================================================
- * Key store in flash
- * ============================================================ */
+static const char *const NVS_PLACE[2] = { KS_NVS_KEY, KS_NVS_KEY2 };
 
 static void frame_sha(const ks_frame_t *f, uint8_t out[32])
 {
@@ -219,84 +236,314 @@ static bool frame_ok(const ks_frame_t *f)
            sodium_memcmp(sha, f->sha, 32) == 0;
 }
 
+static bool side_ok(const ks_side_t *x)
+{
+    uint8_t sha[32];
+    sg_sha256((const uint8_t *)x, offsetof(ks_side_t, sha), sha);
+    return memcmp(x->magic, KS_SIDE_MAGIC, 4) == 0 && x->version == 1 && sodium_memcmp(sha, x->sha, 32) == 0;
+}
+
+static sg_lock_kind_t kind_of(uint8_t flags)
+{
+    return flags & KS_FLAG_CALC ? SG_LOCK_KIND_CALC : flags & KS_FLAG_PIN ? SG_LOCK_KIND_PIN : SG_LOCK_KIND_NONE;
+}
+
+static bool all_ff(const uint8_t *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) if (b[i] != 0xff) return false;
+    return true;
+}
+
+static place_t sector_blank(int i)
+{
+    uint8_t b[256];
+    for (size_t o = 0; o < KS_SECTOR; o += sizeof(b)) {
+        if (esp_partition_read(s_part, (size_t)i * KS_SECTOR + o, b, sizeof(b)) != ESP_OK) return PLACE_ERR;
+        if (!all_ff(b, sizeof(b))) return PLACE_BAD;
+    }
+    return PLACE_BLANK;
+}
+
+static place_t place_read(int i, ks_frame_t *f)
+{
+    place_t st = PLACE_ERR;
+    for (int t = 0; t < READ_TRIES && st != PLACE_GOOD; t++) {
+        if (s_part) {
+            if (esp_partition_read(s_part, (size_t)i * KS_SECTOR, f, sizeof(*f)) != ESP_OK) st = PLACE_ERR;
+            else st = frame_ok(f) ? PLACE_GOOD : PLACE_BAD;
+            continue;
+        }
+        size_t len = 0;
+        esp_err_t e = smp_storage_load_blob(NVS_PLACE[i], f, sizeof(*f), &len);
+        if (e == ESP_ERR_NVS_NOT_FOUND) return PLACE_BLANK;
+        st = e != ESP_OK ? PLACE_ERR : len == sizeof(*f) && frame_ok(f) ? PLACE_GOOD : PLACE_BAD;
+    }
+    return st == PLACE_BAD && s_part && all_ff((const uint8_t *)f, sizeof(*f)) ? sector_blank(i) : st;
+}
+
+static place_t side_read(int i, ks_side_t *x)
+{
+    if (!s_part) return PLACE_BLANK;
+    place_t st = PLACE_ERR;
+    for (int t = 0; t < READ_TRIES && st != PLACE_GOOD; t++) {
+        if (esp_partition_read(s_part, (size_t)i * KS_SECTOR + KS_SIDE_OFF, x, sizeof(*x)) != ESP_OK) st = PLACE_ERR;
+        else st = side_ok(x) ? PLACE_GOOD : all_ff((const uint8_t *)x, sizeof(*x)) ? PLACE_BLANK : PLACE_BAD;
+    }
+    return st;
+}
+
 static bool ks_read(void)
 {
     ks_frame_t f;
     s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, KS_PART_LABEL);
-    if (s_part) {
-        bool any = false;
-        for (int i = 0; i < 2; i++) {
-            if (esp_partition_read(s_part, (size_t)i * KS_SECTOR, &f, sizeof(f)) != ESP_OK) continue;
-            if (!frame_ok(&f)) continue;
-            if (!any || f.seq > s_ks_seq) {
-                s_ks = f.ks;
-                s_ks_seq = f.seq;
-                s_ks_sector = i;
-                any = true;
-            }
-        }
-        s_ks_valid = any;
-        return any;
-    }
-    size_t len = 0;
-    if (smp_storage_load_blob(KS_NVS_KEY, &f, sizeof(f), &len) == ESP_OK && len == sizeof(f) &&
-        frame_ok(&f)) {
+    s_ks_blank = true;
+    s_ks_valid = false;
+    for (int i = 0; i < 2; i++) {
+        place_t st = place_read(i, &f);
+        if (st != PLACE_BLANK) s_ks_blank = false;
+        if (st != PLACE_GOOD || (s_ks_valid && f.seq <= s_ks_seq)) continue;
         s_ks = f.ks;
         s_ks_seq = f.seq;
+        s_ks_sector = i;
         s_ks_valid = true;
-        return true;
     }
-    s_ks_valid = false;
-    return false;
+    return s_ks_valid;
 }
 
-/* Write the new store: on the partition into the free sector, then the old
- * sector is erased, so a replaced entry is physically gone and a power cut
- * leaves one valid copy. */
+/* The frame and what stands beside it into place i, and read back. A place
+ * that was begun and does not hold them is left without a store. */
+static int place_write(int i, const ks_frame_t *f, const ks_side_t *x)
+{
+    if (!s_part) return smp_storage_save_blob_sync(NVS_PLACE[i], f, sizeof(*f)) == ESP_OK ? 0 : -1;
+    const size_t at = (size_t)i * KS_SECTOR;
+    for (int t = 0; t < READ_TRIES; t++) {
+        ks_frame_t bf;
+        ks_side_t bx;
+        bool ok = esp_partition_erase_range(s_part, at, KS_SECTOR) == ESP_OK &&
+                  esp_partition_write(s_part, at + KS_SIDE_OFF, x, sizeof(*x)) == ESP_OK &&
+                  esp_partition_write(s_part, at, f, sizeof(*f)) == ESP_OK &&
+                  esp_partition_read(s_part, at, &bf, sizeof(bf)) == ESP_OK &&
+                  esp_partition_read(s_part, at + KS_SIDE_OFF, &bx, sizeof(bx)) == ESP_OK &&
+                  memcmp(&bf, f, sizeof(bf)) == 0 && memcmp(&bx, x, sizeof(bx)) == 0;
+        sodium_memzero(&bx, sizeof(bx));
+        if (ok) return 0;
+    }
+    esp_partition_erase_range(s_part, at, KS_SECTOR);
+    return -1;
+}
+
+static void frame_make(const ks_t *ks, uint32_t seq, ks_frame_t *f, ks_side_t *x)
+{
+    f->ks = *ks;
+    f->seq = seq;
+    frame_sha(f, f->sha);
+    memset(x, 0, sizeof(*x));
+    memcpy(x->magic, KS_SIDE_MAGIC, 4);
+    x->version = 1;
+    x->kind = (uint8_t)kind_of(ks->flags);
+    x->has_secret = SIDE_SECRET;
+    if (SIDE_SECRET) memcpy(x->secret, s_dsec, sizeof(x->secret));
+    sg_sha256((const uint8_t *)x, offsetof(ks_side_t, sha), x->sha);
+}
+
+/* the kind of the lock beside the key store: for a start that cannot read it */
+static void kind_note(void)
+{
+    uint8_t k = (uint8_t)kind_of(s_ks.flags), was = 0xff;
+    size_t len = 0;
+    if (smp_storage_load_blob(KIND_KEY, &was, 1, &len) == ESP_OK && len == 1 && was == k) return;
+    smp_storage_save_blob_sync(KIND_KEY, &k, 1);
+}
+
+/* ============================================================
+ * Device secret (docs, section 4)
+ * ============================================================ */
+
+/* The second copy: 1 there, 0 there is none, -1 not readable */
+static int dsec_second(uint8_t out[32])
+{
+    ks_side_t x;
+    bool unknown = false;
+    if (SIDE_SECRET && s_part) {
+        for (int k = 0; k < 2; k++) {
+            int i = s_ks_sector == 1 ? 1 - k : k;       /* the one beside the store first */
+            place_t st = side_read(i, &x);
+            bool here = st == PLACE_GOOD && x.has_secret;
+            if (here) memcpy(out, x.secret, 32);
+            sodium_memzero(&x, sizeof(x));
+            if (here) return 1;
+            if (st == PLACE_BAD || st == PLACE_ERR) unknown = true;
+        }
+        return unknown ? -1 : 0;
+    }
+    size_t len = 0;
+    esp_err_t e = smp_storage_load_blob(DEV_SECRET_KEY2, out, 32, &len);
+    return e == ESP_OK && len == 32 ? 1 : e == ESP_ERR_NVS_NOT_FOUND ? 0 : -1;
+}
+
+/* Fills s_dsec: 1 found, 0 there has never been one, -1 not readable.
+ * Never makes one: that is ks_create's. */
+static int dsec_find(void)
+{
+    if (s_dsec_ok) return 1;
+    uint8_t first[32];
+    size_t len = 0;
+    esp_err_t e = smp_storage_load_blob(DEV_SECRET_KEY, first, sizeof(first), &len);
+    bool have = e == ESP_OK && len == sizeof(first);
+    int second = dsec_second(s_dsec);
+    /* the copy beside the store belongs to it; the NVS may have been made
+     * anew by an older firmware */
+    if (second == 1) s_dsec_other = have && sodium_memcmp(first, s_dsec, sizeof(first)) != 0;
+    else if (have) memcpy(s_dsec, first, sizeof(first));
+    sodium_memzero(first, sizeof(first));
+    s_dsec_ok = have || second == 1;
+    return s_dsec_ok ? 1 : e == ESP_ERR_NVS_NOT_FOUND && second == 0 ? 0 : -1;
+}
+
+int sg_device_secret(const uint8_t *in, size_t len, uint8_t out[32])
+{
+    if (dsec_find() != 1) return -1;
+    return hmac(s_dsec, in, len, out);
+}
+
+/* ============================================================
+ * Key store in flash
+ * ============================================================ */
+
+/* Write the new store: whole into the place that is not in use, then into
+ * the other one, whose old store is erased by that. So a replaced entry is
+ * physically gone, and a power cut leaves one valid store: the next start
+ * brings the other place up to it (copies_settle). */
 static int ks_write(const ks_t *ks)
 {
+    if (dsec_find() != 1) return -1;
     ks_frame_t f;
-    f.ks = *ks;
-    f.seq = s_ks_seq + 1;
-    frame_sha(&f, f.sha);
-    if (s_part) {
-        int target = s_ks_sector == 0 ? 1 : 0;
-        if (esp_partition_erase_range(s_part, (size_t)target * KS_SECTOR, KS_SECTOR) != ESP_OK ||
-            esp_partition_write(s_part, (size_t)target * KS_SECTOR, &f, sizeof(f)) != ESP_OK) {
-            ESP_LOGE(TAG, "key store: write failed");
-            return -1;
-        }
-        ks_frame_t back;
-        if (esp_partition_read(s_part, (size_t)target * KS_SECTOR, &back, sizeof(back)) != ESP_OK ||
-            memcmp(&back, &f, sizeof(f)) != 0) {
-            ESP_LOGE(TAG, "key store: read back differs");
-            return -1;
-        }
-        if (s_ks_sector >= 0) {
-            esp_partition_erase_range(s_part, (size_t)s_ks_sector * KS_SECTOR, KS_SECTOR);
-        }
-        s_ks_sector = target;
-    } else if (smp_storage_save_blob_sync(KS_NVS_KEY, &f, sizeof(f)) != ESP_OK) {
-        ESP_LOGE(TAG, "key store: NVS write failed");
+    ks_side_t x;
+    frame_make(ks, s_ks_seq + 1, &f, &x);
+    int target = s_ks_sector == 0 ? 1 : 0;
+    if (place_write(target, &f, &x) != 0) {
+        sodium_memzero(&x, sizeof(x));
+        ESP_LOGE(TAG, "key store: write failed");
         return -1;
     }
     s_ks = *ks;
     s_ks_seq = f.seq;
+    s_ks_sector = target;
     s_ks_valid = true;
+    if (place_write(1 - target, &f, &x) != 0) ESP_LOGE(TAG, "key store: only one copy for now");
+    sodium_memzero(&x, sizeof(x));
+    kind_note();
     return 0;
+}
+
+/* The second copies: made at the first start with a firmware that has them,
+ * and again whenever one is damaged or a power cut left an old one. A place
+ * that does not answer stays as it is. proven: a profile was opened with
+ * what was read, so another device secret in the NVS is the wrong one. */
+static void copies_settle(bool proven)
+{
+    /* from now on there are traces of this firmware: the transport mode has
+     * to be written down before (sg_transport_mode.h) */
+    if (!s_ks_valid || !s_dsec_ok || !sg_transport_mode_settle()) return;
+    ks_frame_t f, was;
+    ks_side_t x, wx;
+    frame_make(&s_ks, s_ks_seq, &f, &x);
+    bool both = true;
+    for (int k = 0; k < 2 && both; k++) {
+        int i = k == 0 ? 1 - s_ks_sector : s_ks_sector;     /* the one in use only when the other is good */
+        place_t st = place_read(i, &was), sx = side_read(i, &wx);
+        bool same = st == PLACE_GOOD && memcmp(&was, &f, sizeof(f)) == 0 &&
+                    (!s_part || (sx == PLACE_GOOD && memcmp(&wx, &x, sizeof(x)) == 0));
+        if (same) continue;
+        if (st == PLACE_ERR || sx == PLACE_ERR) both = false;
+        else if (place_write(i, &f, &x) != 0) both = false;
+        else ESP_LOGW(TAG, "key store: copy %d written again", k);     // log-ok: 0 or 1, no key
+    }
+    sodium_memzero(&x, sizeof(x));
+    sodium_memzero(&wx, sizeof(wx));
+    kind_note();
+    uint8_t d[32];
+    size_t len = 0;
+    esp_err_t e = smp_storage_load_blob(DEV_SECRET_KEY, d, sizeof(d), &len);
+    bool good = e == ESP_OK && len == sizeof(d) && sodium_memcmp(d, s_dsec, sizeof(d)) == 0;
+    if (!good && (proven || e == ESP_ERR_NVS_NOT_FOUND) &&
+        smp_storage_save_blob_sync(DEV_SECRET_KEY, s_dsec, sizeof(s_dsec)) == ESP_OK) {
+        s_dsec_other = false;
+        ESP_LOGW(TAG, "device secret: its first copy written again");
+    }
+    if (!SIDE_SECRET || !s_part) {
+        e = smp_storage_load_blob(DEV_SECRET_KEY2, d, sizeof(d), &len);
+        good = e == ESP_OK && len == sizeof(d) && sodium_memcmp(d, s_dsec, sizeof(d)) == 0;
+        if (!good && (proven || e == ESP_ERR_NVS_NOT_FOUND)) smp_storage_save_blob_sync(DEV_SECRET_KEY2, s_dsec, sizeof(s_dsec));
+    }
+    sodium_memzero(d, sizeof(d));
+    if (smp_storage_exists(MAKING_KEY)) smp_storage_delete(MAKING_KEY);
+}
+
+bool sg_profile_has_copies(void)
+{
+    if (!s_part) s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, KS_PART_LABEL);
+    if (!s_part) return smp_storage_exists(DEV_SECRET_KEY2);
+    ks_side_t x;
+    bool there = false;
+    for (int i = 0; i < 2 && !there; i++) {
+        place_t st = side_read(i, &x);
+        there = st == PLACE_GOOD || st == PLACE_ERR;
+        sodium_memzero(&x, sizeof(x));
+    }
+    return there;
+}
+
+/* The first key store was begun and not finished: nothing can have been
+ * stored in a profile yet */
+static bool making(void)
+{
+    uint8_t v = 0;
+    size_t len = 0;
+    return smp_storage_load_blob(MAKING_KEY, &v, 1, &len) == ESP_OK && len == 1 && v == 1;
+}
+
+/* Every trace says that nobody ever used this device: no key store in
+ * either place, no device secret, no record of a profile. */
+static bool device_is_new(void)
+{
+    if (smp_storage_rec_count() != 0) return false;
+    return making() || (s_ks_blank && dsec_find() == 0);
+}
+
+/* The store cannot be read: was the calculator the lock? Whatever says so
+ * is believed: then the calculator stands there. */
+static sg_lock_kind_t kind_left(void)
+{
+    uint8_t k = 0;
+    size_t len = 0;
+    if (smp_storage_load_blob(KIND_KEY, &k, 1, &len) == ESP_OK && len == 1 && k == SG_LOCK_KIND_CALC) return SG_LOCK_KIND_CALC;
+    for (int i = 0; i < 2 && s_part; i++) {
+        ks_side_t x;
+        ks_frame_t f;
+        bool calc = side_read(i, &x) == PLACE_GOOD && x.kind == SG_LOCK_KIND_CALC;
+        sodium_memzero(&x, sizeof(x));
+        if (place_read(i, &f) == PLACE_BAD && memcmp(f.ks.magic, KS_MAGIC, 4) == 0 && f.ks.version == KS_VERSION &&
+            (f.ks.flags & KS_FLAGS_LOCK) == KS_FLAG_CALC) calc = true;
+        if (calc) return SG_LOCK_KIND_CALC;
+    }
+    return SG_LOCK_KIND_UNREADABLE;
 }
 
 sg_lock_kind_t sg_profile_lock_kind(void)
 {
     if (!s_ks_valid) {
-        /* the partition needs no NVS: this works before nvs_flash_init */
+        /* the partition needs no NVS: this works before nvs_flash_init. What
+         * says more about a store that cannot be read is in the NVS. */
         if (!esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, KS_PART_LABEL)) {
             smp_storage_init();
         }
-        ks_read();
+        if (!ks_read()) {
+            smp_storage_init();
+            return device_is_new() ? SG_LOCK_KIND_NONE : kind_left();
+        }
     }
-    if (!s_ks_valid) return SG_LOCK_KIND_NONE;
-    return s_ks.flags & KS_FLAG_CALC ? SG_LOCK_KIND_CALC : s_ks.flags & KS_FLAG_PIN ? SG_LOCK_KIND_PIN : SG_LOCK_KIND_NONE;
+    return kind_of(s_ks.flags);
 }
 
 bool sg_profile_calc_enabled(void)
@@ -696,8 +943,23 @@ void sg_profile_migrate_history_files(void)
  * Boot
  * ============================================================ */
 
+/* The first key store, on a device that is new (device_is_new). The note
+ * comes first and goes last: with it, a start that a power cut ended half
+ * way is begun again. */
 static int ks_create(void)
 {
+    uint8_t one = 1;
+    if (smp_storage_save_blob_sync(MAKING_KEY, &one, 1) != ESP_OK) return -1;
+    if (dsec_find() != 1) {
+        if (rnd(s_dsec, sizeof(s_dsec)) != 0 ||
+            smp_storage_save_blob_sync(DEV_SECRET_KEY, s_dsec, sizeof(s_dsec)) != ESP_OK) {
+            sodium_memzero(s_dsec, sizeof(s_dsec));
+            return -1;
+        }
+        s_dsec_ok = true;
+        ESP_LOGI(TAG, "device secret created");
+    }
+    if (!sg_transport_mode_settle()) return -1;
     ks_t ks;
     memset(&ks, 0, sizeof(ks));
     memcpy(ks.magic, KS_MAGIC, 4);
@@ -718,18 +980,28 @@ static int ks_create(void)
     if (rc == 0) rc = profile_open(pmk, entry, 0);
     sodium_memzero(pmk, sizeof(pmk));
     sodium_memzero(&ks, sizeof(ks));
-    if (rc == 0) ESP_LOGW(TAG, "key store created (no lock)");
+    if (rc == 0) {
+        copies_settle(true);
+        ESP_LOGW(TAG, "key store created (no lock)");
+    }
     return rc;
+}
+
+/* Something is stored and cannot be read: nothing is written or erased.
+ * Where the calculator was the lock it stands there, and only calculates
+ * for as long as this lasts. */
+static sg_profile_boot_t unreadable(const char *what)
+{
+    bool calc = (s_ks_valid ? kind_of(s_ks.flags) : kind_left()) == SG_LOCK_KIND_CALC;
+    ESP_LOGE(TAG, "the %s cannot be read: nothing opens, nothing is written", what);
+    return calc ? SG_PROFILE_LOCKED : SG_PROFILE_UNREADABLE;
 }
 
 sg_profile_boot_t sg_profile_boot(void)
 {
-    smp_storage_init();
-    if (dsec_load() != 0) {
-        ESP_LOGE(TAG, "no device secret");
-        return SG_PROFILE_FAILED;
-    }
+    bool nvs = smp_storage_init() == ESP_OK;
     if (!ks_read()) {
+        if (!nvs || !device_is_new()) return unreadable("key store");
         if (ks_create() != 0) {
             ESP_LOGE(TAG, "key store not created");
             return SG_PROFILE_FAILED;
@@ -737,6 +1009,9 @@ sg_profile_boot_t sg_profile_boot(void)
         migrate_plain();
         return SG_PROFILE_OPEN;
     }
+    if (!nvs) return unreadable("NVS");
+    if (dsec_find() != 1) return unreadable("device secret");
+    copies_settle(false);
     if (s_ks.flags & KS_FLAGS_LOCK) {
         ESP_LOGI(TAG, "%s on: locked", s_ks.flags & KS_FLAG_CALC ? "calculator" : "PIN");
         return SG_PROFILE_LOCKED;
@@ -761,6 +1036,7 @@ sg_profile_boot_t sg_profile_boot(void)
     int rc = profile_open(pmk, hit, hf);
     sodium_memzero(pmk, sizeof(pmk));
     if (rc != 0) return SG_PROFILE_FAILED;
+    if (s_dsec_other) copies_settle(true);
     migrate_plain();
     return SG_PROFILE_OPEN;
 }
@@ -807,8 +1083,8 @@ static int pin_wrong(void)
         esp_err_t e = smp_storage_load_blob(PIN_WRONG_KEY, &n, 1, &len);
         s_pin_wait_from = esp_timer_get_time();     /* no clock says how long the device was off */
         if (e == ESP_OK && len == 1) s_pin_wrong = n;
-        else if (e == ESP_ERR_NVS_NOT_FOUND) s_pin_wrong = 0;
-        else return SG_PIN_FREE;                    /* not readable now: wait, and read it again */
+        else if (e == ESP_ERR_NVS_NOT_FOUND && sg_profile_lock_kind() != SG_LOCK_KIND_PIN) s_pin_wrong = 0;
+        else s_pin_wrong = SG_PIN_FREE;             /* not readable, or gone (a PIN always has one): the first wait */
     }
     return s_pin_wrong;
 }
@@ -816,6 +1092,7 @@ static int pin_wrong(void)
 static bool pin_wrong_store(int n)
 {
     uint8_t v = (uint8_t)(n > 250 ? 250 : n);
+    smp_storage_replace(PIN_WRONG_KEY);             /* counted on from the first wait, if it did not read */
     if (smp_storage_save_blob_sync(PIN_WRONG_KEY, &v, 1) != ESP_OK) return false;
     s_pin_wrong = v;
     return true;
@@ -832,6 +1109,7 @@ static int check_typed(const char *typed, int *hit, uint8_t pmk[32], uint8_t *f,
 {
     sg_lock_kind_t kind = sg_profile_lock_kind();
     *hit = -1;
+    if (dsec_find() != 1) return -1;                /* nothing can be checked without it, and nothing is counted */
     if (kind != SG_LOCK_KIND_PIN) {
         if (!sg_profile_candidate(typed)) return 0;
         int rt = try_all(SG_LOCK_KIND_CALC, typed, hit, pmk, f, kek);
@@ -853,7 +1131,8 @@ static int check_typed(const char *typed, int *hit, uint8_t pmk[32], uint8_t *f,
 
 int sg_profile_unlock(const char *calc)
 {
-    if (!s_ks_valid || s_open) return -1;
+    if (s_open || smp_storage_init() != ESP_OK) return -1;
+    if (!s_ks_valid && !ks_read()) return -1;       /* asked again every time: it may answer now */
     int hit;
     uint8_t pmk[32], f = 0, kek[32];
     int rt = check_typed(calc, &hit, pmk, &f, kek);
@@ -887,6 +1166,7 @@ int sg_profile_unlock(const char *calc)
     sodium_memzero(kek, sizeof(kek));
     if (rc == 0) rc = profile_open(pmk, hit, f);
     sodium_memzero(pmk, sizeof(pmk));
+    if (rc == 0) copies_settle(true);
     if (rc == 0 && s_cleanup_pending) {
         uint8_t one = 1;
         smp_storage_save_blob_sync(CLEANUP_REC, &one, 1);
@@ -934,11 +1214,14 @@ int sg_profile_calc_classify(const char *calc)
     return r;
 }
 
-static bool emg_load(emg_rec_t *r)
+/* 1: there is one, 0: there is none, -1: it cannot be read. Without knowing
+ * it nothing may go into the other slot: the emergency profile is there. */
+static int emg_load(emg_rec_t *r)
 {
     size_t len = 0;
-    return smp_storage_load_blob(EMG_REC, r, sizeof(*r), &len) == ESP_OK && len == sizeof(*r) &&
-           r->version == 1 && r->entry < KS_ENTRIES;
+    esp_err_t e = smp_storage_load_blob(EMG_REC, r, sizeof(*r), &len);
+    if (e == ESP_OK && len == sizeof(*r) && r->version == 1 && r->entry < KS_ENTRIES) return 1;
+    return e == ESP_ERR_NVS_NOT_FOUND ? 0 : -1;
 }
 
 int sg_profile_calc_set(const char *calc)
@@ -1012,7 +1295,9 @@ int sg_profile_calc_off(bool erase_emergency)
     int prim = primary_of_slot(slot_of(s_entry));
     uint8_t flags = s_entry_flags & EF_SECONDARY;
     emg_rec_t emg;
-    bool has_emg = emg_load(&emg);
+    int e = emg_load(&emg);
+    if (e < 0 && erase_emergency) return -1;        /* it would stay, and nobody would know */
+    bool has_emg = e == 1;
     bool other_slot = has_emg && slot_of(emg.entry) != slot_of(prim);
     int rc = entry_new(&ks, prim, SG_LOCK_KIND_NONE, NULL, s_pmk, flags, NULL);
     if (rc == 0 && has_emg && erase_emergency) {
@@ -1042,7 +1327,7 @@ int sg_profile_calc_off(bool erase_emergency)
 bool sg_profile_emergency_is_set(void)
 {
     emg_rec_t r;
-    bool ok = s_open && emg_load(&r);
+    bool ok = s_open && emg_load(&r) != 0;
     sodium_memzero(&r, sizeof(r));
     return ok;
 }
@@ -1050,7 +1335,7 @@ bool sg_profile_emergency_is_set(void)
 bool sg_profile_emergency_erases(void)
 {
     emg_rec_t r;
-    bool erase = s_open && emg_load(&r) && r.erase;
+    bool erase = s_open && emg_load(&r) == 1 && r.erase;
     sodium_memzero(&r, sizeof(r));
     return erase;
 }
@@ -1095,9 +1380,18 @@ int sg_profile_emergency_set(const char *calc, bool erase)
     return rc;
 }
 
+/* a note of one byte 1 that is there and reads: what it asks for may only
+ * happen then */
+static bool noted(const char *rec)
+{
+    uint8_t v = 0;
+    size_t len = 0;
+    return smp_storage_load_blob(rec, &v, 1, &len) == ESP_OK && len == 1 && v == 1;
+}
+
 bool sg_profile_is_new(void)
 {
-    return s_open && smp_storage_exists(NEW_REC);
+    return s_open && noted(NEW_REC);
 }
 
 void sg_profile_new_done(void)
@@ -1108,7 +1402,7 @@ void sg_profile_new_done(void)
 int sg_profile_emergency_set_mode(bool erase)
 {
     emg_rec_t r;
-    if (!s_open || !emg_load(&r)) return -1;
+    if (!s_open || emg_load(&r) != 1) return -1;
     int rc = 0;
     if (slot_of(r.entry) != slot_of(s_entry)) {
         /* reseal the emergency profile's entry with the new mode */
@@ -1144,14 +1438,15 @@ static bool own_file(const char *name, char (*own)[13], int n_own)
     return false;
 }
 
-static void cleanup_files(void)
+/* false: not done, the next start begins again */
+static bool cleanup_files(void)
 {
-    if (!smp_storage_sd_available()) return;
+    if (!smp_storage_sd_available()) return true;
     /* the directory first, then the names that are ours: a file made in
      * between is ours and comes after its name exists */
     enum { MAX_FILES = 8192 };
     char (*files)[13] = heap_caps_calloc(MAX_FILES, 13, MALLOC_CAP_SPIRAM);
-    if (!files) return;
+    if (!files) return false;
     int n = 0;
     if (sg_platform_storage_lock(3000)) {
         DIR *d = opendir(SG_PROFILE_DATA_DIR);
@@ -1177,13 +1472,19 @@ static void cleanup_files(void)
             if (sg_profile_file_name(logical, own[n_own])) n_own++;
         }
     }
-    if (own) n_own += sg_vault_own_files(own + n_own, MAX_OWN - n_own);
+    /* a list of our own files that cannot be read: nobody knows then which
+     * files are the other profile's */
+    int k = own ? sg_vault_own_files(own + n_own, MAX_OWN - n_own) : -1;
+    n_own += k > 0 ? k : 0;
 #if CONFIG_SIMPLEGO_FILES
-    if (own) n_own += sg_files_own_files(own + n_own, MAX_OWN - n_own);
+    if (k >= 0) k = sg_files_own_files(own + n_own, MAX_OWN - n_own);
+    n_own += k > 0 ? k : 0;
 #endif
-    if (!own) {
+    if (k < 0) {
+        ESP_LOGW(TAG, "cleanup: our own files are not known, none is removed");
+        if (own) heap_caps_free(own);
         heap_caps_free(files);
-        return;
+        return false;
     }
     int removed = 0;
     for (int i = 0; i < n && !s_cleanup_stop; i++) {
@@ -1211,6 +1512,28 @@ static void cleanup_files(void)
     heap_caps_free(own);
     heap_caps_free(files);
     TEST_LOGI("cleanup: %d file(s) of an erased profile removed", removed);
+    return true;
+}
+
+/* A record that was read whole and does not open with the open profile's
+ * key: 1 another profile's, 0 ours or not known now */
+static int rec_of_other(const char *name)
+{
+    for (int t = 0; t < READ_TRIES; t++) {
+        uint8_t *buf = NULL;
+        size_t len = 0;
+        if (smp_storage_rec_raw_get(name, &buf, &len) != ESP_OK) return 0;
+        uint8_t *pt = len > SG_SEAL_OVERHEAD ? malloc(len - SG_SEAL_OVERHEAD) : NULL;
+        bool looked = pt || len <= SG_SEAL_OVERHEAD;
+        bool mine = pt && sg_profile_rec_open(name, buf, len, pt) == 0;
+        if (pt) {
+            sodium_memzero(pt, len - SG_SEAL_OVERHEAD);
+            free(pt);
+        }
+        free(buf);
+        if (mine || !looked) return 0;
+    }
+    return 1;
 }
 
 static void cleanup_records(void)
@@ -1219,17 +1542,7 @@ static void cleanup_records(void)
     int n = smp_storage_rec_list(&names);
     int removed = 0;
     for (int i = 0; i < n && !s_cleanup_stop; i++) {
-        uint8_t *buf = NULL;
-        size_t len = 0;
-        if (smp_storage_rec_raw_get(names[i], &buf, &len) != ESP_OK) continue;
-        uint8_t *pt = len > SG_SEAL_OVERHEAD ? malloc(len - SG_SEAL_OVERHEAD) : NULL;
-        bool mine = pt && sg_profile_rec_open(names[i], buf, len, pt) == 0;
-        if (pt) {
-            sodium_memzero(pt, len - SG_SEAL_OVERHEAD);
-            free(pt);
-        }
-        free(buf);
-        if (!mine && smp_storage_rec_raw_erase(names[i]) == ESP_OK) removed++;
+        if (rec_of_other(names[i]) && smp_storage_rec_raw_erase(names[i]) == ESP_OK) removed++;
         if (i % 16 == 15) vTaskDelay(1);
     }
     free(names);
@@ -1242,8 +1555,8 @@ static void cleanup_task(void *arg)
     /* after the profile has loaded */
     for (int i = 0; i < 30 && !s_cleanup_stop; i++) vTaskDelay(pdMS_TO_TICKS(100));
     if (!s_cleanup_stop) cleanup_records();
-    if (!s_cleanup_stop) cleanup_files();
-    if (!s_cleanup_stop) {
+    bool done = !s_cleanup_stop && cleanup_files();
+    if (!s_cleanup_stop && done) {
         smp_storage_delete(CLEANUP_REC);
         s_cleanup_pending = false;
     }
@@ -1268,7 +1581,7 @@ void sg_profile_start_cleanup(void)
 {
     static bool started;
     if (!s_open || started) return;
-    if (!s_cleanup_pending && !smp_storage_exists(CLEANUP_REC)) return;
+    if (!s_cleanup_pending && !noted(CLEANUP_REC)) return;
     started = true;
     s_cleanup_running = true;
     s_cleanup_started = true;
