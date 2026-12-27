@@ -55,6 +55,8 @@ static void rx_unlock(void) {}
 
 #if CONFIG_SIMPLEGO_FILES
 #include "sg_files.h"
+#include "sg_filewait.h"
+#include "smp_storage.h"        /* smp_storage_sd_available */
 #include "simplego_core.h"      /* SG_MAX_CONTACTS */
 #define LATE_MAX 5              /* so often a file's message is kept at the relay when the file cannot be */
 #endif
@@ -67,6 +69,8 @@ typedef struct {
     char *descr;                /* the parts so far, NUL-terminated */
     size_t descr_len, descr_cap;
     int32_t part_no;            /* the last part */
+    size_t part_at;             /* where it begins in descr */
+    int32_t saved;              /* Phone 38: so many parts are kept over a lock or a cut (sg_filewait.h) */
     bool complete;
     bool parsed;
     xftp_descr_t d;
@@ -211,6 +215,7 @@ static void add_part(rx_file_t *f, const char *text, int32_t no, bool complete)
         f->descr_cap = cap;
     }
     memcpy(f->descr + f->descr_len, text, tl);
+    f->part_at = f->descr_len;
     f->descr_len += tl;
     f->descr[f->descr_len] = '\0';
     f->part_no = no;
@@ -238,10 +243,122 @@ static void add_part(rx_file_t *f, const char *text, int32_t no, bool complete)
           (unsigned)f->d.nservers);
 }
 
+#if CONFIG_SIMPLEGO_FILES
+/* A part of a file that is not in the table: it was offered before a lock or
+ * a restart (or the table was full). What came so far, back into it. False:
+ * the card does not say now. */
+static bool waiting_back(int contact, const char *msg_id)
+{
+    if (!msg_id_ok(msg_id) || sg_xftp_rx_find(contact, msg_id) >= 0) return true;
+    int n = sg_filewait_parts(contact, msg_id);
+    if (!n) return true;
+    if (!smp_storage_sd_available()) return false;
+    sg_files_chat_t c;
+    if (sg_files_chat_get(contact, msg_id, &c) == SG_FILES_OK) {
+        sg_filewait_done(contact, msg_id);      /* offered already; a cut came between the two */
+        return true;
+    }
+    rx_file_t *f = xftp_alloc(sizeof(rx_file_t));
+    if (!f) return false;
+    f->part_no = -1;
+    f->keep_text = true;
+    bool ok = true;
+    for (int no = 0; ok && no < n; no++) {
+        char *text = NULL;
+        size_t len = 0, pl = 0;
+        uint8_t *p = NULL;
+        ok = sg_filewait_load(contact, msg_id, no, &text, &len, &f->info, &p, &pl);
+        if (p && no == 0 && (f->preview = xftp_alloc(pl)) != NULL) {
+            memcpy(f->preview, p, pl);
+            f->preview_cap = f->preview_len = pl;
+            f->info.has_preview = true;
+            f->info.preview_png = pl > 4 && p[0] == 0x89 && p[1] == 'P';
+        }
+        if (p) sodium_memzero(p, pl);
+        free(p);
+        if (ok) add_part(f, text, no, false);
+        if (text) sodium_memzero(text, len);
+        free(text);
+    }
+    if (!ok || f->info.state != SG_XFTP_RX_WAITING) {
+        RLOGW("what came of a file's description does not read any more");
+        xftp_free(f->preview, f->preview_cap);
+        xftp_free(f->descr, f->descr_cap);
+        xftp_free(f, sizeof(*f));
+        return smp_storage_sd_available();
+    }
+    f->info.contact = contact;
+    memcpy(f->info.msg_id, msg_id, strlen(msg_id) + 1);
+    f->saved = n;
+    rx_lock();
+    int h = slot_locked();
+    if (h >= 0) {
+        f->seq = ++s_seq;
+        s_rx[h] = f;
+    }
+    rx_unlock();
+    if (h < 0) {
+        xftp_free(f->preview, f->preview_cap);
+        xftp_free(f->descr, f->descr_cap);
+        xftp_free(f, sizeof(*f));
+        return false;
+    }
+    RLOGI("a file that was offered before goes on: %d part(s) of its description", n);
+    return true;
+}
+
+/* The file's last part, if it is not stored yet, before its message is
+ * acknowledged. False: not stored. */
+static bool waiting_keep(int contact, const char *msg_id)
+{
+    if (!msg_id) return true;
+    sg_xftp_rx_info_t info;
+    char *text = NULL;
+    uint8_t *prev = NULL;
+    size_t len = 0, pl = 0;
+    int no = -1;
+    bool gone = false, mem = true;
+    rx_lock();
+    int h = find_locked(contact, msg_id);
+    rx_file_t *f = h >= 0 ? s_rx[h] : NULL;
+    if (f && f->saved && (f->info.state == SG_XFTP_RX_FAILED || f->info.state == SG_XFTP_RX_CANCELLED)) {
+        gone = true;
+        f->saved = 0;
+    } else if (f && f->keep_text && f->info.state == SG_XFTP_RX_WAITING && f->saved == f->part_no) {
+        no = f->part_no;
+        info = f->info;
+        len = f->descr_len - f->part_at;
+        text = xftp_alloc(len + 1);
+        if (text && len) memcpy(text, f->descr + f->part_at, len);
+        if (no == 0 && f->preview_len && (prev = xftp_alloc(f->preview_len)) != NULL) {
+            pl = f->preview_len;
+            memcpy(prev, f->preview, pl);
+        }
+        mem = text != NULL;
+    }
+    rx_unlock();
+    if (gone) sg_filewait_done(contact, msg_id);
+    if (no < 0) return true;
+    bool ok = mem && sg_filewait_part(contact, msg_id, no, text, len, &info, prev, pl);
+    xftp_free(text, len + 1);
+    xftp_free(prev, pl);
+    if (!ok) return false;
+    rx_lock();
+    h = find_locked(contact, msg_id);
+    if (h >= 0) s_rx[h]->saved = no + 1;
+    rx_unlock();
+    return true;
+}
+#endif
+
 int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
 {
     if (!ev || contact < 0) return -1;
     int h = -1;
+#if CONFIG_SIMPLEGO_FILES
+    if (ev->type == CHAT_EV_FILE_DESCR && !waiting_back(contact, ev->ref_id)) return XFTP_RX_KEEP;
+    if (ev->type == CHAT_EV_FILE_CANCEL && ev->ref_id) sg_filewait_done(contact, ev->ref_id);
+#endif
     rx_lock();
     switch (ev->type) {
     case CHAT_EV_FILE: {
@@ -330,6 +447,14 @@ int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
         }
     }
     rx_unlock();
+#if CONFIG_SIMPLEGO_FILES
+    if (!text && !waiting_keep(contact, ev->type == CHAT_EV_FILE ? ev->msg_id : ev->ref_id)) {
+        /* not for ever, as below: only a lock right now would cost the file */
+        static uint8_t tries;
+        if (!smp_storage_sd_available() || ++tries < LATE_MAX) return XFTP_RX_KEEP;
+        tries = 0;
+    }
+#endif
     if (text) {
 #if CONFIG_SIMPLEGO_FILES
         int frc = sg_files_chat_offer(contact, mid, &info, text, text_len, prev, prev_len);
@@ -361,6 +486,7 @@ int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
             }
             rx_unlock();
         }
+        if (h != XFTP_RX_KEEP) sg_filewait_done(contact, mid);
 #else
         (void)text_len;
 #endif
