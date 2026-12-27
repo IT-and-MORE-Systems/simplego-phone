@@ -90,6 +90,10 @@ void smp_storage_release(void);
  */
 bool smp_storage_sd_available(void);
 
+/** The card is set up again after it stopped answering, or for the first
+ *  time (sg_card.c: what the core knew of its files is dropped before). */
+bool smp_storage_sd_again(void);
+
 // ============== NVS Backend (crypto-critical data) ==============
 
 /**

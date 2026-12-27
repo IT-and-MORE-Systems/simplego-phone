@@ -121,7 +121,7 @@ esp_err_t smp_storage_init_sd(void) {
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "=== SimpleGo Storage Init (SD Card) ===");
 
-    if (storage.sd_mounted) {
+    if (smp_storage_sd_available()) {
         ESP_LOGW(TAG, "SD already mounted");
         return ESP_OK;
     }
@@ -170,7 +170,17 @@ void smp_storage_release(void) {
 }
 
 bool smp_storage_sd_available(void) {
-    return storage.sd_mounted;
+    return storage.sd_mounted && sg_platform_sd_state() == SG_SD_OK;
+}
+
+bool smp_storage_sd_again(void) {
+    storage.sd_mounted = false;
+    if (!sg_platform_storage_lock(1000)) return false;
+    bool ok = sg_platform_sd_mount() == 0;
+    if (ok) mkdir_p(SMP_STORAGE_SD_MSG_DIR);
+    sg_platform_storage_unlock();
+    storage.sd_mounted = ok;
+    return ok;
 }
 
 // ============== NVS Backend ==============

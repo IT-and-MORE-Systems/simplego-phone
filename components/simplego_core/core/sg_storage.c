@@ -9,10 +9,16 @@
 #include "sg_platform.h"
 #include "core_platform.h"
 #include "smp_storage.h"
+#include "sg_card.h"
 
 bool sg_storage_sd_mounted(void)
 {
     return smp_storage_sd_available();
+}
+
+sg_sd_state_t sg_storage_card(void)
+{
+    return card_state();
 }
 
 const char *sg_storage_root(void)

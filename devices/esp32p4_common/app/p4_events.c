@@ -18,6 +18,7 @@
 #include "p4_memwatch.h"
 #include "p4_wifi.h"
 #include "simplego_core.h"
+#include "sg_storage.h"
 #include "ui_main.h"
 #include "widgets/ui_statusbar.h"
 
@@ -195,6 +196,10 @@ static void handle(const sg_event_t *e)
     case SG_EVT_CHATS_CHANGED:
         ESP_LOGI(TAG, "chat summaries read");
         break;
+    case SG_EVT_CARD:
+        ESP_LOGI(TAG, "memory card: %s", sg_storage_card() == SG_SD_OK ? "there" :
+                 sg_storage_card() == SG_SD_NONE ? "none" : "does not answer");
+        break;                          /* the status bar asks for it itself */
     case SG_EVT_ENTROPY_FAILED:
         break;                          /* handled on the core's task */
     case SG_EVT_FILE:

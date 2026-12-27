@@ -33,6 +33,8 @@
 #include "smp_own_msg.h"
 #include "smp_msg_act.h"   // Phone 23b: replies, forwards, edits, deletions, reactions
 #include "sg_app_payload_int.h" // Phone 27: App payloads
+#include "sg_card.h"
+#include "sg_storage.h"
 #include "sg_test_payload.h"   // Phone 27: test builds' msgtest and apptest
 #include "sg_test_rxload.h"    // Phone 32: test builds' further connections
 #include "smp_chat_local.h"   // Phone 23c: unread, clear history, security code
@@ -2512,10 +2514,36 @@ void simplego_core_chats_request(void)
     app_wake();
 }
 
+static void app_kept_retry_now(void);
+
+/* Phone 38: the memory card may go and come back, or another one */
+static void app_card(void)
+{
+    card_news_t news = card_tick(s_chats_loaded);
+    if (news == CARD_SAME) return;
+    if (core_events_on()) {
+        sg_event_t evt = {0};
+        evt.type = SG_EVT_CARD;
+        core_emit(&evt);
+    }
+    if (news != CARD_BACK || !s_chats_loaded) return;
+    own_msg_lines();                 /* what was written meanwhile gets its line */
+    outbox_connected();              /* and goes out now */
+    app_kept_retry_now();            /* what the relay kept */
+    if (core_events_on()) {
+        sg_event_t evt = {0};
+        evt.type = SG_EVT_CHATS_CHANGED;
+        core_emit(&evt);
+    }
+    int slot = smp_get_active_contact();
+    if (slot >= 0 && s_history_live) smp_request_load_history(slot);
+}
+
 /* Work of the App Task that needs no relay connection (Phone 15: it
  * also runs while the core is offline) */
 static void app_local_work(void)
 {
+    app_card();
     if (s_chats_asked) chats_load("asked");
     history_remove_queued();
     /* a disappearing message's file goes with it: not before the file
@@ -2851,6 +2879,12 @@ static void app_kept_retry_later(const char *what, const uint8_t *queue_id, int 
     s_kept_retry_at_us = esp_timer_get_time() + (int64_t)s_kept_retry_pause_ms * 1000;
     ESP_LOGW(TAG_APP, "APP: %s kept, asking the relay again in %lu s", what,
              (unsigned long)(s_kept_retry_pause_ms / 1000));
+}
+
+static void app_kept_retry_now(void)
+{
+    if (s_kept_retry_at_us >= 0) s_kept_retry_at_us = 0;
+    s_kept_retry_pause_ms = 0;
 }
 
 static void app_kept_retry_due(void)

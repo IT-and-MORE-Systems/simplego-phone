@@ -13,6 +13,8 @@
 
 int  sg_platform_sd_mount(void);
 void sg_platform_sd_unmount(void);
+sg_sd_state_t sg_platform_sd_state(void);
+void sg_platform_sd_check(void);
 bool sg_platform_storage_lock(uint32_t timeout_ms);
 void sg_platform_storage_unlock(void);
 bool sg_platform_network_up(void);

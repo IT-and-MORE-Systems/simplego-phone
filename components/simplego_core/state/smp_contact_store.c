@@ -344,7 +344,7 @@ void contact_delete_local_state(int idx)
     // ver_: the verified mark of the security code (smp_chat_local.c)
     // inv_: the keys of a one-time invitation we made (smp_invite.c)
     // rj_: the ratchet's journal while a step is stored (smp_ratchet.c)
-    static const char *const hex_prefixes[] = {"rj_", "peer_", "hand_", "rq_", "hs_", "hsr_", "inv_",
+    static const char *const hex_prefixes[] = {"rj_", "peer_", "hand_", "rq_", "hsr_", "inv_",
                                                "sndk_", "sws_", "rks_", "ver_"};
     for (size_t k = 0; k < sizeof(hex_prefixes) / sizeof(hex_prefixes[0]); k++) {
         snprintf(nkey, sizeof(nkey), "%s%02x", hex_prefixes[k], idx);
@@ -363,7 +363,9 @@ void contact_delete_local_state(int idx)
     if (reply_queue_db) {
         sodium_memzero(&reply_queue_db->queues[idx], sizeof(reply_queue_t));
     }
-    smp_history_delete((uint8_t)idx);   // SD file and history salt
+    smp_history_delete((uint8_t)idx);   // SD file; it leaves another history salt
+    snprintf(nkey, sizeof(nkey), "hs_%02x", idx);
+    smp_storage_delete(nkey);
     outbox_delete(idx);                 // messages that waited for it
     smp_clear_42d(idx);                 // allow 42d re-handshake in this slot
     sg_core_slot_freed(idx);            // new isolation generation, its streams end

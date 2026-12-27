@@ -7,8 +7,9 @@
  * header only wraps what exists.
  *
  *  - The card is mounted at sg_storage_root() ("/sdcard") once the core
- *    mounted it (simplego_core_mount_storage); it is not unmounted while
- *    the device runs.
+ *    mounted it (simplego_core_mount_storage). While the device runs it may
+ *    be pulled or stop answering; every file operation then fails, open
+ *    files stay invalid, and the core sets it up again when it is back.
  *  - The messenger keeps its files under "/sdcard/simplego/"; the Tor
  *    component owns "/sdcard/simplego_tor/" alone.
  *  - sg_storage_lock() is the lock the core takes around its own SD file
@@ -28,13 +29,19 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "sg_platform.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** True once the SD card is mounted. */
+/** True while the SD card is mounted and answers. */
 bool        sg_storage_sd_mounted(void);
+
+/** What the user is told about the card: SG_SD_OK, there is none, or it does
+ *  not answer. A card that just stopped answering is asked once more first.
+ *  SG_EVT_CARD (simplego_core.h) says when it changes. Any task. */
+sg_sd_state_t sg_storage_card(void);
 
 /** Mount point of the SD card: "/sdcard". */
 const char *sg_storage_root(void);

@@ -28,6 +28,16 @@ void sg_platform_sd_unmount(void)
     if (s_platform && s_platform->sd_unmount) s_platform->sd_unmount();
 }
 
+sg_sd_state_t sg_platform_sd_state(void)
+{
+    return (s_platform && s_platform->sd_state) ? s_platform->sd_state() : SG_SD_OK;
+}
+
+void sg_platform_sd_check(void)
+{
+    if (s_platform && s_platform->sd_check) s_platform->sd_check();
+}
+
 bool sg_platform_storage_lock(uint32_t timeout_ms)
 {
     return (s_platform && s_platform->storage_lock) ? s_platform->storage_lock(timeout_ms) : true;

@@ -223,6 +223,13 @@ esp_err_t smp_history_delete(uint8_t slot);
  *  nothing new gets into a chat whose clearing is not finished. */
 void smp_history_hold(uint8_t slot, bool on);
 
+/** Phone 38 (sg_card.c): the card stopped answering: what is known of the
+ *  chats' files is dropped. */
+void smp_history_card_gone(void);
+
+/** A card is there again, perhaps another one: the chats are read anew. */
+void smp_history_card_back(void);
+
 /**
  * A contact was created in this slot. Safe from any task (no I/O): the
  * App Task then gives the contact a fresh salt and removes any history

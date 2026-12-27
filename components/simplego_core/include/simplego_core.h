@@ -59,6 +59,8 @@ typedef enum {
                              * contact_idx, text = its message id */
     SG_EVT_FILE_OUT,        /* Phone 18f: a file being sent changed (queued, sent, failed,
                              * cancelled): contact_idx, text = its message id (sg_outfile.h) */
+    SG_EVT_CARD,            /* Phone 38: the memory card is gone, does not answer, or is
+                             * back (sg_storage_card); back: SG_EVT_CHATS_CHANGED follows */
 } sg_event_type_t;
 
 /** Delivery status of an outgoing message */

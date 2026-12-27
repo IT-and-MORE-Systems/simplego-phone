@@ -49,15 +49,34 @@ extern "C" {
  * Implemented by the device
  *==========================================================================*/
 
+/** The SD card as the device sees it now (sd_state) */
+typedef enum {
+    SG_SD_OK = 0,       /* mounted, and nothing says otherwise */
+    SG_SD_NONE,         /* no card, or it was pulled */
+    SG_SD_FAILED,       /* a card that does not answer as it should, or cannot be read */
+} sg_sd_state_t;
+
 typedef struct {
     /** Mount the SD card at SG_PLATFORM_SD_MOUNT_POINT. Returns 0 if
-     *  mounted, -1 if there is no card or no slot. Called once by the core
-     *  (smp_storage_init_sd), with the storage bus lock held.
-     *  Default: -1 (no card, no history). */
+     *  mounted, -1 if there is no card or no slot. Called by the core at the
+     *  start (smp_storage_init_sd), with the storage bus lock held, and, if
+     *  the device has sd_state, again in growing pauses while there is no
+     *  card or it does not answer: it is then mounted anew, perhaps another
+     *  one. Default: -1 (no card, no history). */
     int (*sd_mount)(void);
 
     /** Unmount the SD card (after a successful sd_mount). */
     void (*sd_unmount)(void);
+
+    /** The card's state, only looked up: called often, from any task. Once
+     *  it is not SG_SD_OK, every file operation below the mount point must
+     *  fail, also on open files, until sd_mount() was called again and
+     *  returned 0. Default: as sd_mount() said, for ever. */
+    sg_sd_state_t (*sd_state)(void);
+
+    /** Ask the card whether it still answers (sd_state tells); called every
+     *  few seconds while the card is in use. Default: not asked. */
+    void (*sd_check)(void);
 
     /** Take the lock of the bus the SD card shares with other devices (the
      *  display). Recursive: the same task may take it again.

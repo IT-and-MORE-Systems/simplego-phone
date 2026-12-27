@@ -1709,6 +1709,29 @@ static void rescue_if_due(uint8_t slot)
     }
 }
 
+void smp_history_card_gone(void)
+{
+    if (!sd_lock()) return;
+    for (int i = 0; i < HISTORY_MAX_SLOTS; i++) {
+        if (s_slot[i]) memset(s_slot[i], 0, sizeof(*s_slot[i]));
+    }
+    memset(s_bad, 0, sizeof(s_bad));    /* it was the card, not one chat's file */
+    sd_unlock();
+}
+
+void smp_history_card_back(void)
+{
+    if (!s_initialized && smp_history_init() != ESP_OK) return;
+    if (sd_lock()) {
+        mkdir("/sdcard/simplego", 0755);
+        mkdir(SG_PROFILE_DATA_DIR, 0755);       /* perhaps a card that was never here */
+        sd_unlock();
+    }
+    /* what a start does before the chat list shows */
+    sg_timed_boot_run();
+    smp_history_summaries_reload();
+}
+
 void smp_history_hold(uint8_t slot, bool on)
 {
     if (slot < HISTORY_MAX_SLOTS) s_on_hold[slot] = on;
@@ -2268,9 +2291,16 @@ static esp_err_t history_delete(uint8_t slot)
         ok = history_files_gone(slot);
         sd_unlock();
     }
+    /* another salt, not only none: the chat's file may be on a card that is
+     * not in the device now. With no salt here it would prove its own again
+     * (salt_from_file) and the chat would be back with that card; with
+     * another one it goes at the first look, as a former contact's. */
     char key[16];
+    uint8_t salt[HISTORY_SALT_LEN];
     history_salt_key(slot, key, sizeof(key));
-    if (smp_storage_exists(key) && smp_storage_delete(key) != ESP_OK) ok = false;
+    if (sg_entropy_fill(salt, sizeof(salt)) != SG_ENTROPY_OK ||
+        smp_storage_save_blob_sync(key, salt, sizeof(salt)) != ESP_OK) ok = false;
+    sodium_memzero(salt, sizeof(salt));
     if (ok) ESP_LOGI(TAG, "Deleted history for slot %u", slot);
     else ESP_LOGE(TAG, "History of slot %u not deleted as a whole", slot);
     return ok ? ESP_OK : ESP_FAIL;
