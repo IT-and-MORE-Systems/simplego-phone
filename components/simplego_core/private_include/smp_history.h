@@ -204,6 +204,14 @@ esp_err_t smp_history_walk(uint8_t slot, history_walk_t *w, int max,
                            bool (*fn)(const history_message_t *m, void *ctx), void *ctx);
 
 typedef bool (*history_update_fn)(history_message_t *m, void *ctx);
+
+/** smp_history_update_by_id for an own text that was written at `written`
+ *  (Unix seconds). Own texts stand in the order they were written, so the look
+ *  backwards ends at one that is clearly older: a line that is not there costs
+ *  a look at the newest messages, not at the whole chat (Phone 38: six seconds
+ *  with 1,200 messages). */
+esp_err_t smp_history_look_own(uint8_t slot, const char *msg_id, int64_t written, history_update_fn fn, void *ctx);
+
 esp_err_t smp_history_update_by_id(uint8_t slot, const char *msg_id,
                                    history_update_fn fn, void *ctx);
 

@@ -90,6 +90,7 @@ static bool is_bad(uint32_t s)
 }
 DRESULT ff_disk_read(BYTE d, BYTE *b, DWORD s, UINT n)
 {
+    HE->card_reads += n;
     (void)d;
     if (HE->no_card || HE->card_gone) return no_answer();
     if (HE->lost && !HE->fresh) return RES_NOTRDY;

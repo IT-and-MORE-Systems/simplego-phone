@@ -157,7 +157,8 @@ static outbox_send_t t_send(int slot, const char *text, const char *msg_id, cons
     }
     return OUTBOX_SEND_OK;
 }
-static outbox_line_t t_line(int slot, const char *id) {
+static outbox_line_t t_line(int slot, const char *id, int64_t written) {
+    (void)written;
     if (g_card_out) return OUTBOX_LINE_ERR;
     int l = line_of(slot, id);
     if (l < 0) return OUTBOX_LINE_NONE;

@@ -532,7 +532,7 @@ static bool settle(int slot, bool *added)
         int r = peek(slot, i, m);
         if (r < 0) ok = false;
         if (r <= 0) continue;
-        switch (s_ops->line(slot, m->msg_id)) {
+        switch (s_ops->line(slot, m->msg_id, m->timestamp)) {
         case OUTBOX_LINE_WAITS:
             i++;
             break;
@@ -689,7 +689,7 @@ void outbox_flush(bool offline)
     if (r > 0) {
         /* what its line says counts: it may have gone out before a power
          * cut, or the user removed it */
-        if (s_ops->line(slot, m->msg_id) == OUTBOX_LINE_WAITS) {
+        if (s_ops->line(slot, m->msg_id, m->timestamp) == OUTBOX_LINE_WAITS) {
             ESP_LOGI(TAG, "contact [%d]: %d waiting, sending the oldest", slot, outbox_count(slot));
             send_one(slot, m, true);
         } else if (!settle(slot, NULL)) {

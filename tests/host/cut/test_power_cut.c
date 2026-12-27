@@ -1331,6 +1331,44 @@ static int card_situations(void)
         say("another card, and the first one again", older ? "" : ", at once", why, &fails);
     }
 
+    /* texts written without a card, in a long chat: each gets its line
+     * without a look through all of it (six seconds each on the board) */
+    {
+        char why[160] = "", t[40];
+        world_new();
+        HE->tells = true;
+        old_chat(9);
+        for (int i = 0; i < 400; i++) {
+            snprintf(names, sizeof(names), "l%d", i);
+            peer_text(names, "one of many");
+            relay_pump();
+            if (i % 50 == 0) { user_text("own in between"); app_settle(); peer_read(); }
+            W->qn = W->qh = W->on = 0;
+            W->mem_n = 0;
+        }
+        W->on = 0;
+        HE->now += 7200;
+        W->offline = true;
+        pull();
+        turns(3);
+        for (int i = 0; i < 4; i++) { snprintf(t, sizeof(t), "without a card %d", i); user_text(t); }
+        turns(2);
+        HE->card_reads = 0;
+        put_in();
+        turns(4);
+        long reads = HE->card_reads;
+        W->offline = false;
+        app_settle();
+        snap_take(&T->s1);
+        for (int i = 0; i < 4 && !why[0]; i++) {
+            snprintf(t, sizeof(t), "without a card %d", i);
+            if (head_count(&T->s1, t) != 1) snprintf(why, sizeof(why), "\"%s\" is there %d times", t, head_count(&T->s1, t));
+        }
+        if (!why[0] && reads > 900) snprintf(why, sizeof(why), "%ld sectors were read for four lines", reads);
+        whole(why, sizeof(why));
+        say("texts without a card, in a long chat", "", why, &fails);
+    }
+
     /* a file and a text wait for the network, another card, and the network
      * comes. The other card has a file with the same number. how: noticed
      * while the device runs, or it was switched off meanwhile */

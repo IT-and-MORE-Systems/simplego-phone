@@ -71,6 +71,7 @@ typedef struct {
     long rd_failed;
     /* a reproducible run */
     uint64_t rng;
+    long card_reads;                /* sectors read from the card */
     int64_t now;
     bool verbose;
     bool stopping;

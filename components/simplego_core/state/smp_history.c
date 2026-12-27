@@ -2188,7 +2188,18 @@ static uint32_t *older_offsets(uint8_t slot, const hist_slot_t *s, uint32_t n)
     return t;
 }
 
-static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id,
+/* a clock that is set by the network may go back by a little */
+#define OWN_OLDER_S  3600
+#define CLOCK_SET    1700000000
+
+static bool older_own(const history_message_t *m, int64_t written)
+{
+    return written > CLOCK_SET && m->direction == HISTORY_DIR_SENT && !(m->flags & HISTORY_FLAG_INFO_REC) &&
+           m->timestamp > CLOCK_SET && m->timestamp < written - OWN_OLDER_S;
+}
+
+/* written: 0, or as smp_history_look_own */
+static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id, int64_t written,
                                       history_update_fn fn, void *ctx)
 {
     /* msg_id NULL: the newest record */
@@ -2243,7 +2254,10 @@ static esp_err_t history_update_by_id(uint8_t slot, const char *msg_id,
         if (!read && !msg_id) break;
         if (!read) continue;
         sodium_memzero(pt, pt_len);
-        if (msg_id && strcmp(m->msg_id, msg_id) != 0) continue;
+        if (msg_id && strcmp(m->msg_id, msg_id) != 0) {
+            if (older_own(m, written)) break;
+            continue;
+        }
 
         /* Found */
         err = ESP_OK;
@@ -2557,17 +2571,22 @@ esp_err_t smp_history_delivered_all(uint8_t slot)
     return err;
 }
 
+esp_err_t smp_history_look_own(uint8_t slot, const char *msg_id, int64_t written, history_update_fn fn, void *ctx)
+{
+    return history_update_by_id(slot, msg_id, written, fn, ctx);
+}
+
 esp_err_t smp_history_update_by_id(uint8_t slot, const char *msg_id,
                                    history_update_fn fn, void *ctx)
 {
-    esp_err_t err = history_update_by_id(slot, msg_id, fn, ctx);
+    esp_err_t err = history_update_by_id(slot, msg_id, 0, fn, ctx);
     if (err == ESP_OK) sum_refresh(slot);      /* it may have been the last one */
     return err;
 }
 
 esp_err_t smp_history_update_last(uint8_t slot, history_update_fn fn, void *ctx)
 {
-    esp_err_t err = history_update_by_id(slot, NULL, fn, ctx);
+    esp_err_t err = history_update_by_id(slot, NULL, 0, fn, ctx);
     if (err == ESP_OK) sum_refresh(slot);
     return err;
 }

@@ -81,10 +81,10 @@ static outbox_send_t own_send(int slot, const char *text, const char *msg_id, co
     }
 }
 
-static outbox_line_t own_line(int slot, const char *msg_id)
+static outbox_line_t own_line(int slot, const char *msg_id, int64_t written)
 {
     outbox_line_t l = OUTBOX_LINE_NONE;
-    esp_err_t err = smp_history_update_by_id((uint8_t)slot, msg_id, look, &l);
+    esp_err_t err = smp_history_look_own((uint8_t)slot, msg_id, written, look, &l);
     if (err == ESP_ERR_NOT_FOUND) return OUTBOX_LINE_NONE;
     return err == ESP_OK ? l : OUTBOX_LINE_ERR;
 }

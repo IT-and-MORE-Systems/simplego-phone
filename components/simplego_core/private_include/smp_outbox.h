@@ -126,7 +126,7 @@ typedef struct {
      * what it carries besides its text (Phone 23b), never NULL */
     outbox_send_t (*send)(int slot, const char *text, const char *msg_id, const outbox_extra_t *x);
     /* the message's line in the chat */
-    outbox_line_t (*line)(int slot, const char *msg_id);
+    outbox_line_t (*line)(int slot, const char *msg_id, int64_t written);
     /* write its line, PENDING; false: the card did not take it */
     bool (*note)(int slot, const outbox_msg_t *m);
     /* its line says sent or failed; waited: it was not sent at once, so the
