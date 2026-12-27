@@ -167,6 +167,12 @@ bool load_contacts_from_nvs(void) {
             contacts_db.contacts[i].active) {
             contacts_db.num_contacts++;
             found_any = true;
+            /* a step of its ratchet stopped half way and does not read: with
+             * the records alone the contact would go on from before it */
+            if (!ratchet_journal_reads((uint8_t)i)) {
+                contact_set_unreadable(i);
+                continue;
+            }
             ESP_LOGI(TAG, "NVS: Loaded [%d] (rcvId prefix: %02x%02x%02x%02x)",
                      i,
                      contacts_db.contacts[i].recipient_id[0],

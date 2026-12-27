@@ -1976,6 +1976,20 @@ static int journal_load(uint8_t idx) {
     return !ok ? -1 : stale ? 0 : 1;
 }
 
+bool ratchet_journal_reads(uint8_t contact_idx) {
+    char key[16];
+    journal_key(contact_idx, key, sizeof(key));
+    if (!smp_storage_exists(key)) return true;
+    ratchet_journal_t *j = heap_caps_malloc(sizeof(*j), MALLOC_CAP_SPIRAM);
+    size_t n = 0;
+    bool ok = j && smp_storage_load_blob(key, j, sizeof(*j), &n) == ESP_OK;
+    if (j) {
+        sodium_memzero(j, sizeof(*j));
+        heap_caps_free(j);
+    }
+    return ok;
+}
+
 static void stored_note(void) {
     sg_sha256((const uint8_t *)&ratchet_state.pq, sizeof(ratchet_state.pq), ratchet_state.pq_stored);
     ratchet_state.pq_stored_known = true;

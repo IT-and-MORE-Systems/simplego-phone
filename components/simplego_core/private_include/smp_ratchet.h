@@ -423,6 +423,10 @@ bool ratchet_save_state(uint8_t contact_idx);
  */
 bool ratchet_load_state(uint8_t contact_idx);
 
+/** Phone 38: false when a step that was not finished is stored and does not
+ *  read now (then the contact counts as unreadable for this run). */
+bool ratchet_journal_reads(uint8_t contact_idx);
+
 // ============== PQ NVS Persistence (Session 46 Teil F) ==============
 
 /**
