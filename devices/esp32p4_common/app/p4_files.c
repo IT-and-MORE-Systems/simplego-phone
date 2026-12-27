@@ -296,6 +296,24 @@ void p4_files_on_event(const sg_event_t *e)
     changed();
 }
 
+void p4_files_card_back(void)
+{
+    if (!s_mx || !s_run) return;
+    lock();
+    for (int i = 0; s_ent && i < ENT_MAX; i++) {
+        ent_t *e = &s_ent[i];
+        if (!e->used || ent_busy(e)) continue;
+        if (e->state == P4_FILE_NO_CARD) {
+            ent_set(e, P4_FILE_NONE);
+            decide(e->slot, e->id, false);
+        } else if (e->state == P4_FILE_FAILED && e->error == SG_XFTP_ERR_SINK) {
+            queue(e, P4_LOAD_TAP);          /* the card went while it came in */
+        }
+    }
+    unlock();
+    changed();                              /* what shows files asks again */
+}
+
 void p4_files_on_expired(int slot, const char *msg_id)
 {
     if (!s_mx || !id_ok(slot, msg_id)) return;

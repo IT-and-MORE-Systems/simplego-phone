@@ -199,6 +199,7 @@ static void handle(const sg_event_t *e)
     case SG_EVT_CARD:
         ESP_LOGI(TAG, "memory card: %s", sg_storage_card() == SG_SD_OK ? "there" :
                  sg_storage_card() == SG_SD_NONE ? "none" : "does not answer");
+        if (sg_storage_card() == SG_SD_OK) p4_files_card_back();
         break;                          /* the status bar asks for it itself */
     case SG_EVT_ENTROPY_FAILED:
         break;                          /* handled on the core's task */
