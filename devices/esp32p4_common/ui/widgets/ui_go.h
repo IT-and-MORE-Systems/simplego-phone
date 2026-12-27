@@ -95,6 +95,15 @@ lv_obj_t *ui_go_dock(void);
  *  background, GO, its chevrons and the handles stay */
 void ui_go_lamp(bool on);
 
+/** Apps 18: the dock down by px with everything on it (an App's page parts for
+ *  its signal), the status bar with it; 0: in its place */
+void ui_go_shift(int px);
+
+/** Apps 18: the dock is out of sight and comes back next: an opened side is
+ *  closed, so GO is in its place, and it comes back as it is now, not as it
+ *  went (GO was under the finger then) */
+void ui_go_shift_rest(void);
+
 /** The dock above everything else on the screen */
 void ui_go_front(void);
 

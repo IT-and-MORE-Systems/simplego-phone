@@ -1,6 +1,6 @@
 /**
  * SimpleGo - ui_app_page.h
- * Apps 16: an App's own page (SDK 2, hook SG_HOOK_PAGE).
+ * Apps 16: an App's own page (hook SG_HOOK_PAGE).
  *
  * The page is a full screen with the App's parent of 480 x 708 px above the
  * host's Dock. The host brings the transition (the Dock stays where it is),
@@ -42,7 +42,8 @@ typedef enum {
  *  stays */
 ui_app_lock_t ui_app_page_lock(void);
 
-/** The screen is a lamp now (no status bar, no background behind the dock) */
+/** The screen is a lamp now, or the Dock is out of its place for one (no
+ *  status bar, no background behind the dock) */
 bool ui_app_page_full(void);
 
 /** GO's events for the page on top; true: the press was the App's */
