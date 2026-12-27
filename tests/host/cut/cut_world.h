@@ -61,6 +61,11 @@ typedef struct {
     uint32_t seq;
     int notices;                    /* messages shown to the user interface */
     int payloads;
+    bool up_pull;                   /* the next file stops reading: the card is on its way out, not noticed yet */
+    int ups;                        /* files that went to a server */
+    uint8_t up_first;               /* the first byte of the last one, its size */
+    uint64_t up_size;
+    int file_msgs;                  /* messages about files to the contact */
 } world_t;
 extern world_t *W, *W0;             /* now, and as it was before the step under test */
 
@@ -82,6 +87,7 @@ void peer_read(void);
 
 /* the user of the device */
 void user_text(const char *text);
+bool user_file(uint32_t item, char id[17]);     /* sends a file of the Vault */
 void user_reads(void);              /* opens the chat */
 void app_turn(void);                /* a turn of the App Task: outbox, timers, a cleared chat */
 void app_settle(void);              /* turns until nothing waits */

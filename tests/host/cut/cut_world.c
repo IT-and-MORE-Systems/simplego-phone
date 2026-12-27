@@ -16,6 +16,8 @@
 #include "sg_crypto.h"
 #include "sg_entropy.h"
 #include "sg_files.h"
+#include "sg_outfile.h"
+#include "sg_xftp.h"
 #include "smp_agent.h"
 #include "smp_chat_local.h"
 #include "sg_card.h"
@@ -329,6 +331,45 @@ uint64_t handshake_get_last_msg_id(void) { return 0; }
 /* the page of a contact that cannot be read has no field to type in */
 void user_text(const char *text) { if (!contact_unreadable(SLOT)) outbox_submit(SLOT, ++W->seq, text, W->offline); }
 
+bool user_file(uint32_t item, char id[17])
+{
+    sg_send_info_t in;
+    return sg_files_send_prepare(item, false, HE->now, &in) == SG_FILES_OK &&
+           sg_outfile_submit(SLOT, item, &in, true, 0, id) == 0;
+}
+
+/* the file server: what a file is made of reaches it */
+const sg_transport_t *sg_core_net(void) { return NULL; }
+uint32_t sg_core_slot_generation(int s) { (void)s; return 0; }
+sg_transport_mode_t simplego_core_transport_mode(void) { return SG_TRANSPORT_DIRECT; }
+const char *sg_xftp_strerror(int rc) { (void)rc; return "file error"; }
+void smp_notify_file_out(int s, const char *id) { (void)s; (void)id; }
+peer_send_result_t peer_send_chat_json(contact_t *c, const char *j, size_t n) { (void)c; (void)j; (void)n; W->file_msgs++; return PEER_SEND_OK; }
+static int up_write(void *ctx, const uint8_t *b, size_t n)
+{
+    (void)ctx;
+    if (n && !W->up_size) W->up_first = b[0];
+    W->up_size += n;
+    return 0;
+}
+int xftp_upload(const xftp_put_src_t *s, const xftp_put_opts_t *o, xftp_put_result_t *r)
+{
+    (void)o;
+    sg_meta_out_t out = { .write = up_write };
+    W->up_size = 0;
+    if (W->up_pull) {
+        W->up_pull = false;
+        return SG_XFTP_ERR_IO;
+    }
+    if (s->produce(s->ctx, &out) != 0) return SG_XFTP_ERR_IO;
+    W->ups++;
+    r->descr = cut_malloc(8);
+    strcpy(r->descr, "descr");
+    r->descr_len = 5;
+    return SG_XFTP_OK;
+}
+void xftp_put_free(xftp_put_result_t *r) { cut_free(r->descr); r->descr = NULL; }
+
 void user_reads(void)
 {
     history_message_t *b = cut_malloc(HISTORY_MAX_LOAD * sizeof(*b));
@@ -347,6 +388,7 @@ static void app_card(void)
     if (card_tick(true) != CARD_BACK) return;
     own_msg_lines();
     outbox_connected();
+    sg_outfile_card_back();
     if (W->q[W->qh].tries) W->q[W->qh].tries = 0;       /* the relay is asked again */
 }
 
@@ -360,6 +402,8 @@ void app_turn(void)
     timed_run(sg_wall_now(), NULL);
     outbox_connected();
     outbox_flush(W->offline);
+    sg_outfile_app_work(W->offline);
+    sg_outfile_work();
 }
 
 void app_settle(void)
@@ -388,6 +432,7 @@ void world_boot(void)
     sg_files_open();
     sg_chat_summaries_load();
     own_start();
+    sg_outfile_load();
     smp_history_init();
     own_msg_lines();
 }

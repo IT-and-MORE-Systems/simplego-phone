@@ -119,6 +119,17 @@ planted "the Vault of the first card stays open" line situations -g0 state/sg_ca
     's/^        sg_files_close();/        ;/' &
 planted "a cleared chat is back with its card" line situations -g0 state/smp_history \
     's/^        smp_storage_save_blob_sync(key, salt, sizeof(salt)) != ESP_OK) ok = false;/        smp_storage_delete(key) != ESP_OK) ok = false;/' &
+planted "an unfinished change is dropped with another card" line situations -g0 state/smp_history \
+    's/^            ok = smp_storage_save_blob_sync(park, b, n) == ESP_OK \&\& redo_done(slot, 0);/            ok = redo_done(slot, r->kind);/' &
+planted "a timer that ran out on another card is forgotten" line situations -g0 state/smp_history \
+    's/^    timed_card_back();//' &
+planted "a file is known by its number and size only" line situations -g0 state/sg_outfile \
+    's/j->blob ? src->info.blob != j->blob : src->info.size/src->info.size/' &
+planted "a file that is not there is not tried with its card" line situations -g0 state/sg_outfile \
+    's/^        if (rc == SG_XFTP_ERR_SINK .*F_NO_FILE;//' &
+planted "a text that went with another card is forgotten" line situations -g0 core/smp_own_msg \
+    's/^    if (smp_storage_save_blob_sync(WENT_KEY, w, sizeof(\*w)) != ESP_OK)/    if (0)/' &
+wait
 planted "a part of a description is not kept" 6 parts -g1 state/sg_filewait \
     's/^    if (len > PART_MAX/    if (true || len > PART_MAX/' &
 wait

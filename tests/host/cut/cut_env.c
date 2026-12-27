@@ -109,7 +109,11 @@ DRESULT ff_disk_write(BYTE d, const BYTE *b, DWORD s, UINT n)
     for (UINT i = 0; i < n; i++) if (is_bad(s + i)) return RES_ERROR;
     for (UINT i = 0; i < n; i++) {
         bool here;
-        if (!env_step(STEP_SECTOR, &here)) return RES_ERROR;
+        if (!env_step(STEP_SECTOR, &here)) {
+            if (!HE->tells || HE->mode != CUT_ERR_CARD) return RES_ERROR;
+            HE->card_gone = true;           /* pulled at this write */
+            return no_answer();
+        }
         uint8_t *q = sec(s + i, true);
         if (HE->rec) {
             if (HE->nundo == HE->cundo) HE->undo = realloc(HE->undo, (HE->cundo = HE->cundo ? HE->cundo * 2 : 1024) * sizeof(*HE->undo));

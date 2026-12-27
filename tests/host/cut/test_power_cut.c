@@ -1331,6 +1331,149 @@ static int card_situations(void)
         say("another card, and the first one again", older ? "" : ", at once", why, &fails);
     }
 
+    /* a file and a text wait for the network, another card, and the network
+     * comes. The other card has a file with the same number. how: noticed
+     * while the device runs, or it was switched off meanwhile */
+    for (int how = 0; how < 2; how++) {
+        char why[160] = "", id[17] = "";
+        world_new();
+        HE->tells = true;
+        old_chat(4);
+        with_file("f0", "witness.txt", 1);
+        uint32_t item = item_named("witness.txt");
+        W->offline = true;
+        user_text("waits for the network");
+        if (!user_file(item, id)) snprintf(why, sizeof(why), "the file is not queued");
+        turns(2);
+        pull();
+        env_other_card();
+        if (!how) turns(3);
+        put_in();
+        if (how) world_boot();
+        turns(4);
+        with_file("g0", "strange.txt", 7);
+        if (!why[0] && item_named("strange.txt") != item) snprintf(why, sizeof(why), "the test: the numbers differ");
+        W->offline = false;
+        for (int i = 0; i < 6; i++) { turns(2); HE->now += 61; }
+        if (!why[0] && W->ups) snprintf(why, sizeof(why), "a file of the other card went to the contact");
+        pull();
+        env_other_card();
+        if (!how) turns(3);
+        put_in();
+        if (how) world_boot();
+        for (int i = 0; i < 6; i++) { turns(2); HE->now += 61; }
+        user_reads();
+        snap_take(&T->s1);
+        int k = -1, f = snap_find(&T->s1, id, 0);
+        for (int i = 0; i < T->s1.n; i++) if (strstr(T->s1.l[i].head, "waits for the network")) k = i;
+        if (!why[0] && k < 0) snprintf(why, sizeof(why), "the text is not in the chat of its card");
+        else if (!why[0] && T->s1.l[k].st != HISTORY_STATUS_SENT) snprintf(why, sizeof(why), "a text that was sent shows \"not sent\"");
+        else if (!why[0] && (W->ups != 1 || W->up_first != 1 || W->up_size != 9000)) snprintf(why, sizeof(why), "%d file(s) went, the last begins with %d", W->ups, W->up_first);
+        else if (!why[0] && (f < 0 || T->s1.l[f].st != HISTORY_STATUS_SENT)) snprintf(why, sizeof(why), "the file is not shown as sent");
+        whole(why, sizeof(why));
+        say("a file and a text wait, another card", how ? ", switched off" : "", why, &fails);
+    }
+
+    /* a file waits, and the card is out while the network comes, or goes
+     * while the file is read for the server */
+    for (int how = 0; how < 2; how++) {
+        char why[160] = "", id[17] = "";
+        world_new();
+        HE->tells = true;
+        old_chat(4);
+        with_file("f0", "witness.txt", 1);
+        W->offline = true;
+        if (!user_file(item_named("witness.txt"), id)) snprintf(why, sizeof(why), "the file is not queued");
+        turns(2);
+        if (how) W->up_pull = true;
+        else pull();
+        W->offline = false;
+        if (how) {
+            turns(1);
+            pull();
+        }
+        for (int i = 0; i < 6; i++) { turns(2); HE->now += 61; }
+        put_in();
+        for (int i = 0; i < 6; i++) { turns(2); HE->now += 61; }
+        snap_take(&T->s1);
+        int f = snap_find(&T->s1, id, 0);
+        if (!why[0] && (W->ups != 1 || W->up_first != 1)) snprintf(why, sizeof(why), "%d file(s) went", W->ups);
+        else if (!why[0] && (f < 0 || T->s1.l[f].st != HISTORY_STATUS_SENT)) snprintf(why, sizeof(why), "the file is not shown as sent");
+        say(how ? "a file goes, the card is pulled while it is read" : "a file waits, the card is out when the network comes", "", why, &fails);
+    }
+
+    /* a disappearing message whose time is up while another card is in */
+    {
+        char why[160] = "";
+        world_new();
+        HE->tells = true;
+        old_chat(2);
+        p_timed(0);
+        relay_pump();
+        user_reads();
+        pull();
+        env_other_card();
+        turns(3);
+        put_in();
+        turns(4);
+        HE->now += 400;
+        turns(3);
+        pull();
+        env_other_card();
+        turns(3);
+        put_in();
+        turns(12);
+        snap_take(&T->s1);
+        for (int i = 0; i < T->s1.n; i++) if (strstr(T->s1.l[i].head, "TIMEDTEXT")) snprintf(why, sizeof(why), "it is still in the chat");
+        if (!why[0] && env_scan("TIMEDTEXT", names, sizeof(names)) > 0) snprintf(why, sizeof(why), "its text is still in %s", names);
+        say("its time is up while another card is in", "", why, &fails);
+    }
+
+    /* pulled at every write of a change that needs more room, then another
+     * card, then the first one: the change is finished there */
+    {
+        char why[160] = "";
+        int runs = 0;
+        for (long k = 0; k < 80 && !why[0]; k++) {
+            world_new();                    /* no way back with two cards */
+            HE->tells = true;
+            old_chat(9);
+            snap_take(&T->base);
+            p_edit_long(9);
+            HE->steps = 0;
+            HE->at = k;
+            HE->mode = CUT_ERR_CARD;
+            relay_pump();
+            HE->mode = CUT_NONE;
+            if (!HE->card_gone) break;
+            runs++;
+            env_other_card();
+            turns(3);
+            put_in();
+            turns(4);
+            peer_text("b", "on the other card");
+            change("x.msg.update", "b", ",\"content\":{\"type\":\"text\",\"text\":\"changed on the other card, and longer than it was before\"}");
+            turns(3);
+            pull();
+            env_other_card();
+            turns(3);
+            put_in();
+            turns(6);
+            peer_text("c", "back again");
+            turns(3);
+            snap_take(&T->s1);
+            int same = 0, info = 0;
+            for (int i = 0; i < T->base.n; i++) same += find_line(&T->s1, &T->base.l[i], 0) >= 0;
+            for (int i = 0; i < T->s1.n; i++) info += (T->s1.l[i].flags & HISTORY_FLAG_INFO_REC) != 0;
+            if (!T->s1.open) snprintf(why, sizeof(why), "write %ld: the chat does not open", k);
+            else if (same < T->base.n - 1 || info) snprintf(why, sizeof(why), "write %ld: %d of %d old messages are left, %d line(s) of the device", k, same, T->base.n, info);
+            else if (snap_find(&T->s1, "c", 0) < 0) snprintf(why, sizeof(why), "write %ld: the next message is not in the chat", k);
+            whole(why, sizeof(why));
+        }
+        if (!why[0] && runs < 5) snprintf(why, sizeof(why), "only %d runs", runs);
+        say("pulled during a change, another card, back", "", why, &fails);
+    }
+
     /* what was deleted while another card was in must not come back */
     {
         char why[160] = "";
@@ -1378,7 +1521,18 @@ static int card_situations(void)
         turns(4);
         W->qn = all;
         world_boot();
-        turns(4);
+        if (how) {                          /* the last part comes while another card is in */
+            pull();
+            env_other_card();
+            turns(3);
+            put_in();
+            turns(1);
+            pull();
+            env_other_card();
+            turns(3);
+            put_in();
+        }
+        turns(6);
         if (!relay_empty()) snprintf(why, sizeof(why), "the relay keeps a message");
         else files_check(why, sizeof(why), false, true);
         if (!why[0] && env_has("fwait")) snprintf(why, sizeof(why), "it still counts as waiting");
