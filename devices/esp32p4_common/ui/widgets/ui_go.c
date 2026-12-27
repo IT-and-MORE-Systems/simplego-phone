@@ -1519,26 +1519,40 @@ static void shift_end(void)
     s_shift_buf = NULL;
 }
 
+static void shift_take(void)
+{
+    lv_obj_t *dock = s_go.dock;
+    int32_t out = lv_obj_get_ext_draw_size(dock);           /* the picture has it on every side */
+    s_shift_buf = lv_snapshot_take(dock, LV_COLOR_FORMAT_RGB888);
+    if (!s_shift_buf) return;
+    s_shift_img = img(lv_obj_get_parent(dock), s_shift_buf);
+    lv_image_set_inner_align(s_shift_img, LV_IMAGE_ALIGN_TOP_LEFT);
+    lv_obj_set_size(s_shift_img, UI_W, UI_DOCK_H);
+    lv_image_set_offset_x(s_shift_img, -out);
+    lv_image_set_offset_y(s_shift_img, -out);
+    lv_obj_move_to_index(s_shift_img, lv_obj_get_index(dock));
+}
+
 void ui_go_shift(int px)
 {
     lv_obj_t *dock = s_go.dock;
     if (!dock) return;
-    if (px && !s_shift_img) {
-        int32_t out = lv_obj_get_ext_draw_size(dock);       /* the picture has it on every side */
-        s_shift_buf = lv_snapshot_take(dock, LV_COLOR_FORMAT_RGB888);
-        if (s_shift_buf) {
-            s_shift_img = img(lv_obj_get_parent(dock), s_shift_buf);
-            lv_image_set_inner_align(s_shift_img, LV_IMAGE_ALIGN_TOP_LEFT);
-            lv_obj_set_size(s_shift_img, UI_W, UI_DOCK_H);
-            lv_image_set_offset_x(s_shift_img, -out);
-            lv_image_set_offset_y(s_shift_img, -out);
-            lv_obj_move_to_index(s_shift_img, lv_obj_get_index(dock));
-        }
-    }
+    if (px && !s_shift_img) shift_take();
     if (!px) shift_end();
     if (s_shift_img) lv_obj_set_y(s_shift_img, UI_H - UI_DOCK_H + px);
     lv_obj_set_y(dock, s_shift_img ? UI_H * 2 : UI_H - UI_DOCK_H + px);
     ui_statusbar_shift(px);
+}
+
+void ui_go_shift_rest(void)
+{
+    if (!s_go.dock) return;
+    if (ui_dockbar_open()) ui_dockbar_shut();
+    if (!s_shift_img) return;
+    int32_t y = lv_obj_get_style_y(s_shift_img, 0);
+    shift_end();
+    shift_take();
+    if (s_shift_img) lv_obj_set_y(s_shift_img, y);
 }
 
 void ui_go_front(void)

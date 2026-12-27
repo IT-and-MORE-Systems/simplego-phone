@@ -455,6 +455,7 @@ static void full_off(void *ctx)
         ui_go_lamp(false);
     }
     if (c->why != SG_APP_PAGE_LOCK) {
+        if (c->bare) ui_go_shift_rest();        /* right after the light GO is there */
         lv_refr_now(NULL);
         p4_backlight_set(ui_brightness());
     }

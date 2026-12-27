@@ -340,8 +340,8 @@ typedef struct {
      * light_at() as full_screen() is. Every touch anywhere goes to ops.touch,
      * which the App must have (false without it: such a lamp could not be
      * ended). A lamp that is on already stays as it is. SG_APP_LAMP_OFF, or
-     * release(), shows the screen again as it was, the Dock with its open
-     * side, its menu and its state. */
+     * release(), shows the screen again as it was; a side of the Dock that was
+     * open is closed, so GO is in its place right after the light. */
     bool (*lamp)(void *ctx, sg_app_lamp_t how);
     /* The Dock down by px, 0: in its place, SG_APP_DOCK_AWAY: out of the
      * screen. While it is not in its place it takes no touch, and the App's
