@@ -35,5 +35,7 @@
 
 /* SD card clock: default speed */
 #define P4_SD_MAX_KHZ           20000
+/* the switch in the card's supply: on by default (pulled down), high is off */
+#define P4_PIN_SD_PWR           45
 
 #endif /* P4_BOARD_CFG_H */

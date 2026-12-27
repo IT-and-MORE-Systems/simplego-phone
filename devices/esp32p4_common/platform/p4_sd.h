@@ -19,4 +19,15 @@ void p4_sd_unmount(void);
 sg_sd_state_t p4_sd_state(void);
 void p4_sd_check(void);
 
+#if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+/** Test builds: the "sd ..." and "c6 ..." console lines (p4_sdtest.c).
+ *  False: not one of them. */
+bool p4_sdtest_line(const char *line);
+/** At the start: what the last cut hit; a C6 that is to stay in reset. */
+void p4_sdtest_boot(void);
+/** Around each write to the card; false: it is to fail. */
+bool p4_sdtest_write_begin(void);
+void p4_sdtest_write_end(void);
+#endif
+
 #endif /* P4_SD_H */

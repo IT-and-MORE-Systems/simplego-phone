@@ -66,6 +66,9 @@
  *   wipe plant               blocks filled with a test pattern and freed
  *   wipe scan                the test pattern counted in all RAM (after a
  *                            lock: 0)
+ *   sd cut|pull US [N], sd on, sd state, sd fail N, c6 dead|alive
+ *                            Phone 38: the card loses its power, writes fail,
+ *                            the C6 does not answer (platform/p4_sdtest.c)
  *   wifi-drop                drop the Wi-Fi association once
  *   wifi-off MS              Wi-Fi off for MS ms (1 to 120 s), then on
  *                            again (GO's offline look, Phone 17b)
@@ -135,6 +138,7 @@
 #include "sg_profile.h"
 #include "sg_xftp.h"
 #include "p4_send.h"
+#include "p4_sd.h"
 
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
 #if CONFIG_ESP_CONSOLE_UART
@@ -2838,6 +2842,8 @@ bool ui_test_line(const char *line)
         p4_mem_trace(a, true);
     } else if (sscanf(line, "htrace %d", &a) == 1) {
         p4_mem_trace(a, false);
+    } else if (p4_sdtest_line(line)) {
+        /* Phone 38: "sd ...", "c6 ..." (p4_sdtest.c) */
     } else if (strcmp(line, "wifi-drop") == 0) {
         p4_wifi_force_disconnect();
     } else if (strncmp(line, "wifi-off ", 9) == 0) {

@@ -35,6 +35,7 @@
 #include "sg_app_payload_int.h" // Phone 27: App payloads
 #include "sg_card.h"
 #include "sg_storage.h"
+#include "sg_test_hist.h"
 #include "sg_test_payload.h"   // Phone 27: test builds' msgtest and apptest
 #include "sg_test_rxload.h"    // Phone 32: test builds' further connections
 #include "smp_chat_local.h"   // Phone 23c: unread, clear history, security code
@@ -2236,6 +2237,7 @@ bool simplego_core_test_line(const char *line)
         return true;
     }
     if (sg_test_payload_line(line)) return true;     /* Phone 27: msgtest, apptest */
+    if (sg_test_hist_line(line)) return true;        /* Phone 38: hist, note, edit, del, react */
 #if CONFIG_SIMPLEGO_TEST_RX_LOAD
     if (sg_rxload_line(line)) return true;
 #endif
@@ -2544,6 +2546,9 @@ static void app_card(void)
 static void app_local_work(void)
 {
     app_card();
+#if CONFIG_SIMPLEGO_TEST_LINK_PASTE
+    if (s_chats_loaded) sg_test_hist_run();
+#endif
     if (s_chats_asked) chats_load("asked");
     history_remove_queued();
     /* a disappearing message's file goes with it: not before the file

@@ -632,6 +632,28 @@ esp_err_t smp_storage_save_blob(const char *key, const void *data, size_t len)
     return save_with(j_save, key, data, len);
 }
 
+/* test builds, "unread KEY" (core/sg_test_hist.c): this record is there and
+ * does not read, also over a lock and a restart */
+#if CONFIG_SIMPLEGO_TEST_LINK_PASTE
+#include "esp_attr.h"
+#define TEST_UNREAD_MAGIC 0x38AD5EEDu
+static RTC_NOINIT_ATTR struct {
+    uint32_t magic;
+    char key[16];
+} s_test_unread;
+static bool test_unread(const char *key)
+{
+    return s_test_unread.magic == TEST_UNREAD_MAGIC && strncmp(key, s_test_unread.key, sizeof(s_test_unread.key)) == 0;
+}
+void smp_storage_test_unread(const char *key)
+{
+    snprintf(s_test_unread.key, sizeof(s_test_unread.key), "%s", key);
+    s_test_unread.magic = key[0] ? TEST_UNREAD_MAGIC : 0;
+}
+#else
+static inline bool test_unread(const char *key) { (void)key; return false; }
+#endif
+
 esp_err_t smp_storage_load_blob(const char *key, void *buf, size_t buf_len, size_t *out_len)
 {
     nvs_args_t a = { .key = key, .buf = buf, .len = buf_len, .out_len = out_len };
@@ -639,7 +661,7 @@ esp_err_t smp_storage_load_blob(const char *key, void *buf, size_t buf_len, size
     esp_err_t ret = ESP_FAIL;
     for (int t = 0; t < READ_TRIES; t++) {
         if (t) vTaskDelay(pdMS_TO_TICKS(10));
-        ret = on_internal_stack(j_load, &a);
+        ret = test_unread(key) ? ESP_FAIL : on_internal_stack(j_load, &a);
         /* what the caller did wrong, or a record it does not know, stays so;
          * and what NVS dropped does not come back */
         if (ret == ESP_OK || ret == ESP_ERR_NVS_NOT_FOUND || ret == ESP_ERR_INVALID_ARG ||
@@ -722,6 +744,7 @@ bool smp_storage_exists(const char *key)
 {
     nvs_args_t a = { .key = key };
     char name[16];
+    if (test_unread(key)) return true;
     for (int t = 0; t < READ_TRIES; t++) {
         if (t) vTaskDelay(pdMS_TO_TICKS(10));
         if (on_internal_stack(j_exists, &a) != ESP_OK) continue;

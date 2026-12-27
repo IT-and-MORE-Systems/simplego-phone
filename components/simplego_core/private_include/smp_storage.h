@@ -151,6 +151,9 @@ esp_err_t smp_storage_delete(const char *key);
  */
 bool smp_storage_exists(const char *key);
 
+/** Test builds: the record key counts as there and does not read, until "" */
+void smp_storage_test_unread(const char *key);
+
 /** Phone 38: the last read of key in this run found it damaged and dropped
  *  by NVS: there was something, and it will not come back. */
 bool smp_storage_gone(const char *key);

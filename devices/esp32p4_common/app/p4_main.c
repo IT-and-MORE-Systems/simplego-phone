@@ -35,6 +35,7 @@
 #include "p4_board.h"
 #include "p4_platform.h"
 #include "p4_wifi.h"
+#include "p4_sd.h"
 #include "p4_c6_update.h"
 #include "p4_events.h"
 #include "p4_files.h"
@@ -295,6 +296,9 @@ void app_main(void)
     esp_chip_info(&chip);
     ESP_LOGI(TAG, "SimpleGo %s on ESP32-P4 rev v%d.%d, %d cores",
              simplego_core_version(), chip.revision / 100, chip.revision % 100, chip.cores);
+#if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+    p4_sdtest_boot();           /* before esp_hosted touches the C6 */
+#endif
     p4_mem_init();
     ESP_LOGI(TAG, "free RAM zeroed at start: %u KB in %lld ms", (unsigned)(s_scrub_bytes / 1024),
              (long long)(s_scrub_us / 1000));

@@ -158,7 +158,13 @@ static DRESULT drv_write(unsigned char pdrv, const unsigned char *buf, uint32_t 
 {
     (void)pdrv;
     if (s_state != SG_SD_OK && !s_fresh) return RES_NOTRDY;
-    if (sdmmc_write_sectors(s_card, buf, sector, n) == ESP_OK) {
+#if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+    bool ok = p4_sdtest_write_begin() && sdmmc_write_sectors(s_card, buf, sector, n) == ESP_OK;
+    p4_sdtest_write_end();
+#else
+    bool ok = sdmmc_write_sectors(s_card, buf, sector, n) == ESP_OK;
+#endif
+    if (ok) {
         s_bad_writes = 0;
         return RES_OK;
     }

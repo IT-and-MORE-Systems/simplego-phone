@@ -55,6 +55,7 @@ set(DEVICE_REQUIRES
     esp_driver_i2c
     esp_driver_ledc
     esp_driver_gpio
+    esp_driver_gptimer
     esp_lcd
     esp_hw_support
     esp_mm
@@ -82,6 +83,11 @@ set(DEVICE_REQUIRES
     simplego-app-sos-light
     simplego-app-tradecraft
 )
+# Phone 38, test builds: a write to the flash can be the moment of a power cut
+# (platform/p4_sdtest.c)
+if(CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=esp_partition_write" APPEND)
+endif()
 # Phone 19t: the Tor transport, in a build with sdkconfig.defaults.devtor
 # (the root CMakeLists.txt adds the component and sets this property)
 idf_build_get_property(_sg_tor SIMPLEGO_TOR)
