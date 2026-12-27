@@ -22,7 +22,8 @@
 
 /** netif, default event loop, the esp_hosted link and the C6 version.
  *  ESP_FAIL if the link does not come up; a C6 that reports no version
- *  (older than 2.6) is not a failure. */
+ *  (older than 2.6) is not a failure. Without a link p4_wifi_start makes it
+ *  anew in growing pauses, until the C6 answers. */
 esp_err_t p4_wifi_link_init(void);
 
 /** The C6's esp_hosted version, if p4_wifi_link_init read it. */

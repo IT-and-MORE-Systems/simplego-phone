@@ -389,11 +389,10 @@ void app_main(void)
     /* The C6 link before the SD card: if the C6 needs an update, the P4
      * restarts after it, and esp_hosted can only release the shared SDMMC
      * controller while slot 0 (the SD card) is not in use. */
-    if (p4_wifi_link_init() != ESP_OK) {
-        ESP_LOGE(TAG, "no link to the ESP32-C6: no network");
-        return;
-    }
-    p4_c6_update_check();       /* restarts the P4 if it updated the C6 */
+    /* Phone 38: a C6 that does not answer costs the network, not the device:
+     * chats and notes open, p4_wifi_start asks it again */
+    if (p4_wifi_link_init() == ESP_OK) p4_c6_update_check();   /* restarts the P4 if it updated the C6 */
+    else ESP_LOGE(TAG, "no link to the ESP32-C6: no network");
 
     /* the SD card holds only sealed files under keyed names: mounted
      * while the calculator may still be locked */
@@ -458,8 +457,7 @@ void app_main(void)
         /* joins the stored network (again after an unlock); without one
          * the setup chooses it */
         if (p4_wifi_start() != ESP_OK) {
-            ESP_LOGE(TAG, "Wi-Fi did not start");
-            return;
+            ESP_LOGE(TAG, "Wi-Fi did not start");     /* the chats open all the same */
         }
         mem_report("Wi-Fi started");
 

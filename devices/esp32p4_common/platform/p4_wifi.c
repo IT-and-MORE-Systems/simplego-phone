@@ -43,12 +43,16 @@
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "esp_wifi.h"
 #include "esp_hosted.h"
 #include "esp_hosted_host_fw_ver.h"
+#include "eh_host_bus.h"
+#include "eh_host_mcu_transport_state.h"
 #include "nvs.h"
 #include "sodium.h"
 #include "sg_time.h"
+#include "simplego_core.h"
 
 static const char *TAG = "P4_WIFI";
 
@@ -68,6 +72,8 @@ enum { EV_JOIN, EV_RETRY, EV_JOIN_TIMEOUT, EV_STOP, EV_RESUME };
 static volatile bool s_up;
 static volatile bool s_started;
 static bool s_inited;                   /* esp_wifi_init done (once per boot) */
+static volatile bool s_link;            /* the C6 answers */
+static volatile bool s_link_task;       /* link_task runs until it does, or the watch asks it */
 static SemaphoreHandle_t s_stopped;     /* EV_STOP handled */
 static volatile bool s_scanning;
 static bool s_have;                     /* a network is set on the C6 */
@@ -544,12 +550,10 @@ bool p4_wifi_rssi(int8_t *rssi)
  * up: a C6 with firmware older than 2.6 (the Waveshare 4.3 ships one) does
  * not answer the version request at all, each try then costs the request's
  * timeout of 5 s. */
-static bool read_cp_version(void)
+static void read_cp_version_rpc(void)
 {
-    int rc = esp_hosted_connect_to_slave();
-    if (rc != 0) ESP_LOGW(TAG, "esp_hosted_connect_to_slave: %d", rc);
     int64_t end = esp_timer_get_time() + CP_VERSION_WAIT_MS * 1000LL;
-    while (rc == 0 && !s_cp_ver_ok && esp_timer_get_time() < end) {
+    while (!s_cp_ver_ok && esp_timer_get_time() < end) {
         s_cp_ver_ok = esp_hosted_get_coprocessor_fwversion(&s_cp_ver) == ESP_OK;
         if (!s_cp_ver_ok) vTaskDelay(pdMS_TO_TICKS(200));
     }
@@ -561,7 +565,17 @@ static bool read_cp_version(void)
         ESP_LOGE(TAG, "esp_hosted: host %d.%d.%d, ESP32-C6 version not readable",
                  ESP_HOSTED_VERSION_MAJOR_1, ESP_HOSTED_VERSION_MINOR_1, ESP_HOSTED_VERSION_PATCH_1);
     }
-    return rc == 0;
+}
+
+static bool read_cp_version(void)
+{
+    int rc = esp_hosted_connect_to_slave();
+    if (rc != 0) {
+        ESP_LOGW(TAG, "esp_hosted_connect_to_slave: %d", rc);
+        return false;
+    }
+    read_cp_version_rpc();
+    return true;
 }
 
 bool p4_wifi_cp_version(uint32_t *major, uint32_t *minor, uint32_t *patch)
@@ -583,11 +597,88 @@ esp_err_t p4_wifi_link_init(void)
     /* esp_hosted logs the network name with every set_config and
      * disconnect at info level, and every Wi-Fi event: warnings only */
     esp_log_level_set("eh_wifi", ESP_LOG_WARN);
-    return read_cp_version() ? ESP_OK : ESP_FAIL;
+    s_link = read_cp_version();
+    return s_link ? ESP_OK : ESP_FAIL;
+}
+
+/* Phone 38: the C6 did not answer at the start. The device works without a
+ * network; the link is made anew in pauses that grow, and the Wi-Fi starts
+ * once it is there. Not with esp_hosted_deinit(): in 3.1.0 that waits for
+ * ever after a link that never came up (its SDIO write task waits for its
+ * start and does not look whether it is to end). esp_hosted's own repeated
+ * tries only reset the C6 and set up the bus again, and so does this. */
+#define LINK_AGAIN_FIRST_MS 5000
+#define LINK_AGAIN_MAX_MS   60000
+#define LINK_UP_MS          5000        /* from the bus to the C6's first word */
+static volatile bool s_wanted;          /* p4_wifi_start was called, and no stop since */
+
+static void link_task(void *arg)
+{
+    (void)arg;
+    uint32_t pause = LINK_AGAIN_FIRST_MS;
+    while (!s_link) {
+        vTaskDelay(pdMS_TO_TICKS(pause));
+        pause = pause * 2 > LINK_AGAIN_MAX_MS ? LINK_AGAIN_MAX_MS : pause * 2;
+        ESP_LOGI(TAG, "the ESP32-C6 is asked again");
+        if (eh_host_bus_connect_to_slave() != 0) continue;
+        for (int t = 0; t < LINK_UP_MS && !s_link; t += 100) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            s_link = eh_host_mcu_transport_state_is_tx_ready();
+        }
+    }
+    ESP_LOGI(TAG, "the ESP32-C6 answers");
+    read_cp_version_rpc();
+    s_link_task = false;
+    if (s_wanted) p4_wifi_start();
+    vTaskDelete(NULL);
+}
+
+/* A C6 that stops answering while the device runs. esp_hosted 3.1.0 does not
+ * notice it (its writes only wait for room that never comes), so when the
+ * relay stays away the C6 is asked a question. Without an answer the device
+ * restarts, as esp_hosted means to do then: its driver cannot be set up again
+ * in place (it aborts). If the C6 is still silent, p4_wifi_link_init fails and
+ * the device goes on without a network. */
+#define WATCH_MS        20000
+#define WATCH_FROM_US   (180LL * 1000 * 1000)   /* no restart one after the other */
+static void watch_task(void *arg)
+{
+    (void)arg;
+    esp_hosted_coprocessor_fwver_t v;
+    bool answers = false;
+    for (int i = 0; i < 3 && !answers; i++) answers = esp_hosted_get_coprocessor_fwversion(&v) == ESP_OK;
+    if (!answers) {
+        ESP_LOGE(TAG, "the ESP32-C6 does not answer any more: restarting");
+        esp_restart();
+    }
+    s_link_task = false;
+    vTaskDelete(NULL);
+}
+
+static void watch_cb(void *arg)
+{
+    (void)arg;
+    static int away;
+    static uint32_t skip;
+    if (!s_link || !s_inited || !s_wanted || s_link_task || esp_timer_get_time() < WATCH_FROM_US ||
+        smp_relay_link() == SG_RELAY_LINK_ONLINE) {
+        away = 0;
+        skip = 1;
+        return;
+    }
+    if (++away < 2 || (uint32_t)away % (skip + 1)) return;
+    if (skip < 8) skip *= 2;            /* it answered so far: less often */
+    s_link_task = xTaskCreate(watch_task, "c6watch", 4096, NULL, 2, NULL) == pdPASS;
 }
 
 esp_err_t p4_wifi_start(void)
 {
+    s_wanted = true;
+    if (!s_link) {
+        if (s_link_task) return ESP_OK;
+        s_link_task = xTaskCreate(link_task, "c6link", 6144, NULL, 2, NULL) == pdPASS;
+        return s_link_task ? ESP_OK : ESP_ERR_NO_MEM;
+    }
     if (s_inited) {
         /* after an unlock: the station is set up, it connects again */
         return esp_event_post(P4_WIFI_EVENT, EV_RESUME, NULL, 0, pdMS_TO_TICKS(1000));
@@ -610,6 +701,9 @@ esp_err_t p4_wifi_start(void)
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_event, NULL);
     esp_event_handler_register(P4_WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
+    const esp_timer_create_args_t tw = { .callback = watch_cb, .name = "c6_watch" };
+    esp_timer_handle_t watch;
+    if (esp_timer_create(&tw, &watch) == ESP_OK) esp_timer_start_periodic(watch, (uint64_t)WATCH_MS * 1000);
 
     err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (err == ESP_OK) err = esp_wifi_set_mode(WIFI_MODE_STA);
@@ -618,7 +712,10 @@ esp_err_t p4_wifi_start(void)
     char ssid[33] = {0}, pass[65] = {0};
     if (nvs_read_network(ssid, sizeof(ssid), pass, sizeof(pass))) {
         err = apply_network(ssid, pass);
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) {
+            sodium_memzero(pass, sizeof(pass));
+            return err;
+        }
         snprintf(s_name, sizeof(s_name), "%s", ssid);
         s_have = true;
     }
@@ -634,6 +731,7 @@ esp_err_t p4_wifi_start(void)
 
 void p4_wifi_stop(void)
 {
+    s_wanted = false;
     if (!s_inited) return;
     xSemaphoreTake(s_stopped, 0);
     if (esp_event_post(P4_WIFI_EVENT, EV_STOP, NULL, 0, pdMS_TO_TICKS(1000)) != ESP_OK ||
