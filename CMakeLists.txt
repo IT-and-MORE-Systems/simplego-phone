@@ -62,6 +62,10 @@ endif()
 # Project name
 project(simplex_client)
 
+# Phone 38: the NVS keeps the old or the new value of a record over a power cut
+include("${CMAKE_CURRENT_LIST_DIR}/tools/cmake/nvs_page_fix.cmake")
+sg_nvs_page_fix()
+
 # Phone 29: a warning after each build when the app fills more than 85 % of
 # its partition. The IDF's own size check only stops a build
 # that no longer fits.

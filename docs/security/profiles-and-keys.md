@@ -157,7 +157,7 @@ What a contact sent and what the user wrote must survive a power cut at any mome
 
 What the parts guarantee, and what follows from it:
 
-- **A profile record in NVS is written whole or not at all.** So every change that touches more than one place has one record whose write decides: before it the old state counts, after it the new one, and the next start finishes what is missing.
+- **A profile record in NVS is written whole or not at all.** ESP-IDF 6.1.1 does not keep that by itself: a cut between a record's new data and its index lost the old version as well (`tests/host/test_nvs_cut.c`). The build changes the one line that did it (`tools/cmake/nvs_page_fix.cmake`). So every change that touches more than one place has one record whose write decides: before it the old state counts, after it the new one, and the next start finishes what is missing.
 - **A file on the card is not.** FatFs writes the size of a file last, overwrites in place without a second copy, and renames in two steps. A cut between those two left two names on the same clusters; deleting one freed them under the other, and the next file was written over it. So **nothing is renamed any more**: the new content goes whole into a helper file first and is then written in place. (Two names an older firmware left are parted at the first use.)
 
 | What | Helper, all of it encrypted | What decides |

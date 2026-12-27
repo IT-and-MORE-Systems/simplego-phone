@@ -79,6 +79,8 @@ idf.py -p <port> flash
 
 That erases the partitions `c6_fw` and `emoji`, too: flash them again, they are not part of `idf.py flash` (below). Never erase a device that is in use: contacts, keys and profiles are gone then.
 
+One file of ESP-IDF is compiled from a changed copy: `nvs_page.cpp`, one line, because the NVS of 6.1.1 can lose a record when the power goes while it is replaced (`tools/cmake/nvs_page_fix.cmake`, shown by `tests/host/test_nvs_cut.c`). The installed ESP-IDF stays unchanged. A version in which that line is another one stops the build with a message.
+
 What the NVS of ESP-IDF 6.1.1 makes of other bytes (`tests/host/test_nvs_foreign.c`): it starts with nearly everything and is empty; pages it does not know count as free, and it erases them itself when it needs one, the first at its start. It does **not** start with a page of a newer NVS format or with no free page. Then the page stays until the flash is erased by hand. About one board in seventy with random bytes looks as if it had a damaged mark of ours, and needs erasing, too.
 
 ### Boards and overlays

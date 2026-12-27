@@ -37,6 +37,8 @@
 #                 order, ERR and MSG answers, a missing answer and its retry
 # test_nvs_foreign  Phone 38: the first start of a board that had another
 #                 firmware, from the raw flash up with ESP-IDF's own NVS
+# test_nvs_cut    Phone 38: the power goes while ESP-IDF's own NVS replaces a
+#                 record: the old or the new one is there afterwards
 # test_efuse_guard  Phone 38: an image that burns eFuses knows its board
 # test_timed      disappearing messages: timers start when read, only what
 #                 is due goes, a restart, no clock, a full list (Phone 18s)
@@ -377,6 +379,22 @@ gcc -c -O1 -w -DHOST_ARGON2 $NVS_C "$HERE/sodium_host_stub.c" -o "$OUT/nvs/sodiu
 gcc -c -O1 -Wall -Wextra -DHOST_ARGON2 $NVS_C "$HERE/test_nvs_foreign.c" -o "$OUT/nvs/test_nvs_foreign.o"
 # shellcheck disable=SC2086
 g++ "$OUT"/nvs/*.o $PW "$OUT/libsodium_host.a" -o "$OUT/test_nvs_foreign" -ladvapi32
+# Phone 38: a power cut while that NVS replaces a record, with the one line
+# tools/cmake/nvs_page_fix.cmake changes in the device's build (the two lines
+# are taken from there), and as ESP-IDF has it (_stock: must lose records)
+FIX="$R/tools/cmake/nvs_page_fix.cmake"
+A="$(sed -n 's/^ *set(old "\(.*\)")$/\1/p' "$FIX")"; B="$(sed -n 's/^ *set(new "\(.*\)")$/\1/p' "$FIX")"
+mkdir -p "$OUT/nvs/fix"
+[ "$(grep -cF "$A" "$NVS/src/nvs_page.cpp")" = 1 ] || { echo "nvs_page.cpp is another one"; exit 1; }
+sed "s/$A/$B/" "$NVS/src/nvs_page.cpp" > "$OUT/nvs/fix/nvs_page.cpp"
+# shellcheck disable=SC2086
+g++ -std=gnu++20 -c -O1 -w -DESP_PLATFORM $NVS_INC "$OUT/nvs/fix/nvs_page.cpp" -o "$OUT/nvs/fix/nvs_page.o"
+gcc -c -O1 -Wall -Wextra -I "$HERE/stub_nvs" -I "$NVS/include" -idirafter "$HERE/stub" "$HERE/test_nvs_cut.c" -o "$OUT/nvs/fix/test_nvs_cut.o"
+O=; for f in "$OUT"/nvs/nvs_*.o; do case "$f" in */nvs_page.o) ;; *) O="$O $f";; esac; done
+# shellcheck disable=SC2086
+g++ "$OUT/nvs/fix/test_nvs_cut.o" "$OUT/nvs/fix/nvs_page.o" $O -o "$OUT/test_nvs_cut"
+# shellcheck disable=SC2086
+g++ "$OUT/nvs/fix/test_nvs_cut.o" "$OUT/nvs/nvs_page.o" $O -o "$OUT/test_nvs_cut_stock"
 # shellcheck disable=SC2086
 # Phone 18s: also the send path (util/sg_send.c, the stream in sg_files.c)
 # against the samples of vectors/send (gen_send_vectors.py); every heap call
@@ -470,4 +488,4 @@ gcc -O1 -Wall -Wextra $XFTP_INC $XFTP_SRC "$HERE/xftp_lab.c" $XFTP_TLS "$OUT/zst
     "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" "$OUT/libwolf_host.a" -DXFTP_LAB_IMAGE -I "$IMG/include" $IMG_OBJ \
     -D__USE_MINGW_ANSI_STDIO=1 -o "$OUT/xftp_lab" -lws2_32 -lcrypt32 -ladvapi32 -pthread
 
-echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_nvs_foreign $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
+echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_nvs_foreign $OUT/test_nvs_cut $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
