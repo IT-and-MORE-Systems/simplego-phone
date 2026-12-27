@@ -106,6 +106,9 @@ void sg_outfile_load(void);
 /** Each App Task turn: store what changed, write chat lines, send the
  *  messages of uploaded files (offline: they wait). */
 void sg_outfile_app_work(bool offline);
+/** A card is there again (App Task): what failed because its file was not
+ *  there is tried again. */
+void sg_outfile_card_back(void);
 /** The core stops (a lock): what changed is stored, the RAM wiped. */
 void sg_outfile_stop(void);
 /** A contact was deleted: its queued files go. */

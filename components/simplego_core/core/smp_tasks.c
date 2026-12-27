@@ -33,6 +33,7 @@
 #include "smp_own_msg.h"
 #include "smp_msg_act.h"   // Phone 23b: replies, forwards, edits, deletions, reactions
 #include "sg_app_payload_int.h" // Phone 27: App payloads
+#include "nvs.h"             // ESP_ERR_NVS_NOT_FOUND
 #include "sg_card.h"
 #include "sg_storage.h"
 #include "sg_test_hist.h"
@@ -1353,7 +1354,8 @@ static void history_load(int slot, bool read)
             smp_history_batch_slot = -1;
             ESP_LOGD(TAG_APP, "History: no messages for slot %d", slot);
         }
-        core_emit(&evt);
+        /* Phone 38: not read is not empty: what the chat shows stays */
+        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NOT_FOUND) core_emit(&evt);
     } else {
         ESP_LOGE(TAG_APP, "History: PSRAM alloc failed for batch buffer");
     }
@@ -2531,6 +2533,7 @@ static void app_card(void)
     if (news != CARD_BACK || !s_chats_loaded) return;
     own_msg_lines();                 /* what was written meanwhile gets its line */
     outbox_connected();              /* and goes out now */
+    sg_outfile_card_back();
     app_kept_retry_now();            /* what the relay kept */
     if (core_events_on()) {
         sg_event_t evt = {0};

@@ -24,6 +24,7 @@
 #include "smp_history.h"
 #include "smp_msg_act.h"
 #include "smp_outbox.h"
+#include "smp_storage.h"
 #include "smp_tasks.h"
 
 static const char *TAG = "SMP_APP";
@@ -93,10 +94,57 @@ static bool own_note(int slot, const outbox_msg_t *m)
     return line_add(slot, m->text, m->msg_id, HISTORY_STATUS_PENDING, m->timestamp, &m->extra);
 }
 
+/* Phone 38: what became of the last messages that waited. Their line may be
+ * on another card than the one in the device now; when that one is back, it
+ * must not say "not sent" about a message the contact has. */
+#define WENT_KEY  "own_went"
+#define WENT_MAX  64
+typedef struct {
+    uint8_t version, next;
+    struct {
+        char id[OUTBOX_ID_MAX];
+        uint8_t st;
+    } e[WENT_MAX];
+} went_t;
+
+static went_t *went_load(void)
+{
+    went_t *w = heap_caps_calloc(1, sizeof(*w), MALLOC_CAP_SPIRAM);
+    size_t n = 0;
+    if (w && (smp_storage_load_blob(WENT_KEY, w, sizeof(*w), &n) != ESP_OK || n != sizeof(*w) || w->version != 1)) {
+        memset(w, 0, sizeof(*w));
+        w->version = 1;
+    }
+    return w;
+}
+
+static int went_find(const went_t *w, const char *id)
+{
+    for (int i = 0; w && id[0] && i < WENT_MAX; i++)
+        if (strncmp(w->e[i].id, id, OUTBOX_ID_MAX) == 0) return i;
+    return -1;
+}
+
+static void went_note(const char *id, uint8_t st)
+{
+    went_t *w = went_load();
+    if (!w) return;
+    int i = went_find(w, id);
+    if (i < 0) {
+        i = w->next % WENT_MAX;
+        w->next = (uint8_t)((i + 1) % WENT_MAX);
+    }
+    snprintf(w->e[i].id, OUTBOX_ID_MAX, "%s", id);
+    w->e[i].st = st;
+    if (smp_storage_save_blob_sync(WENT_KEY, w, sizeof(*w)) != ESP_OK) ESP_LOGW(TAG, "what became of a message was not noted");
+    heap_caps_free(w);
+}
+
 static bool own_done(int slot, const char *msg_id, bool sent, bool waited)
 {
     uint8_t st = sent ? HISTORY_STATUS_SENT : HISTORY_STATUS_FAILED;
     esp_err_t err = smp_history_update_by_id((uint8_t)slot, msg_id, set_status, &st);
+    if (err == ESP_ERR_NOT_FOUND || (err == ESP_OK && waited)) went_note(msg_id, st);
     if (err == ESP_ERR_NOT_FOUND) {
         ESP_LOGW(TAG, "contact [%d]: a sent message has no line in the chat any more", slot);
         return true;
@@ -178,7 +226,12 @@ void own_msg_check(int slot, history_message_t *m, int n)
             continue;
         }
         uint8_t st = HISTORY_STATUS_FAILED;
-        ESP_LOGW(TAG, "contact [%d]: a message waits in the chat only, marked as not sent", slot);
+        went_t *w = went_load();
+        int k = went_find(w, m[i].msg_id);
+        if (k >= 0) st = w->e[k].st;
+        heap_caps_free(w);
+        if (k >= 0) ESP_LOGI(TAG, "contact [%d]: a message went while its card was out", slot);
+        else ESP_LOGW(TAG, "contact [%d]: a message waits in the chat only, marked as not sent", slot);
         if (m[i].msg_id[0]) smp_history_update_by_id((uint8_t)slot, m[i].msg_id, set_status, &st);
         m[i].delivery_status = st;
     }

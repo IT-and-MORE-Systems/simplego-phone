@@ -52,6 +52,10 @@ static const char *TAG = "SG_OUT";
 #define OFQ_MAGIC      0x3251464Fu          /* "OFQ2": Phone 24d, names of SG_FILES_NAME_MAX */
 #define OFQ_MAGIC_V1   0x3151464Fu          /* "OFQ1": names of 64 bytes (read, then stored as OFQ2) */
 #define OFQ_NAME_V1    64
+/* Phone 38: which stored file each queued one is, beside "ofq", so that an
+ * older firmware still reads that one */
+#define OFB_KEY        "ofq_blob"
+#define OFB_MAGIC      0x3142464Fu          /* "OFB1" */
 #define PART_CHARS     9000u                /* description characters per x.msg.file.descr */
 #define PREVIEW_MAX    9000u                /* data URI characters (the message must fit under PQ) */
 #define BODY_CAP       14000u
@@ -62,6 +66,7 @@ static const char *TAG = "SG_OUT";
 /* ---- the stored record ---- */
 
 #define F_STRIP      0x01
+#define F_NO_FILE    0x80                   /* failed: its file was not on the card */
 #define F_WARN_OK    0x02
 #define F_SENT_NEW   0x04
 
@@ -125,6 +130,7 @@ typedef struct {
     size_t preview_len;
     int64_t next_try_ms;
     uint32_t pause_ms;
+    uint64_t blob;          /* the stored file, 0: queued by an older firmware */
     /* Phone 24d: what the upload applied (RAM: a restart uploads again):
      * SG_INFO_SENT_*, the mark of the copy that went, SG_SEND_CAT_* */
     char sent_plan;
@@ -143,6 +149,17 @@ static volatile bool s_online;
 static volatile bool s_loaded;
 static volatile int s_busy_slot = -1;      /* the job the upload task works on */
 static sg_outfile_preview_fn s_preview;
+
+typedef struct {
+    uint32_t magic;
+    uint8_t n;
+    uint8_t pad[3];
+    struct {
+        char msg_id[SG_OUTFILE_ID_MAX];
+        uint8_t pad[7];
+        uint64_t blob;
+    } r[SG_OUTFILE_MAX];
+} ofb_t;
 
 static void lock(void)
 {
@@ -224,6 +241,7 @@ int sg_outfile_submit(int slot, uint32_t item, const sg_send_info_t *info, bool 
         j->r.duration = n.duration;
         j->r.size = info->size;
         j->r.ts = (int64_t)time(NULL);
+        j->blob = info->blob;
         memcpy(j->r.msg_id, id, sizeof(j->r.msg_id));
         sg_name_fit(j->r.name, sizeof(j->r.name), info->name, false);
         j->ui_seq = ui_seq;
@@ -449,14 +467,17 @@ static void upload_end(job_t *j, int rc, char *descr, size_t dl, uint64_t sent_s
         j->r.state = SG_OUT_SENDING;
         j->next_try_ms = 0;
         j->pause_ms = RETRY_FIRST_MS;
-    } else if (rc == SG_XFTP_ERR_CANCELLED || rc == SG_XFTP_ERR_NOT_READY) {
-        /* the lock, or Tor not ready: it waits, nothing failed */
+    } else if (rc == SG_XFTP_ERR_CANCELLED || rc == SG_XFTP_ERR_NOT_READY || !smp_storage_sd_available()) {
+        /* the lock, Tor not ready, or the card went: it waits, nothing failed */
         j->r.state = SG_OUT_WAITING;
         j->next_try_ms = now_ms() + j->pause_ms;
         j->pause_ms = j->pause_ms * 2 > RETRY_MAX_MS ? RETRY_MAX_MS : j->pause_ms * 2;
     } else {
         j->r.state = SG_OUT_FAILED;
         j->error = rc;
+        /* not there, or it stopped reading: the card may be on its way out,
+         * which is noticed a moment later */
+        if (rc == SG_XFTP_ERR_SINK || rc == SG_XFTP_ERR_IO) j->r.flags |= F_NO_FILE;
     }
     s_dirty = true;
     bump();
@@ -487,6 +508,10 @@ bool sg_outfile_work(void)
     int rc = src && srv ? SG_XFTP_OK : SG_XFTP_ERR_NOMEM;
     if (rc == SG_XFTP_OK) {
         int fr = sg_files_send_prepare(item, strip, j->r.ts, &src->info);
+        /* an item is a number of the index on the card: on another card it
+         * may be another file, which must never go to the contact */
+        if (fr == SG_FILES_OK && (j->blob ? src->info.blob != j->blob : src->info.size != j->r.size))
+            fr = SG_FILES_ERR_NOT_FOUND;
         if (fr != SG_FILES_OK) {
             rc = fr == SG_FILES_ERR_NOT_FOUND ? SG_XFTP_ERR_SINK : SG_XFTP_ERR_IO;
             ESP_LOGW(TAG, "the vault's file is not there (%d)", fr);
@@ -604,13 +629,22 @@ static void store(void)
         return;
     }
     ofq_t *q = calloc(1, sizeof(*q));
-    if (!q) return;
+    ofb_t *f = calloc(1, sizeof(*f));
+    if (!q || !f) {
+        free(q);
+        free(f);
+        return;
+    }
     q->magic = OFQ_MAGIC;
+    f->magic = OFB_MAGIC;
     lock();
     for (int i = 0; s_jobs && i < SG_OUTFILE_MAX; i++) {
         job_t *j = &s_jobs[i];
         if (!j->used || j->gone || j->done) continue;
         q->r[q->n] = j->r;
+        memcpy(f->r[q->n].msg_id, j->r.msg_id, sizeof(f->r[0].msg_id));
+        f->r[q->n].blob = j->blob;
+        f->n = q->n + 1;
         /* an upload or a send under way starts again after a restart */
         if (q->r[q->n].state != SG_OUT_FAILED) q->r[q->n].state = SG_OUT_WAITING;
         q->n++;
@@ -618,15 +652,19 @@ static void store(void)
     s_dirty = false;
     unlock();
     if (q->n) {
-        if (smp_storage_save_blob_sync(OFQ_KEY, q, sizeof(*q)) != ESP_OK) {
+        if (smp_storage_save_blob_sync(OFB_KEY, f, sizeof(*f)) != ESP_OK ||
+            smp_storage_save_blob_sync(OFQ_KEY, q, sizeof(*q)) != ESP_OK) {
             ESP_LOGE(TAG, "queue not stored");
             s_dirty = true;
         }
     } else {
         smp_storage_delete(OFQ_KEY);
+        smp_storage_delete(OFB_KEY);
     }
     sodium_memzero(q, sizeof(*q));
     free(q);
+    sodium_memzero(f, sizeof(*f));
+    free(f);
 }
 
 void sg_outfile_load(void)
@@ -673,6 +711,10 @@ void sg_outfile_load(void)
         }
     }
     if (ok && got == sizeof(*q) && q->magic == OFQ_MAGIC && q->n <= SG_OUTFILE_MAX) {
+        ofb_t *f = calloc(1, sizeof(*f));
+        size_t fn = 0;
+        if (f && (smp_storage_load_blob(OFB_KEY, f, sizeof(*f), &fn) != ESP_OK || fn != sizeof(*f) ||
+                  f->magic != OFB_MAGIC || f->n > SG_OUTFILE_MAX)) f->n = 0;
         lock();
         for (int i = 0; s_jobs && i < q->n; i++) {
             job_t *j = &s_jobs[i];
@@ -680,11 +722,15 @@ void sg_outfile_load(void)
             j->r = q->r[i];
             j->r.msg_id[SG_OUTFILE_ID_MAX - 1] = '\0';
             j->r.name[SG_FILES_NAME_MAX - 1] = '\0';
+            for (int k = 0; f && k < f->n; k++)
+                if (memcmp(f->r[k].msg_id, j->r.msg_id, SG_OUTFILE_ID_MAX) == 0) j->blob = f->r[k].blob;
             j->hist = true;                     /* written when it was queued */
+            j->retry_req = j->r.state == SG_OUT_FAILED && (j->r.flags & F_NO_FILE);  /* perhaps its card is in now */
             j->hist_failed = j->r.state == SG_OUT_FAILED;
             j->pause_ms = RETRY_FIRST_MS;
         }
         unlock();
+        free(f);
         ESP_LOGI(TAG, "%u queued file(s) from the profile", (unsigned)q->n);
     }
     if (q) {
@@ -831,10 +877,47 @@ static bool send_messages(job_t *j)
     return ok;
 }
 
+static bool line_look(history_message_t *m, void *ctx)
+{
+    (void)m;
+    (void)ctx;
+    return false;                               /* only whether it is there */
+}
+
+/* the card in the device is the one this file was queued on, as far as that
+ * is a question at all */
+static bool line_here(const job_t *j)
+{
+    return !smp_history_card_went() ||
+           smp_history_update_by_id(j->r.slot, j->r.msg_id, line_look, NULL) != ESP_ERR_NOT_FOUND;
+}
+
+void sg_outfile_card_back(void)
+{
+    if (!s_loaded) return;
+    lock();
+    for (int i = 0; s_jobs && i < SG_OUTFILE_MAX; i++) {
+        job_t *j = &s_jobs[i];
+        if (!j->used) continue;
+        j->next_try_ms = 0;
+        j->pause_ms = RETRY_FIRST_MS;
+        /* its file was not there: perhaps it is now */
+        if (j->r.state == SG_OUT_FAILED && (j->r.flags & F_NO_FILE)) j->retry_req = true;
+    }
+    unlock();
+}
+
 void sg_outfile_app_work(bool offline)
 {
     if (!s_loaded) return;
-    s_online = !offline;
+    /* Phone 38: without a card nothing of a file goes: neither its bytes nor
+     * its line in the chat can be had. It waits. */
+    const bool card = smp_storage_sd_available();
+    s_online = !offline && card;
+    if (!card) {
+        if (s_dirty) store();
+        return;
+    }
     bool reload[MAX_CONTACTS];
     memset(reload, 0, sizeof(reload));
     int64_t t = now_ms();
@@ -876,6 +959,7 @@ void sg_outfile_app_work(bool offline)
         if (j->retry_req) {
             lock();
             j->retry_req = false;
+            j->r.flags &= (uint8_t)~F_NO_FILE;
             j->r.state = SG_OUT_WAITING;
             j->error = 0;
             j->next_try_ms = 0;
@@ -895,7 +979,9 @@ void sg_outfile_app_work(bool offline)
             j->hist_failed = false;
             reload[slot] = true;
         }
-        if (j->r.state == SG_OUT_SENDING && !offline && t >= j->next_try_ms) {
+        if (j->r.state == SG_OUT_SENDING && !offline && t >= j->next_try_ms && !line_here(j)) {
+            j->next_try_ms = t + RETRY_MAX_MS;  /* another card is in: its line could not say "sent" */
+        } else if (j->r.state == SG_OUT_SENDING && !offline && t >= j->next_try_ms) {
             if (send_messages(j)) {
                 hist_set(j, HISTORY_STATUS_SENT, true);
                 if (sg_files_chat_link_sent(slot, j->r.msg_id, j->r.item, j->r.name, j->sent_size) != SG_FILES_OK)
