@@ -427,7 +427,7 @@ static const sg_app_desc_t BAD = {
 
 /* SDK 2: an App with a page of its own (like SOS Light and Tradecraft),
  * absent on a fresh device; a hidden one keeps running without its page */
-static const sg_hook_page_ops_t PAGE_OPS = { SG_APP_PAGE_GO_HOLD, NULL, NULL, NULL, NULL };
+static const sg_hook_page_ops_t PAGE_OPS = { SG_APP_PAGE_GO_HOLD, NULL, NULL, NULL, NULL, NULL };
 static const sg_hook_t PAGE_HOOKS[] = {
     { SG_HOOK_PAGE, "S_APP_PAGE", &PAGE_OPS, NULL },
     { SG_HOOK_WIPE, "S_APP_LOST_PAGE", &WIPE, &c_page },
