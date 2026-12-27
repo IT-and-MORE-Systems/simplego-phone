@@ -38,6 +38,7 @@ static const char *TAG = "P4_TOR";
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "sg_netleaks.h"
+#include "sg_storage.h"
 /* the archive's own check (exported, not in its public headers; the desk
  * board's netcount.c uses it the same way): a target Tor connected to */
 extern bool sgtor_service_is_tor_target(uint32_t ip_be, uint16_t port);
@@ -153,6 +154,11 @@ static volatile bool s_strict;
 #define MEM_RETRY_MS        3000
 typedef enum { NEED_K_COLD = 0, NEED_K_WARM, NEED_K_REFRESH, NEED_K_IDENTITY } need_kind_t;
 static volatile bool s_mem_blocked;     /* Tor waits for memory (BLOCKED, reason MEMORY) */
+/* Phone 38: Tor waits for the memory card. Its directory is on it; without
+ * one Tor would fetch all of it into the RAM at every start, which does not
+ * fit, and try that again and again. */
+static volatile bool s_card_wait;
+#define CARD_GONE_MS 2000               /* a card that only stumbled is back by then */
 static volatile bool s_need_cold;       /* stopped for a whole consensus: the next start needs NEED_COLD */
 /* the archive's requests of 64 KB or more since the start (measure only):
  * 64-128 K, 128-256 K, 256-512 K, 512 K-1 M, 1 M or more; the largest below
@@ -379,7 +385,7 @@ bool p4_tor_view(p4_tor_view_t *out)
 #endif
     if (!real_tor() || !s_strict) return false;
 #if P4_TOR_LINKED
-    if (((!s_region && !lab_noregion()) || s_mem_blocked) && !s_tor_started && !s_start_queued && !s_offline) {
+    if (((!s_region && !lab_noregion()) || s_mem_blocked || s_card_wait) && !s_tor_started && !s_start_queued && !s_offline) {
         /* Phone 19v: TOR_STRICT without a region (chosen while running in
          * DIRECT, no free 7 MiB block): Tor does not start before the next
          * boot; the start screen's existing "not enough memory" text.
@@ -391,6 +397,7 @@ bool p4_tor_view(p4_tor_view_t *out)
         out->pub.exit_path = SG_TOR_EXIT_OFF_BUILD;
         out->pub.tor_only = true;
         out->pub.eta_s = SG_TOR_ETA_UNKNOWN;
+        out->card = s_card_wait;
         return true;
     }
 #endif
@@ -1050,6 +1057,16 @@ static void ctl_task(void *arg)
                 return;
             }
         }
+        if (!sg_storage_sd_mounted()) {
+            if (!s_card_wait) ESP_LOGW(TAG, "Tor waits for the memory card");
+            s_card_wait = true;
+            mem_retry_arm(true);
+            s_start_queued = false;
+            xSemaphoreGive(s_ctl_mu);
+            vTaskDelete(NULL);
+            return;
+        }
+        s_card_wait = false;
         bool cold = !prov_get();
         /* Phone 19w: the memory first (the broker frees what nothing shows);
          * short: BLOCKED, reason MEMORY, and a new try every MEM_RETRY_MS */
@@ -1231,7 +1248,11 @@ static uint32_t s_mem_tries;
 static void mem_retry_cb(void *arg)
 {
     (void)arg;
-    if (!s_mem_blocked || s_tor_started || s_start_queued || s_offline || !s_strict) return;
+    if ((!s_mem_blocked && !s_card_wait) || s_tor_started || s_start_queued || s_offline || !s_strict) return;
+    if (s_card_wait) {
+        if (sg_storage_sd_mounted()) ctl(CTL_START);
+        return;
+    }
     bool cold = !prov_get() || s_need_cold || !dir_stored();
     bool met;
     if (!region_need(cold ? NEED_K_COLD : NEED_K_WARM, NULL, &met))
@@ -1275,9 +1296,21 @@ static void memwatch_task(void *arg)
     uint32_t gen = (uint32_t)(uintptr_t)arg;
     uint8_t last = 0xFF;
     int64_t blocked_t0 = 0;
+    int no_card = 0;
+    bool was_ready = false;
     while (gen == s_start_gen && s_tor_started) {
         sg_tor_status_public_v2_t p;
         simplego_tor_status_public_v2(&p);
+        /* once it is ready Tor has what it needs in the RAM */
+        was_ready |= p.phase == SG_TOR_PHASE_READY;
+        no_card = was_ready || sg_storage_sd_mounted() ? 0 : no_card + MEMWATCH_MS;
+        if (no_card >= CARD_GONE_MS) {
+            ESP_LOGW(TAG, "the memory card is gone during Tor's start: Tor stops and waits for it");
+            s_card_wait = true;
+            ctl(CTL_STOP);
+            mem_retry_arm(true);
+            break;
+        }
         /* Phone 19z5: Tor's own BLOCKED, reason MEMORY (the Phone's own admission has its retry) */
         if (p.phase == SG_TOR_PHASE_BLOCKED && p.blocked == SG_TOR_BLOCKED_MEMORY && !s_mem_blocked) {
             int64_t now = esp_timer_get_time();
@@ -1879,6 +1912,7 @@ void p4_tor_cancel(void)
 {
     s_offline = true;
     s_rebuild = REBUILD_NONE;
+    s_card_wait = false;
     s_mem_blocked = false;              /* Phone 19w: no new try while offline */
     mem_retry_arm(false);
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
@@ -1945,6 +1979,7 @@ void p4_tor_end(void)
     s_strict = false;
     s_offline = false;
     s_rebuild = REBUILD_NONE;
+    s_card_wait = false;
     s_mem_blocked = false;
     mem_retry_arm(false);
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE

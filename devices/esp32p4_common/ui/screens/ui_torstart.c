@@ -46,6 +46,7 @@
 #include "p4_tor.h"
 #include "simplego_core.h"
 #include "p4_files.h"
+#include "sg_storage.h"
 #include "p4_memwatch.h"
 #include "widgets/ui_statusbar.h"
 #include "ui_dock.h"
@@ -134,6 +135,7 @@ typedef struct {
 } step_t;
 
 #define PH_CLOCK_OK 0xFE
+#define PH_CARD     0xFD        /* Tor waits for the memory card */
 
 /* the screen's state outlives a rebuild (a language change) */
 static struct {
@@ -425,6 +427,10 @@ static step_t step_of(uint8_t ph, uint8_t blocked)
     case SG_TOR_PHASE_GUARDS_LOAD: s.h = S_TOR_H_LOAD; s.e = S_TOR_E_LOAD; break;
     case SG_TOR_PHASE_CLOCK: s.h = S_TOR_H_CLOCK; s.e = S_TOR_E_CLOCK; break;
     case PH_CLOCK_OK: s.h = S_TOR_H_CLOCK_OK; s.e = S_TOR_E_CLOCK_OK; break;
+    case PH_CARD:
+        s.h = sg_storage_card() == SG_SD_FAILED ? S_TOR_H_CARD_BAD : S_TOR_H_CARD;
+        s.e = sg_storage_card() == SG_SD_FAILED ? S_TOR_E_CARD_BAD : S_TOR_E_CARD;
+        break;
     case SG_TOR_PHASE_GUARDS_CONNECT: s.h = S_TOR_H_GUARDS; s.e = S_TOR_E_GUARDS; break;
     case SG_TOR_PHASE_DIR_STORED: s.h = S_TOR_H_DIR_STORED; s.e = S_TOR_E_DIR_STORED; break;
     case SG_TOR_PHASE_DIR_CONSENSUS: s.h = S_TOR_H_DIR_FETCH; s.e = S_TOR_E_DIR_FETCH; break;
@@ -606,7 +612,8 @@ static void frame(tor_ctx_t *c, int64_t now)
     float t = s_t.ov0 ? (float)(now - s_t.ov0) / 1e6f : 0;
     p4_tor_view_t v;
     bool have = p4_tor_view(&v);
-    if (have) phase_seen(v.pub.phase, v.pub.blocked);
+    if (have) phase_seen(v.card ? PH_CARD : v.pub.phase, v.pub.blocked);
+    if (have && v.card) s_t.last_step = now;    /* it waits for the card, not for the network */
 
     /* the steps: in, at least STEP_MIN_MS, out, the next in */
     float first_in = 1.7f;

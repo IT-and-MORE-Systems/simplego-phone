@@ -26,6 +26,7 @@
 #include "ui_chat_menu.h"
 #include "ui_msg_menu.h"
 #include "sg_files.h"
+#include "sg_storage.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -155,7 +156,8 @@ static void row_preview(int idx, const sg_chat_summary_t *s, bool have, char *ou
         break;
     }
     if (!have) {
-        snprintf(out, cap, "%s", ui_str(S_NO_MESSAGES));
+        /* without a card nobody knows (the status line says it) */
+        snprintf(out, cap, "%s", sg_storage_card() == SG_SD_OK ? ui_str(S_NO_MESSAGES) : "");
         return;
     }
     if (s->flags & HISTORY_FLAG_DELETED) {

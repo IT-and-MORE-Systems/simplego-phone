@@ -23,6 +23,7 @@
 #include "ui_dock.h"
 #include "ui_nav.h"
 #include "ui_main.h"
+#include "sg_storage.h"
 
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -83,6 +84,13 @@ static struct {
     step_t st;
     void (*tap)(void);
 } s_sticky;
+
+/* Phone 38: without a memory card the bar says so as long as it is so, also
+ * with the connection status switched off: messages wait meanwhile */
+static struct {
+    sg_sd_state_t state;            /* what st says */
+    step_t st;
+} s_card;
 
 /* the core's lines, written on its tasks, read on the LVGL task */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -190,7 +198,7 @@ static void row_paint(int i, const step_t *st)
 static bool placeable(void)
 {
     ui_go_mode_t m = ui_go_mode();
-    return ui_dock_status_bar() && (m == UI_GO_HOME || m == UI_GO_CHAT) && !ui_nav_held() &&
+    return (ui_dock_status_bar() || s_card.state != SG_SD_OK) && (m == UI_GO_HOME || m == UI_GO_CHAT) && !ui_nav_held() &&
            !ui_lock_covers() && !ui_app_page_full();
 }
 
@@ -252,10 +260,38 @@ static void take(const char *en, bool even_muted)
     fifo_push(&st);
 }
 
+/* the note that stays: the card's before Tor's */
+static const step_t *staying(void)
+{
+    return s_card.state != SG_SD_OK ? &s_card.st : s_sticky.on ? &s_sticky.st : NULL;
+}
+
+static void card_step(void)
+{
+    static ui_lang_t lang;
+    sg_sd_state_t now = sg_storage_card();
+    if (now == s_card.state && lang == ui_lang()) return;
+    s_card.state = now;
+    lang = ui_lang();
+    if (now == SG_SD_OK) return;
+    ui_status_step(now == SG_SD_NONE ? "No memory card. Messages wait." : "The memory card does not answer.",
+                   s_card.st.text, sizeof(s_card.st.text), &s_card.st.kind);
+    s_card.st.at = esp_timer_get_time();
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
     sb_t *s = &s_sb;
+    card_step();
+    /* a chat that opens while the bar stays up: its field moves up, too */
+    static int32_t lift;
+    int32_t now_lift = ui_statusbar_lift();
+    if (now_lift != lift) {
+        lift = now_lift;
+        ui_conv_status_bar_changed();
+    }
+    const step_t *stay = staying();
     /* the core's lines, in their order */
     for (;;) {
         char raw[RAW_MAX];
@@ -288,6 +324,7 @@ static void tick_cb(lv_timer_t *t)
         slide(false);
         return;
     }
+    if (!ui_dock_status_bar()) s->f_n = 0;      /* up only for the card's note */
     if (s->up) {
         if (s->f_n && age >= MIN_MS) {
             fifo_pop(&st);
@@ -296,19 +333,21 @@ static void tick_cb(lv_timer_t *t)
         }
         bool ends = s->now.kind == UI_STEP_DONE || s->now.kind == UI_STEP_INFO;
         bool stale = s->now.kind == UI_STEP_WORKING && ui_go_status() == UI_GO_ST_ONLINE && age >= STALE_MS;
-        if (!s->f_n && s_sticky.on && !(s->has && strcmp(s->now.text, s_sticky.st.text) == 0)) {
-            show(&s_sticky.st, true);       /* back to the note that stays */
+        if (!s->f_n && stay && !(s->has && strcmp(s->now.text, stay->text) == 0)) {
+            show(stay, true);               /* back to the note that stays */
             return;
         }
-        if (!s->f_n && !s_sticky.on && ((ends && age >= DONE_MS) || stale)) {
+        /* the card is back: its note goes */
+        bool over = !stay && strcmp(s->now.text, s_card.st.text) == 0;
+        if (!s->f_n && !stay && ((ends && age >= DONE_MS) || stale || over)) {
             s->has = false;
             slide(false);
         }
         return;
     }
     /* the bar is down */
-    if (!s->f_n && s_sticky.on) {
-        show(&s_sticky.st, false);
+    if (!s->f_n && stay) {
+        show(stay, false);
         slide(true);
         return;
     }

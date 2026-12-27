@@ -546,6 +546,7 @@ typedef enum {
     S_TOR_H_CIRCUIT, S_TOR_E_CIRCUIT, S_TOR_H_RELAY, S_TOR_E_RELAY, S_TOR_H_READY, S_TOR_E_READY,
     S_TOR_H_LOST, S_TOR_E_LOST, S_TOR_H_BLOCKED, S_TOR_E_BLK_CLOCK, S_TOR_E_BLK_DIR, S_TOR_E_BLK_GUARD,
     S_TOR_E_BLK_NONET, S_TOR_E_BLK_FAILED, S_TOR_E_BLK_MEMORY,
+    S_TOR_H_CARD, S_TOR_E_CARD, S_TOR_H_CARD_BAD, S_TOR_E_CARD_BAD,    /* Phone 38: Tor waits for the card */
     /* Phone 19d addendum 1: Cancel, the way out after 3 minutes, Tor again */
     S_TOR_CANCEL, S_TOR_KEEP, S_TOR_NETSET, S_TOR_START, S_TOR_START_SUB,
     /* Phone 19e: the security centre (P19e-1-SecHome, P19e-2-SecTor) */

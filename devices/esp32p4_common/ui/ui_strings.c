@@ -866,6 +866,10 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
     [S_TOR_E_BLK_NONET] = { "No network, although connected.", "Kein Netz, obwohl verbunden." },
     [S_TOR_E_BLK_FAILED] = { "Tor stopped with an error.", "Tor wurde mit einem Fehler beendet." },
     [S_TOR_E_BLK_MEMORY] = { "Not enough memory to start Tor.", "Zu wenig Speicher für den Start." },
+    [S_TOR_H_CARD]      = { "No memory card", "Keine Speicherkarte" },
+    [S_TOR_E_CARD]      = { "Tor starts as soon as it is there.", "Tor startet, sobald sie da ist." },
+    [S_TOR_H_CARD_BAD]  = { "Memory card", "Speicherkarte" },
+    [S_TOR_E_CARD_BAD]  = { "It does not answer. Tor waits for it.", "Sie antwortet nicht. Tor wartet auf sie." },
     [S_TOR_CANCEL]      = { "Cancel", "Abbrechen" },
     [S_TOR_KEEP]        = { "Keep trying", "Weiter versuchen" },
     [S_TOR_NETSET]      = { "Network settings", "Netzwerk-Einstellungen" },
@@ -1584,6 +1588,9 @@ static const struct {
     { "Mute off", "Stumm aus", UI_STEP_INFO },
     /* Phone 19d addendum 1: Cancel on the Tor start screen */
     { "Tor stopped: offline", "Tor angehalten: offline", UI_STEP_INFO },
+    /* Phone 38: they stay up as long as it is so (ui_statusbar.c, card_step) */
+    { "No memory card. Messages wait.", "Keine Speicherkarte. Nachrichten warten.", UI_STEP_PROBLEM },
+    { "The memory card does not answer.", "Die Speicherkarte antwortet nicht.", UI_STEP_PROBLEM },
     /* Phone 19e: a new Tor identity */
     { "New Tor identity ...", "Neue Tor-Identität …", UI_STEP_WORKING },
     { "Tor ready", "Tor bereit", UI_STEP_DONE },

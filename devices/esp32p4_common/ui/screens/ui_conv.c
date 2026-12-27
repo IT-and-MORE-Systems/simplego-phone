@@ -28,6 +28,7 @@
 #include "widgets/ui_rich.h"
 #include "widgets/ui_clip.h"
 #include "sg_files.h"
+#include "sg_storage.h"
 #include "ui_spring.h"
 #include "p4_memwatch.h"
 #include "p4_files.h"
@@ -1598,6 +1599,8 @@ static void render_batch(ui_page_t *p)
     conv_ctx_t *c = p->ctx;
     int n = smp_history_batch_count, k = 0;
     const history_message_t *m = smp_history_batch;
+    /* Phone 38: the card went while the chat is open: what it shows stays */
+    if (n <= 0 && c->rendered && sg_storage_card() != SG_SD_OK) return;
     if (c->rendered && m) {
         for (int i = seen_last(c, m, n) + 1; i < n; i++) {
             if (m[i].direction != HISTORY_DIR_SENT) k++;
@@ -1626,7 +1629,8 @@ static void render_rows(ui_page_t *p)
     int n_seen = 0;
     int known = c->rendered && m ? seen_last(c, m, n) : -1;
     if (!m || n <= 0) {
-        if (sg_contact_state(c->idx) == SG_CONTACT_READY) c->empty = info_line(c, ui_str(S_CHAT_EMPTY));
+        /* without a card nobody knows (the status line says it) */
+        if (sg_contact_state(c->idx) == SG_CONTACT_READY && sg_storage_card() == SG_SD_OK) c->empty = info_line(c, ui_str(S_CHAT_EMPTY));
     } else {
         /* the batch is in the order of arrival, oldest first. The times are
          * no order: a received message has the one it was sent at (Phone 38) */

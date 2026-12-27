@@ -31,6 +31,7 @@ typedef struct {
     int32_t remaining_s;            /* estimated seconds to ready, -1: no estimate */
     bool uncertain;                 /* Phone 19z5: Tor's estimate is rough (past its measured time or an early rate) */
     bool sim;                       /* from the test simulator */
+    bool card;                      /* Phone 38: Tor waits for the memory card */
 } p4_tor_view_t;
 
 /** Tor's start is running (TOR_STRICT, Tor linked or simulated) and has
