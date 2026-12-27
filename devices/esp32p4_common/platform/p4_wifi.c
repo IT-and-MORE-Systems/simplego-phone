@@ -612,6 +612,8 @@ esp_err_t p4_wifi_link_init(void)
 #define LINK_UP_MS          5000        /* from the bus to the C6's first word */
 static volatile bool s_wanted;          /* p4_wifi_start was called, and no stop since */
 
+static esp_err_t station_start(void);
+
 static void link_task(void *arg)
 {
     (void)arg;
@@ -628,8 +630,12 @@ static void link_task(void *arg)
     }
     ESP_LOGI(TAG, "the ESP32-C6 answers");
     read_cp_version_rpc();
+    /* s_link_task until it is done: a lock and an unlock meanwhile only say
+     * whether the Wi-Fi is wanted */
+    while (!s_wanted) vTaskDelay(pdMS_TO_TICKS(200));
+    station_start();
     s_link_task = false;
-    if (s_wanted) p4_wifi_start();
+    if (!s_wanted) p4_wifi_stop();
     vTaskDelete(NULL);
 }
 
@@ -660,7 +666,8 @@ static void watch_cb(void *arg)
     (void)arg;
     static int away;
     static uint32_t skip;
-    if (!s_link || !s_inited || !s_wanted || s_link_task || esp_timer_get_time() < WATCH_FROM_US ||
+    /* a C6 older than 2.6 never answers this question */
+    if (!s_link || !s_cp_ver_ok || !s_inited || !s_wanted || s_link_task || esp_timer_get_time() < WATCH_FROM_US ||
         smp_relay_link() == SG_RELAY_LINK_ONLINE) {
         away = 0;
         skip = 1;
@@ -676,9 +683,16 @@ esp_err_t p4_wifi_start(void)
     s_wanted = true;
     if (!s_link) {
         if (s_link_task) return ESP_OK;
+        s_link_task = true;
         s_link_task = xTaskCreate(link_task, "c6link", 6144, NULL, 2, NULL) == pdPASS;
         return s_link_task ? ESP_OK : ESP_ERR_NO_MEM;
     }
+    if (s_link_task && !s_inited) return ESP_OK;        /* link_task starts it */
+    return station_start();
+}
+
+static esp_err_t station_start(void)
+{
     if (s_inited) {
         /* after an unlock: the station is set up, it connects again */
         return esp_event_post(P4_WIFI_EVENT, EV_RESUME, NULL, 0, pdMS_TO_TICKS(1000));
