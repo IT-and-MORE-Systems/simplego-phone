@@ -151,8 +151,11 @@ A device fills an `sg_platform_t` and registers it before `simplego_core_init()`
 | Member | Default | A board where SD and display share a bus |
 |---|---|---|
 | `sd_mount`, `sd_unmount` | no card (no history) | SPI SD card at `/sdcard` on the display's bus |
+| `sd_state`, `sd_check` | the card stays as `sd_mount` said | - |
 | `storage_lock`, `storage_unlock` | no lock | the display's mutex |
 | `network_up` | always up | Wi-Fi has an IP address |
+
+A device with `sd_state` tells when its card is gone or does not answer. The core then drops what it knows of the card's files, asks again in pauses that grow (`sd_mount`), and reads everything anew when a card is back, without a restart (`state/sg_card.c`; [what is kept meanwhile](security/profiles-and-keys.md#without-a-card-phone-38)).
 
 Beyond the table: the device initialises NVS (the core's namespace is `simplego`), sets the clock (the core reads `time()`), brings the network up (the core opens TCP sockets through lwIP) and tells the entropy pool when its own radio starts (`smp_entropy_rf_starting/_started`; not on a chip without radio, such as the ESP32-P4). Task placement is Kconfig: `SIMPLEGO_CORE_NET_TASK_CORE`, `SIMPLEGO_CORE_NET_TASK_STACK_PSRAM`; the app logic runs on the task that calls `simplego_core_run()`, which needs an internal RAM stack (NVS writes).
 

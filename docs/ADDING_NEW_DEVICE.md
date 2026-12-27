@@ -70,6 +70,8 @@ Fill the table in `platform/`:
 static const sg_platform_t s_platform = {
     .sd_mount       = board_sd_mount,      /* FAT at SG_PLATFORM_SD_MOUNT_POINT */
     .sd_unmount     = board_sd_unmount,
+    .sd_state       = board_sd_state,      /* only if the board notices a card that goes */
+    .sd_check       = board_sd_check,
     .storage_lock   = board_bus_lock,      /* only if the SD card shares a bus */
     .storage_unlock = board_bus_unlock,
     .network_up     = board_network_up,    /* true once there is an IP address */

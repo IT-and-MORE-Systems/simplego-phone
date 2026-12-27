@@ -171,6 +171,7 @@ What the parts guarantee, and what follows from it:
 | The Vault's index `files.bin`, the long names `files.nam`, the ledger `files.led` | `files.old`, `files.nmt`, `files.ldt`: the same content, sealed again; it ends with the first 32 bytes of the file it replaces and counts while they stand there or the file does not open | the helper's last write |
 | A changed note | `notes.sav`: the note's id, the first 32 bytes of its file, the new content | the helper's last write |
 | A deleted note | record `vlt_del`: its id | the record `vlt_del` |
+| A file whose description is not complete yet | one sealed file per part; none is ever changed | the record `fwait`: which files wait, and how many parts of each are there |
 
 - **Order of a received message:** the chat line is stored, then the ratchet's step, then the receipt goes to the contact, then the message is acknowledged to the relay. The relay keeps a message until then and delivers it again after a cut. A line remembers the relay's message id (`I` in its record), so a message that comes again is not stored twice. What cannot be stored is not acknowledged; it is asked for again after a pause. What cannot be decrypted is acknowledged and shows a line in the chat.
 - **Order of an own message:** outbox, line in the chat (waiting), sent, line says sent or failed, out of the outbox. A message whose line the card does not take is not sent before it does.
@@ -180,6 +181,18 @@ What the parts guarantee, and what follows from it:
 - **No helper keeps a deleted text.** The records are deleted when the change is done; with `hr_XX` goes the only key of `chat_XX.jnl`, which is removed as well. `notes.sav` is overwritten and removed, the index's helpers get the new content too. NVS keeps the sealed bytes of a deleted record until it reuses the page.
 - **The keys do not change:** history records stay under the chat's key, records under `K_rec`, notes and index under `K_file`.
 - **An older firmware** reads all files and records of the new one: it ignores the records it does not know, reads the history (it drops the relay's id when it rewrites a line), and opens `files.bin`, or `files.old` when that one is damaged, as it always did. Only when the firmware is changed back between a power cut and the next start does it see the half state the new one would have finished.
+
+### Without a card (Phone 38)
+
+A card can be pulled, stop answering, or not be there at the start. The device goes on without it:
+
+- **Received messages stay at the relay**: what is not in the chat is not acknowledged. **Written messages wait** in the outbox (NVS) and are not sent before their line is in the chat.
+- The status line says "No memory card. Messages wait." or "The memory card does not answer.", also when the connection status is switched off.
+- On the Phone the card is asked every three seconds whether it answers, and once it does not, every file operation fails at once. It is set up again after 1, 2, 4, 8 and then every 10 seconds, without a restart. Then what waited arrives and goes out, in its order.
+- **Another card** is read as at a start with it. Everything the core had in RAM about the first card's files was dropped before, so nothing of it is written to the other one, and nothing that is on it is deleted. Messages that arrive meanwhile are on that card only. With the first card back, its chats, notes and files are there as they were.
+- **What is deleted while another card is in** does not come back with the first one: a cleared chat gets another salt (`hs_XX`), and a file with another salt is destroyed at the first look. A contact that is deleted meanwhile leaves its encrypted file on the card that was out, until its slot is used again.
+
+A step of the ratchet that a cut stopped (`rj_XX`) and that does not read at the next start stops only its own contact: it counts as "Cannot be read right now", its messages stay at the relay, and nothing of it is written over. The others go on.
 
 ## 8. Calculator, emergency calculation, erase
 
