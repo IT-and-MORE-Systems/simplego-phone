@@ -407,13 +407,13 @@ mkdir -p "$OUT/cut"
 rm -f "$OUT"/cut/*.o
 echo "$CUT_INC" > "$OUT/cut/inc.txt"          # cut/planted.sh builds single sources again
 for f in state/smp_storage state/smp_contact_store state/smp_home_relay state/smp_servers net/sg_transport_mode protocol/smp_presets \
-         protocol/smp_cmd state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store state/sg_cardfile \
+         protocol/smp_cmd state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store state/sg_cardfile state/sg_card state/sg_filewait \
          protocol/smp_ratchet protocol/smp_ratchet_sync protocol/smp_agent protocol/smp_chat \
          core/smp_chat_rx core/sg_info core/smp_msg_act core/smp_chat_local core/smp_own_msg \
          util/sg_name util/sg_ftype util/sg_meta util/sg_meta_mp4 util/sg_meta_zip util/sg_inflate util/sg_send \
          util/sg_seccode xftp/xftp_rx xftp/xftp_descr xftp/xftp_policy; do
     # whether a card is there is the test's to say
-    x=; [ "$f" = state/smp_storage ] && x=-Dsmp_storage_sd_available=smp_storage_sd_of_the_device
+    x=; [ "$f" = state/smp_storage ] && x="-Dsmp_storage_sd_available=smp_storage_sd_of_the_device -Dsmp_storage_sd_again=smp_storage_sd_again_of_the_device"
     # shellcheck disable=SC2086
     gcc -c -O1 -w $x -include "$HERE/cut/cut_port.h" $CUT_INC "$SC/$f.c" -o "$OUT/cut/$(basename "$f").o" &
 done

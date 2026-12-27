@@ -431,6 +431,67 @@ static void timed(void)
 
 /* ---- the chats' key ---- */
 
+/* a step of the ratchet that a cut stopped: its journal is there. When it
+ * does not read, only its contact waits */
+static void journal(void)
+{
+    static const char *const key = "rj_05";
+    int made = 0;
+    for (int f = 0; f < F_GONE; f++) {
+        world_new();
+        contact_t *o = &contacts_db.contacts[9];        /* another one, of whom nothing is wrong */
+        o->active = 1;
+        snprintf(o->name, sizeof(o->name), "Another");
+        contacts_db.num_contacts++;
+        save_contacts_to_nvs();
+        /* an answer: the post-quantum part moves, too, and both parts are one step */
+        user_text("a question");
+        app_settle();
+        peer_read();
+        W->on = 0;
+        world_base();
+        /* the power goes right after the write that decides over the step */
+        for (long k = 0; k < 60; k++) {
+            world_rollback();
+            world_boot();
+            peer_text("half", "stopped half way");
+            HE->steps = 0;
+            HE->at = k;
+            HE->mode = CUT_WHOLE;
+            HE->armed = true;
+            if (__builtin_setjmp(HE->jb) == 0) relay_pump();
+            HE->armed = false;
+            HE->mode = CUT_NONE;
+            if (env_has(key)) break;
+        }
+        if (!env_has(key)) continue;
+        made++;
+        fault((fault_t)f, key);
+        if (f == F_ALL) env_unread(RD_ALWAYS, key, false);      /* everything: contacts() */
+        world_boot();
+        const bool once = f == F_ONCE;          /* the second try reads */
+        bool there = contacts_db.contacts[9].active && !contact_unreadable(9);
+        CHECK(there && contact_unreadable(SLOT) == !once, "a ratchet's journal, %s: %s", FAULT[f],
+              once ? "its contact works" : "only its contact cannot be read");
+        user_text("typed meanwhile");
+        app_turn();
+        good();
+        CHECK(env_has(key) || once, "a ratchet's journal, %s: it stays", FAULT[f]);
+        world_boot();
+        relay_pump();
+        peer_text("after", "after it");
+        relay_pump();
+        user_text("typed after it");
+        app_settle();
+        peer_read();
+        snap_t s;
+        snap_take(&s);
+        CHECK(!contact_unreadable(SLOT) && !W->peer_bad && snap_find(&s, "half", 0) >= 0 && snap_find(&s, "after", 0) >= 0,
+              "a ratchet's journal, %s: at the next start both go on", FAULT[f]);
+    }
+    CHECK(made == F_GONE, "a ratchet's journal: %d kinds of faults were tried", made);
+}
+
 static void chat_key(void)
 {
     static const char *const K[] = { "hist_mk", "hist_mk2", "hs_05" };
@@ -495,6 +556,7 @@ int main(int argc, char **argv)
     relays();
     timed();
     chat_key();
+    journal();
     printf("%d ok, %d failed\n%s\n", T->ok, T->failed, T->failed ? "FAIL" : "PASS");
     return T->failed != 0;
 }

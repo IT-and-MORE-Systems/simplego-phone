@@ -18,6 +18,7 @@
 #include "sg_files.h"
 #include "smp_agent.h"
 #include "smp_chat_local.h"
+#include "sg_card.h"
 #include "smp_chat_rx.h"
 #include "smp_contact_hs.h"
 #include "smp_contacts.h"
@@ -340,8 +341,18 @@ void user_reads(void)
     cut_free(b);
 }
 
+/* smp_tasks.c, app_card() */
+static void app_card(void)
+{
+    if (card_tick(true) != CARD_BACK) return;
+    own_msg_lines();
+    outbox_connected();
+    if (W->q[W->qh].tries) W->q[W->qh].tries = 0;       /* the relay is asked again */
+}
+
 void app_turn(void)
 {
+    if (HE->tells) app_card();
     smp_history_process_pending();
     chat_local_process();
     contact_delete_pending();
@@ -400,7 +411,7 @@ void world_new(void)
     HE->rng = 12345;
     HE->now = 1798300000;
     HE->stopping = false;
-    HE->no_card = HE->card_gone = false;
+    HE->no_card = HE->card_gone = HE->tells = HE->lost = false;
     memset(HE->bad_sec, 0, sizeof(HE->bad_sec));
     env_format();
     world_boot();

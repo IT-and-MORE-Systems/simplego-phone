@@ -22,6 +22,7 @@
 #include "esp_err.h"
 #include "smp_storage.h"
 #include "sg_profile_keys.h"
+#include "core_platform.h"
 #include "nvs.h"
 #include "sg_crypto.h"
 
@@ -67,8 +68,21 @@ static uint8_t *sec(uint32_t s, bool make)
 }
 
 PARTITION VolToPart[FF_VOLUMES] = { { 0, 0 }, { 1, 0 } };
-DSTATUS ff_disk_status(BYTE d) { (void)d; return 0; }
-DSTATUS ff_disk_initialize(BYTE d) { (void)d; return 0; }
+DSTATUS ff_disk_status(BYTE d) { (void)d; return HE->lost && !HE->fresh ? STA_NOINIT : 0; }
+DSTATUS ff_disk_initialize(BYTE d)
+{
+    (void)d;
+    if (!HE->lost || HE->fresh) return 0;
+    if (!HE->may_init || HE->no_card || HE->card_gone) return STA_NOINIT;
+    HE->fresh = true;
+    return 0;
+}
+/* a transfer without a card: the device notices */
+static DRESULT no_answer(void)
+{
+    if (HE->tells) HE->lost = true;
+    return RES_ERROR;
+}
 static bool is_bad(uint32_t s)
 {
     for (int i = 0; i < 4; i++) if (HE->bad_sec[i] && HE->bad_sec[i] == s) return true;
@@ -77,7 +91,8 @@ static bool is_bad(uint32_t s)
 DRESULT ff_disk_read(BYTE d, BYTE *b, DWORD s, UINT n)
 {
     (void)d;
-    if (HE->no_card || HE->card_gone) return RES_ERROR;
+    if (HE->no_card || HE->card_gone) return no_answer();
+    if (HE->lost && !HE->fresh) return RES_NOTRDY;
     for (UINT i = 0; i < n; i++) {
         if (is_bad(s + i)) return RES_ERROR;
         const uint8_t *q = sec(s + i, false);
@@ -89,7 +104,8 @@ DRESULT ff_disk_read(BYTE d, BYTE *b, DWORD s, UINT n)
 DRESULT ff_disk_write(BYTE d, const BYTE *b, DWORD s, UINT n)
 {
     (void)d;
-    if (HE->no_card || HE->card_gone) return RES_ERROR;
+    if (HE->no_card || HE->card_gone) return no_answer();
+    if (HE->lost && !HE->fresh) return RES_NOTRDY;
     for (UINT i = 0; i < n; i++) if (is_bad(s + i)) return RES_ERROR;
     for (UINT i = 0; i < n; i++) {
         bool here;
@@ -209,13 +225,21 @@ void env_boot(void)
     heap_drop();
     statics_back();
     memset(fs(), 0, sizeof(FATFS));
+    HE->mounted = HE->fresh = HE->may_init = false;
+    HE->lost = HE->tells && (HE->no_card || HE->card_gone);
     if (HE->no_card || HE->card_gone) { HE->no_card = true; HE->card_gone = false; return; }
     FRESULT r = f_mount(fs(), "", 1);
     if (r != FR_OK) { printf("mount: %d\n", r); exit(3); }
+    HE->mounted = true;
 }
 
 void env_format(void)
 {
+    if (HE->pg2) {                  /* the other card is new, too */
+        for (uint32_t i = 0; i <= SECS / PG_SECS; i++) free(HE->pg2[i]);
+        free(HE->pg2);
+        HE->pg2 = NULL;
+    }
     HE->mode = CUT_NONE;
     HE->rec = false;
     HE->nundo = 0;
@@ -230,6 +254,32 @@ void env_format(void)
     env_boot();
     f_mkdir("/simplego");
     f_mkdir("/simplego/data");
+}
+
+void env_other_card(void)
+{
+    bool made = HE->pg2 != NULL;
+    if (!made) HE->pg2 = calloc(SECS / PG_SECS + 1, sizeof(uint8_t *));
+    uint8_t **pg = HE->pg;
+    HE->pg = HE->pg2;
+    HE->pg2 = pg;
+    if (made) return;
+    /* formatted elsewhere, behind the device's back */
+    bool lost = HE->lost, gone = HE->card_gone, none = HE->no_card;
+    HE->lost = HE->card_gone = HE->no_card = false;
+    static FATFS f;
+    static uint8_t wk[65536];
+    MKFS_PARM o = { FM_FAT32 | FM_SFD, 0, 0, 0, 65536 };
+    FIL x;
+    UINT n = 0;
+    if (f_mkfs("", &o, wk, sizeof(wk)) != FR_OK || f_mount(&f, "", 1) != FR_OK || f_mkdir("/simplego") != FR_OK ||
+        f_mkdir("/simplego/data") != FR_OK || f_open(&x, "/simplego/data/somebody.dat", FA_CREATE_ALWAYS | FA_WRITE) != FR_OK ||
+        f_write(&x, "somebody else's", 15, &n) != FR_OK || f_close(&x) != FR_OK) { printf("the other card\n"); exit(3); }
+    /* as it was: the device's volume, not valid any more */
+    memset(fs(), 0, sizeof(FATFS));
+    HE->mounted = false;
+    f_mount(NULL, "", 0);
+    HE->lost = lost; HE->card_gone = gone; HE->no_card = none;
 }
 
 void env_base(void)
@@ -485,11 +535,26 @@ bool env_damage(const char *key)
 bool env_has(const char *key) { return kv(key, false) != NULL; }
 
 /* smp_storage.c is the device's own; only the card is the test's */
-int sg_platform_sd_mount(void);
-void sg_platform_sd_unmount(void);
-int sg_platform_sd_mount(void) { return HE->no_card ? -1 : 0; }
+int sg_platform_sd_mount(void)
+{
+    if (!HE->tells) return HE->no_card ? -1 : 0;
+    if (!HE->lost) return 0;
+    if (HE->no_card || HE->card_gone) return -1;
+    HE->may_init = true;
+    FF_DIR d;
+    if (!HE->mounted) f_mount(fs(), "", 0);
+    bool ok = f_opendir(&d, "/") == FR_OK;
+    HE->may_init = HE->fresh = false;
+    if (ok) HE->mounted = true;
+    HE->lost = !ok;
+    return ok ? 0 : -1;
+}
 void sg_platform_sd_unmount(void) {}
-bool smp_storage_sd_available(void) { return !HE->no_card; }
+sg_sd_state_t sg_platform_sd_state(void) { return HE->tells && HE->lost ? SG_SD_NONE : SG_SD_OK; }
+void sg_platform_sd_check(void) { if (HE->tells && (HE->no_card || HE->card_gone)) HE->lost = true; }
+bool smp_storage_sd_available(void) { return !HE->no_card && !HE->lost; }
+/* the device's (smp_storage.c), with the test's word for the card */
+bool smp_storage_sd_again(void) { return sg_platform_sd_mount() == 0; }
 bool sg_platform_storage_lock(uint32_t ms) { (void)ms; return true; }
 void sg_platform_storage_unlock(void) {}
 

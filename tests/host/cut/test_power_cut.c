@@ -49,6 +49,7 @@
 #include "sg_xftp.h"
 #include "sg_crypto.h"
 #include "smp_storage.h"
+#include "sg_card.h"
 
 #define SECRET "SECRETTEXT"
 
@@ -355,6 +356,27 @@ static void file_msg(const char *id, const char *name)
              id, name, d);
     peer_say(j, 6000, 1, &id);
 }
+/* the same as an app sends it: the description behind the message, in two
+ * parts (Phone 38: a lock or a cut comes in between) */
+static void file_msg_parts(const char *id, const char *name)
+{
+    static char d[2000], j[3000], one[1000];
+    descr_json(d);
+    snprintf(j, sizeof(j), "{\"v\":\"1-16\",\"msgId\":\"%s\",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"file\",\"text\":\"\"},"
+             "\"file\":{\"fileName\":\"%s\",\"fileSize\":9000,\"fileDescr\":{\"fileDescrText\":\"\",\"fileDescrPartNo\":0,\"fileDescrComplete\":false}}}}",
+             id, name);
+    peer_say(j, 6000, 1, &id);
+    size_t half = strlen(d) / 2;
+    while (d[half - 1] == '\\') half--;          /* not inside an escaped line end */
+    memcpy(one, d, half);
+    one[half] = '\0';
+    for (int no = 1; no < 3; no++) {
+        snprintf(j, sizeof(j), "{\"v\":\"1-16\",\"event\":\"x.msg.file.descr\",\"params\":{\"msgId\":\"%s\",\"fileDescr\":"
+                 "{\"fileDescrText\":\"%s\",\"fileDescrPartNo\":%d,\"fileDescrComplete\":%s}}}", id, no == 1 ? one : d + half, no,
+                 no == 2 ? "true" : "false");
+        peer_say(j, 6000, 0, NULL);
+    }
+}
 static void file_bytes(uint8_t *b, uint8_t v) { for (int i = 0; i < 9000; i++) b[i] = (uint8_t)(v + i * 3); }
 
 static int download(const char *id, uint8_t v)
@@ -388,6 +410,7 @@ static uint32_t item_named(const char *name)
     return 0;
 }
 static void p_offer(int m) { (void)m; with_file("f0", "witness.txt", 1); file_msg("f1", "second.txt"); }
+static void p_offer_parts(int m) { (void)m; with_file("f0", "witness.txt", 1); file_msg_parts("f1", "second.txt"); }
 static void p_file(int m)
 {
     p_offer(m);
@@ -474,6 +497,7 @@ static const case_t CASES[] = {
     { "notec",   "a note changed",                 p_note,       op_note_change, OWN, NULL, v_note, SECRET, { 1 } },
     { "noted",   "a note deleted",                 p_note,       op_note_delete, OWN, NULL, v_note_del, SECRET, { 1 } },
     { "offer",   "a file is offered",              p_offer,      op_rx,          RX,  NULL, v_offer, NULL, { 1 } },
+    { "parts",   "its description in two parts",   p_offer_parts, op_rx,         RX,  NULL, v_offer, NULL, { 1 } },
     { "filein",  "a file into the Vault",          p_file,       op_file_in,     OWN, NULL, v_file, NULL, { 1 } },
     { "filemv",  "a file moved",                   p_file_there, op_file_move,   OWN, NULL, v_file_there, NULL, { 1 } },
     { "filenm",  "a file renamed",                 p_file_there, op_file_name,   OWN, NULL, v_file_there, NULL, { 1 } },
@@ -1119,6 +1143,250 @@ static void minutes(int n)
         HE->now += 20;
     }
 }
+/* ============================================================
+ * The card goes and comes back while the device runs, or another one
+ * comes (sg_card.c). Nothing starts anew in between.
+ * ============================================================ */
+
+/* the App Task's turns until a card is set up again, or this long */
+static void turns(int n)
+{
+    for (int i = 0; i < n; i++) {
+        for (int k = W->qh; k < W->qn; k++) if (W->q[k].tries >= 4) W->q[k].tries = 0;
+        relay_pump();
+        app_turn();
+        HE->now += 5;
+    }
+}
+static void pull(void) { HE->card_gone = true; }
+static void put_in(void) { HE->no_card = HE->card_gone = false; }
+static bool other_is_whole(void)
+{
+    char b[16] = "";
+    cut_file_t *f = cut_fopen("/sdcard/simplego/data/somebody.dat", "rb");
+    if (!f) return false;
+    bool ok = cut_fread(b, 1, 15, f) == 15 && memcmp(b, "somebody else's", 15) == 0;
+    cut_fclose(f);
+    return ok;
+}
+static int head_count(const snap_t *s, const char *head)
+{
+    int n = 0;
+    for (int i = 0; i < s->n; i++) n += strcmp(s->l[i].head, head) == 0;
+    return n;
+}
+/* the old lines, then these, each once, in this order; "" ends them */
+static void want_lines(char *why, size_t cap, const snap_t *s, bool old, const char *const *heads)
+{
+    if (why[0]) return;
+    if (!s->open) { snprintf(why, cap, "the chat does not open"); return; }
+    for (int k = 0; old && k < T->base.n; k++) {
+        if (find_line(s, &T->base.l[k], 0) < 0) { snprintf(why, cap, "an old message is gone or another one"); return; }
+    }
+    int at = -1;
+    for (; (*heads)[0]; heads++) {
+        int n = head_count(s, *heads), i = -1;
+        for (int k = 0; k < s->n; k++) if (strcmp(s->l[k].head, *heads) == 0) i = k;
+        if (n != 1) { snprintf(why, cap, "\"%s\" is there %d times", *heads, n); return; }
+        if (i < at) { snprintf(why, cap, "\"%s\" is not in its place", *heads); return; }
+        at = i;
+    }
+}
+static void whole(char *why, size_t cap)
+{
+    static fsck_t f;
+    env_fsck(&f);
+    if (!why[0] && (f.shared || f.freed || f.shorter)) snprintf(why, cap, "%.150s", f.what);
+}
+
+static int card_situations(void)
+{
+    static const case_t none = { "sit", "", p_text, op_rx, RX, NULL, NULL, NULL, { 9 } };
+    int fails = 0;
+    char names[120];
+    T->c = &none;
+    static const char *const both[] = { "came without a card", "" }, *const mine[] = { "written without a card", "and another", "" };
+
+    /* 0: pulled at rest, 1: a transfer notices first, 2: none at the start */
+    for (int how = 0; how < 3; how++) {
+        static const char *const H[] = { ", pulled at rest", ", pulled in use", ", none at the start" };
+        char why[160] = "";
+        world_new();
+        HE->tells = true;
+        old_chat(9);
+        p_file_there(1);
+        uint32_t id = 0;
+        sg_vault_write(&id, "A note", "its text");
+        snap_take(&T->base);
+        int out = W->on;
+        if (how < 2) pull();
+        else { HE->no_card = true; world_boot(); }
+        if (how == 0) turns(3);
+        peer_text("new", "came without a card");
+        user_text("written without a card");
+        user_text("and another");
+        turns(8);
+        if (W->on != out) snprintf(why, sizeof(why), "a message went out and is in no chat");
+        if (relay_empty()) snprintf(why, sizeof(why), "acknowledged without a card");
+        if (!why[0] && card_state() == SG_SD_OK) snprintf(why, sizeof(why), "the user is not told");
+        put_in();
+        turns(8);
+        app_settle();
+        snap_take(&T->s1);
+        if (!why[0] && card_state() != SG_SD_OK) snprintf(why, sizeof(why), "the card is not set up again");
+        want_lines(why, sizeof(why), &T->s1, true, both);
+        want_lines(why, sizeof(why), &T->s1, true, mine);
+        if (!why[0] && W->on != out + 2 + 1) snprintf(why, sizeof(why), "%d went out, not 3", W->on - out);
+        char ti[SG_NOTE_TITLE_MAX], tx[64];
+        if (!why[0]) files_check(why, sizeof(why), true, false);
+        if (!why[0] && sg_vault_read(id, ti, sizeof(ti), tx, sizeof(tx), NULL) != 0) snprintf(why, sizeof(why), "the note does not open");
+        world_boot();
+        snap_take(&T->s2);
+        if (!why[0] && T->s1.n != T->s2.n) snprintf(why, sizeof(why), "another chat after a restart");
+        whole(why, sizeof(why));
+        say("the card comes back", H[how], why, &fails);
+    }
+
+    /* it goes and comes many times while messages go both ways */
+    {
+        char why[160] = "", t[40];
+        world_new();
+        HE->tells = true;
+        old_chat(4);
+        snap_take(&T->base);
+        for (int i = 0; i < 12; i++) {
+            snprintf(names, sizeof(names), "r%d", i);
+            snprintf(t, sizeof(t), "round %d", i);
+            peer_text(names, t);
+            snprintf(t, sizeof(t), "answer %d", i);
+            if (i % 3 != 2) pull();
+            user_text(t);
+            turns(1 + i % 4);
+            put_in();
+            turns(1 + i % 5);
+        }
+        turns(8);
+        app_settle();
+        snap_take(&T->s1);
+        for (int i = 4; i < 12 && !why[0]; i++) {        /* the last 20 are loaded: these and their answers */
+            snprintf(t, sizeof(t), "round %d", i);
+            if (head_count(&T->s1, t) != 1) snprintf(why, sizeof(why), "\"%s\" is there %d times", t, head_count(&T->s1, t));
+            snprintf(t, sizeof(t), "answer %d", i);
+            if (head_count(&T->s1, t) != 1) snprintf(why, sizeof(why), "\"%s\" is there %d times", t, head_count(&T->s1, t));
+        }
+        if (!why[0] && T->s1.total != T->base.total + 24) snprintf(why, sizeof(why), "%u messages, not %u", T->s1.total, T->base.total + 24u);
+        whole(why, sizeof(why));
+        say("the card goes and comes again and again", "", why, &fails);
+    }
+
+    /* another card, then the first one again */
+    for (int older = 0; older < 2; older++) {
+        static const char *const first[] = { "on the first card", "" }, *const second[] = { "on the other card", "" },
+                          *const last[] = { "back again", "" };
+        char why[160] = "";
+        world_new();
+        HE->tells = true;
+        old_chat(9);
+        p_file_there(1);
+        uint32_t id = 0;
+        sg_vault_write(&id, "A note", "its text");
+        snap_take(&T->base);
+        peer_text("a", "on the first card");
+        turns(2);
+        pull();
+        env_other_card();
+        if (older) turns(3);                /* noticed before the other one is in; else it is only another one */
+        put_in();
+        if (!older) HE->lost = true;        /* the transfer that failed in between */
+        turns(6);
+        peer_text("b", "on the other card");
+        turns(3);
+        user_text("own on the other card");
+        turns(3);
+        app_settle();
+        snap_take(&T->s1);
+        if (!T->s1.open || T->s1.n != 2) snprintf(why, sizeof(why), "%d messages on the other card, not 2", T->s1.n);
+        want_lines(why, sizeof(why), &T->s1, false, second);
+        if (!why[0] && !other_is_whole()) snprintf(why, sizeof(why), "what was on the other card is gone");
+        if (!why[0] && env_scan("on the first card", names, sizeof(names)) > 0) snprintf(why, sizeof(why), "a text of the first card is on it");
+        sg_files_node_t *f = cut_calloc(64, sizeof(*f));
+        if (!why[0] && sg_files_recent(f, 64) != 0) snprintf(why, sizeof(why), "the Vault lists files of the first card");
+        if (!why[0] && sg_files_list(SG_AREA_NOTES, 0, f, 64) != 0) snprintf(why, sizeof(why), "the Vault lists notes of the first card");
+        cut_free(f);
+        whole(why, sizeof(why));
+        pull();
+        env_other_card();
+        turns(3);
+        put_in();
+        turns(6);
+        peer_text("c", "back again");
+        turns(3);
+        snap_take(&T->s2);
+        want_lines(why, sizeof(why), &T->s2, true, first);
+        want_lines(why, sizeof(why), &T->s2, true, last);
+        if (!why[0]) files_check(why, sizeof(why), true, false);
+        char ti[SG_NOTE_TITLE_MAX], tx[64];
+        if (!why[0] && sg_vault_read(id, ti, sizeof(ti), tx, sizeof(tx), NULL) != 0) snprintf(why, sizeof(why), "the note does not open");
+        whole(why, sizeof(why));
+        say("another card, and the first one again", older ? "" : ", at once", why, &fails);
+    }
+
+    /* what was deleted while another card was in must not come back */
+    {
+        char why[160] = "";
+        world_new();
+        HE->tells = true;
+        old_chat(9);
+        pull();
+        env_other_card();
+        turns(3);
+        put_in();
+        turns(4);
+        op_clear();
+        turns(4);
+        pull();
+        env_other_card();
+        turns(3);
+        put_in();
+        turns(6);
+        snap_take(&T->s1);
+        if (T->s1.n) snprintf(why, sizeof(why), "%d messages are there again", T->s1.n);
+        else if (env_scan(SECRET, names, sizeof(names)) > 0) snprintf(why, sizeof(why), "a text is still in %s", names);
+        peer_text("new", "a new message");
+        turns(3);
+        snap_take(&T->s1);
+        if (!why[0] && T->s1.n != 1) snprintf(why, sizeof(why), "the chat takes no message");
+        say("cleared while another card was in", "", why, &fails);
+    }
+
+    /* a lock or a restart between a file and its description, and the card
+     * that held the first part comes back only later */
+    for (int how = 0; how < 2; how++) {
+        char why[160] = "";
+        world_new();
+        HE->tells = true;
+        old_chat(2);
+        with_file("f0", "witness.txt", 1);
+        file_msg_parts("f1", "second.txt");
+        int all = W->qn;
+        W->qn = 1;
+        relay_pump();
+        if (how) pull(); else world_boot();
+        W->qn = 2;
+        turns(4);
+        put_in();
+        turns(4);
+        W->qn = all;
+        world_boot();
+        turns(4);
+        if (!relay_empty()) snprintf(why, sizeof(why), "the relay keeps a message");
+        else files_check(why, sizeof(why), false, true);
+        if (!why[0] && env_has("fwait")) snprintf(why, sizeof(why), "it still counts as waiting");
+        say("a file's description comes after a restart", how ? ", without a card" : "", why, &fails);
+    }
+    return fails;
+}
+
 static int line_at(const snap_t *s, const char *head)
 {
     for (int i = 0; i < s->n; i++) if (strcmp(s->l[i].head, head) == 0) return i;
@@ -1599,7 +1867,7 @@ int main(int argc, char **argv)
         else if (strncmp(argv[i], "-g", 2) == 0) groups = atoi(argv[i] + 2);
         else { named++; sit |= strcmp(argv[i], "situations") == 0; older |= strncmp(argv[i], "older", 5) == 0; if (strncmp(argv[i], "older", 5) == 0 && argv[i][5]) only = atoi(argv[i] + 5); }
     }
-    if (sit || (!named && (groups & 1))) fails += situations() + own_situations() + lasting_situations() + vault_situations();
+    if (sit || (!named && (groups & 1))) fails += situations() + own_situations() + lasting_situations() + vault_situations() + card_situations();
     if (older || (!named && (groups & 1))) fails += older_situations(only);
     if (groups & 1) printf("%-32s %-15s %6s %6s | %5s %5s %5s %5s %5s %5s %5s %5s %5s\n", "", "", "writes", "runs", "1", "2", "3", "4", "5", "6", "7", "8", "S");
     for (int k = 0; k < NCASES; k++) {

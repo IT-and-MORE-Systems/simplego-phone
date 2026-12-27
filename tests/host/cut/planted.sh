@@ -30,7 +30,7 @@ planted()
         echo "$n: the place was not found in $src.c" > "$d/res"
         return
     fi
-    x=; [ "$b" = smp_storage ] && x=-Dsmp_storage_sd_available=smp_storage_sd_of_the_device
+    x=; [ "$b" = smp_storage ] && x="-Dsmp_storage_sd_available=smp_storage_sd_of_the_device -Dsmp_storage_sd_again=smp_storage_sd_again_of_the_device"
     main=test_power_cut; [ "$rule" = read ] && main=test_unreadable
     # shellcheck disable=SC2046
     if ! gcc -c -O1 -w $x -include "$HERE/cut/cut_port.h" $(cat "$OUT/cut/inc.txt") "$d/$b.c" -o "$d/$b.o" 2> "$d/log"; then
@@ -110,6 +110,17 @@ planted "waiting messages go with a contact that does not read" 5 status -g16 co
     's/^    if (contact_unreadable(slot)) return -1;//' &
 planted "a waiting message that does not read is dropped" 5 status -g16 state/smp_outbox \
     's/^    if (err != ESP_OK \&\& err != ESP_ERR_NVS_NOT_FOUND \&\& err != ESP_ERR_INVALID_SIZE.*/    if (false) {/' &
+wait
+
+# the card goes and comes back while the device runs
+planted "what was known of the first card is written to the next" line situations -g0 state/sg_card \
+    's/^        smp_history_card_gone();/        ;/' &
+planted "the Vault of the first card stays open" line situations -g0 state/sg_card \
+    's/^        sg_files_close();/        ;/' &
+planted "a cleared chat is back with its card" line situations -g0 state/smp_history \
+    's/^        smp_storage_save_blob_sync(key, salt, sizeof(salt)) != ESP_OK) ok = false;/        smp_storage_delete(key) != ESP_OK) ok = false;/' &
+planted "a part of a description is not kept" 6 parts -g1 state/sg_filewait \
+    's/^    if (len > PART_MAX/    if (true || len > PART_MAX/' &
 wait
 
 fails=0

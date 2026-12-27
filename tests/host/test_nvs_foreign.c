@@ -51,9 +51,11 @@ int sg_hkdf_sha256(const uint8_t *salt, size_t sl, const uint8_t *ikm, size_t il
 void sg_memzero(void *p, size_t n) { sodium_memzero(p, n); }
 int sg_platform_sd_mount(void) { return -1; }
 void sg_platform_sd_unmount(void) {}
+sg_sd_state_t sg_platform_sd_state(void) { return SG_SD_NONE; }
 bool sg_platform_storage_lock(uint32_t t) { (void)t; return false; }
 void sg_platform_storage_unlock(void) {}
 int sg_vault_own_files(char (*o)[13], int c) { (void)o; (void)c; return 0; }
+int sg_filewait_own_files(char (*o)[13], int c) { (void)o; (void)c; return 0; }
 void esp_fill_random(void *b, size_t n) { randombytes_buf(b, n); }
 
 uint32_t esp_rom_crc32_le(uint32_t crc, uint8_t const *b, uint32_t n)

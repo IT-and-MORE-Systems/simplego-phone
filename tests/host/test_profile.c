@@ -205,6 +205,7 @@ bool storage_has_display_name(void) { return true; }
 bool sg_platform_storage_lock(uint32_t t) { (void)t; return false; }
 void sg_platform_storage_unlock(void) { }
 int sg_vault_own_files(char (*o)[13], int c) { (void)o; (void)c; return 0; }
+int sg_filewait_own_files(char (*o)[13], int c) { (void)o; (void)c; return 0; }
 
 /* the device off and on: the RAM is gone, flash and NVS stay, and with
  * keep_faults what does not answer */

@@ -49,12 +49,15 @@ typedef struct {
     bool armed;                     /* a cut may jump */
     void *jb[5];
     /* the disk: 64 KB pages, made at the first write */
-    uint8_t **pg;
+    uint8_t **pg, **pg2;            /* pg2: of the other card (env_other_card) */
     struct { uint32_t s; uint8_t old[512]; } *undo;
     size_t nundo, cundo;
     bool rec;
     bool no_card;                   /* none is mounted */
     bool card_gone;                 /* it was mounted and does not answer any more */
+    bool tells;                     /* the device says so (sg_platform_t.sd_state) and mounts it again */
+    bool lost, may_init;            /* tells: as devices/esp32p4_common/platform/p4_sd.c */
+    bool fresh, mounted;
     uint32_t bad_sec[4];            /* sectors that give an error, 0: none */
     /* the records */
     kv_t kv[KV_MAX], kv0[KV_MAX];
@@ -101,5 +104,8 @@ bool env_damage(const char *key);
 bool env_has(const char *key);
 void env_bad_sector(const char *name83, uint32_t off, int which);
 int env_list(char (*out)[13], int cap);
+/* the card is pulled and the other one of two put in; the second one is made
+ * at the first call, with somebody else's file on it */
+void env_other_card(void);
 
 #endif
