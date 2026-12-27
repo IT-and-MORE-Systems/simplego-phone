@@ -227,6 +227,18 @@ static bool scan_msg(const history_message_t *m, void *ctx)
     return timed_note(s_scan, m->msg_id, m->ttl, m->delete_at) != TIMED_NOT_STORED;
 }
 
+void timed_card_back(void)
+{
+    /* a message whose time was up while this card was out is not in the list
+     * any more: the chats are looked through again */
+    uint8_t at = 0;
+    if (!load() || smp_storage_save_blob_sync(SCAN_KEY, &at, 1) != ESP_OK) return;
+    s_scan = 0;
+    s_scan_failed = 0;
+    s_scan_next_us = 0;
+    memset(&s_walk, 0, sizeof(s_walk));
+}
+
 void timed_scan(void)
 {
     if (!load() || s_scan < 0 || esp_timer_get_time() < s_scan_next_us) return;

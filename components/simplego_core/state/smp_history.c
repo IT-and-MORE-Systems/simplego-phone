@@ -50,6 +50,7 @@
  */
 
 #include "smp_history.h"
+#include "smp_timed.h"
 #include "smp_storage.h"       // NVS blobs, smp_storage_sd_available()
 #include "sg_cardfile.h"       // Phone 38: files that survive a power cut
 #include "sg_profile_keys.h"   // Phone 15: keyed file names of the open profile
@@ -116,6 +117,7 @@ typedef struct {
     uint16_t rx_no;
 } hist_slot_t;
 static hist_slot_t *s_slot[HISTORY_MAX_SLOTS];
+static bool s_card_went;        /* in this run: the card in the device may be another one (Phone 38) */
 
 /* A chat that is being cleared: nothing goes in or out until it is */
 static bool s_on_hold[HISTORY_MAX_SLOTS];
@@ -326,6 +328,8 @@ static bool history_files_gone(uint8_t slot)
     if (ok) failed[slot] = 0;
     else if (failed[slot] < 2) failed[slot]++;
     redo_key(slot, key, sizeof(key));
+    if (smp_storage_exists(key) && smp_storage_delete(key) != ESP_OK) ok = false;
+    snprintf(key, sizeof(key), "hp_%02x", slot);        /* park_key */
     if (smp_storage_exists(key) && smp_storage_delete(key) != ESP_OK) ok = false;
     if (s_slot[slot]) memset(s_slot[slot], 0, sizeof(*s_slot[slot]));
     return ok;
@@ -1214,45 +1218,97 @@ static bool redo_move(uint8_t slot, const redo_t *old, const uint8_t *body, uint
 }
 
 /* After a start: a change that a cut or an error left on record */
+/* What is to be done with the change in b (n bytes of a record). *here
+ * false: it is not for the file on this card. *ok false: the card or the
+ * memory do not say now. */
+static redo_do_t redo_judge(uint8_t slot, const uint8_t *b, size_t n, uint32_t *size, uint32_t *behind, bool *ok, bool *here)
+{
+    const redo_t *r = (const redo_t *)b;
+    char path[PATH_LEN];
+    *here = false;
+    hist_path(slot, "bin", path);
+    int there = sg_cardfile_is(path, size);
+    if (there < 0) *ok = false;
+    if (there != 1 || *size < r->off) return REDO_DROP;     /* another card, perhaps since before the start */
+    *here = !s_card_went;
+    if (r->kind == REDO_FILE) {
+        uint32_t js = 0;
+        hist_path(slot, "jnl", path);
+        int jt = sg_cardfile_is(path, &js);
+        if (jt < 0) *ok = false;
+        if (jt != 1 || js < r->len) return REDO_DROP;       /* longer: redo_move was interrupted */
+    }
+    /* meant for this file, not for one of another contact */
+    history_header_t h;
+    hist_path(slot, "bin", path);
+    FILE *f = fopen(path, "rb");
+    if (!f) *ok = false;
+    bool same = f && header_read(f, &h) && sodium_memcmp(h.salt, r->salt, HISTORY_SALT_LEN) == 0;
+    if (f) fclose(f);
+    if (!same) {
+        *here = true;           /* the chat was cleared: it is for nothing any more */
+        return REDO_DROP;
+    }
+    redo_do_t what = redo_fits(slot, r, b + sizeof(*r), *size, behind, ok);
+    *here |= what != REDO_DROP;
+    return what;
+}
+
+static bool redo_valid(const uint8_t *b, size_t n)
+{
+    const redo_t *r = (const redo_t *)b;
+    return n >= sizeof(*r) && r->magic == REDO_MAGIC &&
+           (r->kind == REDO_FILE ? n == sizeof(*r) : r->kind == REDO_INLINE && n == sizeof(*r) + r->len);
+}
+
+/* A change that was stopped when its card went, and another card came: it
+ * waits as "hp_XX" for the file it is for, which may be half changed. */
+static void park_key(uint8_t slot, char *key, size_t cap) { snprintf(key, cap, "hp_%02x", slot); }
+
+/* true: it is the change to be finished again (as "hr_XX") */
+static bool redo_unpark(uint8_t slot, uint8_t *b, size_t cap)
+{
+    char key[16], to[16];
+    size_t n = 0;
+    park_key(slot, key, sizeof(key));
+    if (!smp_storage_exists(key) || smp_storage_load_blob(key, b, cap, &n) != ESP_OK || !redo_valid(b, n)) return false;
+    uint32_t size = 0, behind = 0;
+    bool ok = true, here = false;
+    if (redo_judge(slot, b, n, &size, &behind, &ok, &here) == REDO_DROP || !ok) return false;
+    redo_key(slot, to, sizeof(to));
+    return smp_storage_save_blob_sync(to, b, n) == ESP_OK && smp_storage_delete(key) == ESP_OK;
+}
+
 static bool redo_finish(uint8_t slot)
 {
-    char key[16], path[PATH_LEN];
+    char key[16];
     redo_key(slot, key, sizeof(key));
-    if (!smp_storage_exists(key)) return true;
+    bool stopped = smp_storage_exists(key);
+    if (!stopped) {
+        char park[16];
+        park_key(slot, park, sizeof(park));
+        if (!smp_storage_exists(park)) return true;
+    }
     size_t cap = sizeof(redo_t) + REDO_INLINE_MAX, n = 0;
     uint8_t *b = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!b) return false;
+    if (!stopped && !redo_unpark(slot, b, cap)) {
+        sodium_memzero(b, cap);
+        heap_caps_free(b);
+        return true;
+    }
     esp_err_t err = smp_storage_load_blob(key, b, cap, &n);
     const redo_t *r = (const redo_t *)b;
     bool ok = true;
     if (err != ESP_OK && err != ESP_ERR_INVALID_SIZE && err != ESP_ERR_INVALID_CRC) {
         ok = false;             /* not read now: asked again */
+    } else if (err != ESP_OK || !redo_valid(b, n)) {
+        ok = redo_done(slot, err == ESP_OK && n >= sizeof(*r) ? r->kind : 0);
     } else {
-        bool use = err == ESP_OK && n >= sizeof(*r) && r->magic == REDO_MAGIC &&
-                   (r->kind == REDO_FILE ? n == sizeof(*r) : r->kind == REDO_INLINE && n == sizeof(*r) + r->len);
-        uint32_t size = 0, js = 0;
-        hist_path(slot, "bin", path);
-        int there = sg_cardfile_is(path, &size);
-        if (there < 0) ok = false;
-        use = use && there == 1 && size >= r->off;
-        if (ok && use && r->kind == REDO_FILE) {
-            char jp[PATH_LEN];
-            hist_path(slot, "jnl", jp);
-            int jt = sg_cardfile_is(jp, &js);
-            if (jt < 0) ok = false;
-            use = jt == 1 && js >= r->len;      /* longer: redo_move was interrupted */
-        }
-        if (ok && use) {
-            /* meant for this file, not for one of another contact */
-            history_header_t h;
-            FILE *f = fopen(path, "rb");
-            ok = f != NULL;
-            use = f && header_read(f, &h) && sodium_memcmp(h.salt, r->salt, HISTORY_SALT_LEN) == 0;
-            if (f) fclose(f);
-        }
-        uint32_t behind = 0;
-        redo_do_t what = ok && use ? redo_fits(slot, r, b + sizeof(*r), size, &behind, &ok) : REDO_DROP;
-        if (ok && use && what == REDO_DROP) ESP_LOGW(TAG, "Slot %u: an older firmware went on, an old change is dropped", slot);
+        uint32_t size = 0, behind = 0;
+        bool here = false;
+        redo_do_t what = redo_judge(slot, b, n, &size, &behind, &ok, &here);
+        if (ok && what == REDO_DROP && here) ESP_LOGW(TAG, "Slot %u: an older firmware went on, an old change is dropped", slot);
         if (ok && what == REDO_APPLY) {
             ok = redo_apply(slot, r, b + sizeof(*r));
             if (ok) ESP_LOGW(TAG, "Slot %u: an interrupted change of a message was finished", slot);
@@ -1260,8 +1316,13 @@ static bool redo_finish(uint8_t slot)
         if (ok && what == REDO_MOVE) {
             ok = redo_move(slot, r, b + sizeof(*r), behind, size);
             if (ok) ESP_LOGW(TAG, "Slot %u: an interrupted change was finished before what an older firmware appended", slot);
+        } else if (ok && what == REDO_DROP && !here) {
+            char park[16];
+            park_key(slot, park, sizeof(park));
+            ESP_LOGW(TAG, "Slot %u: an interrupted change waits for the card it is for", slot);
+            ok = smp_storage_save_blob_sync(park, b, n) == ESP_OK && redo_done(slot, 0);
         } else if (ok) {
-            ok = redo_done(slot, n >= sizeof(*r) ? r->kind : 0);
+            ok = redo_done(slot, r->kind);
         }
     }
     sodium_memzero(b, cap);
@@ -1711,6 +1772,7 @@ static void rescue_if_due(uint8_t slot)
 
 void smp_history_card_gone(void)
 {
+    s_card_went = true;
     if (!sd_lock()) return;
     for (int i = 0; i < HISTORY_MAX_SLOTS; i++) {
         if (s_slot[i]) memset(s_slot[i], 0, sizeof(*s_slot[i]));
@@ -1718,6 +1780,8 @@ void smp_history_card_gone(void)
     memset(s_bad, 0, sizeof(s_bad));    /* it was the card, not one chat's file */
     sd_unlock();
 }
+
+bool smp_history_card_went(void) { return s_card_went; }
 
 void smp_history_card_back(void)
 {
@@ -1729,6 +1793,7 @@ void smp_history_card_back(void)
     }
     /* what a start does before the chat list shows */
     sg_timed_boot_run();
+    timed_card_back();
     smp_history_summaries_reload();
 }
 

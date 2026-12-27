@@ -230,6 +230,9 @@ void smp_history_card_gone(void);
 /** A card is there again, perhaps another one: the chats are read anew. */
 void smp_history_card_back(void);
 
+/** The card went in this run: the one in the device may be another one. */
+bool smp_history_card_went(void);
+
 /**
  * A contact was created in this slot. Safe from any task (no I/O): the
  * App Task then gives the contact a fresh salt and removes any history

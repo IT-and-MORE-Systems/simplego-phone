@@ -52,6 +52,10 @@ void timed_read(int slot, int64_t now);
  *  knew goes). Returns how many went. gone may be NULL. */
 int timed_run(int64_t now, timed_gone_fn gone);
 
+/** Phone 38: a card is there again (App Task): messages with a timer on it are
+ *  looked for (timed_scan). */
+void timed_card_back(void);
+
 /** The earliest deleteAt of a started timer, 0 if none. */
 int64_t timed_next(void);
 
