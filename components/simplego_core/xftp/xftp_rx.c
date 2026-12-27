@@ -252,7 +252,7 @@ static bool waiting_back(int contact, const char *msg_id)
     if (!msg_id_ok(msg_id) || sg_xftp_rx_find(contact, msg_id) >= 0) return true;
     int n = sg_filewait_parts(contact, msg_id);
     if (!n) return true;
-    if (!smp_storage_sd_available()) return false;
+    if (n < 0 || !smp_storage_sd_available()) return false;
     sg_files_chat_t c;
     if (sg_files_chat_get(contact, msg_id, &c) == SG_FILES_OK) {
         sg_filewait_done(contact, msg_id);      /* offered already; a cut came between the two */
@@ -262,12 +262,12 @@ static bool waiting_back(int contact, const char *msg_id)
     if (!f) return false;
     f->part_no = -1;
     f->keep_text = true;
-    bool ok = true;
-    for (int no = 0; ok && no < n; no++) {
+    int got = 1;
+    for (int no = 0; got == 1 && no < n; no++) {
         char *text = NULL;
         size_t len = 0, pl = 0;
         uint8_t *p = NULL;
-        ok = sg_filewait_load(contact, msg_id, no, &text, &len, &f->info, &p, &pl);
+        got = sg_filewait_load(contact, msg_id, no, &text, &len, &f->info, &p, &pl);
         if (p && no == 0 && (f->preview = xftp_alloc(pl)) != NULL) {
             memcpy(f->preview, p, pl);
             f->preview_cap = f->preview_len = pl;
@@ -276,16 +276,16 @@ static bool waiting_back(int contact, const char *msg_id)
         }
         if (p) sodium_memzero(p, pl);
         free(p);
-        if (ok) add_part(f, text, no, false);
+        if (got == 1) add_part(f, text, no, false);
         if (text) sodium_memzero(text, len);
         free(text);
     }
-    if (!ok || f->info.state != SG_XFTP_RX_WAITING) {
-        RLOGW("what came of a file's description does not read any more");
+    if (got != 1 || f->info.state != SG_XFTP_RX_WAITING) {
+        RLOGW("what came of a file's description %s", got < 0 ? "does not read now" : "is not on this card");
         xftp_free(f->preview, f->preview_cap);
         xftp_free(f->descr, f->descr_cap);
         xftp_free(f, sizeof(*f));
-        return smp_storage_sd_available();
+        return false;                   /* tried again a few times: the card may be back by then */
     }
     f->info.contact = contact;
     memcpy(f->info.msg_id, msg_id, strlen(msg_id) + 1);
@@ -351,12 +351,29 @@ static bool waiting_keep(int contact, const char *msg_id)
 }
 #endif
 
+void xftp_rx_waiting_drop(int contact)
+{
+    rx_lock();
+    for (int i = 0; i < SG_XFTP_RX_MAX; i++) {
+        if (s_rx[i] && s_rx[i]->info.contact == contact && s_rx[i]->info.state == SG_XFTP_RX_WAITING) file_free(i);
+    }
+    rx_unlock();
+#if CONFIG_SIMPLEGO_FILES
+    sg_filewait_done(contact, NULL);
+#endif
+}
+
 int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
 {
     if (!ev || contact < 0) return -1;
     int h = -1;
 #if CONFIG_SIMPLEGO_FILES
-    if (ev->type == CHAT_EV_FILE_DESCR && !waiting_back(contact, ev->ref_id)) return XFTP_RX_KEEP;
+    if (ev->type == CHAT_EV_FILE_DESCR && !waiting_back(contact, ev->ref_id)) {
+        /* not for ever: what comes behind this message must get through */
+        static uint8_t tries;
+        if (!smp_storage_sd_available() || ++tries < LATE_MAX) return XFTP_RX_KEEP;
+        tries = 0;
+    }
     if (ev->type == CHAT_EV_FILE_CANCEL && ev->ref_id) sg_filewait_done(contact, ev->ref_id);
 #endif
     rx_lock();

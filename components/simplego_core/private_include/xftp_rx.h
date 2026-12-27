@@ -35,6 +35,10 @@ extern "C" {
 #define XFTP_RX_KEEP  (-2)
 int xftp_rx_on_chat_event(int contact, const chat_event_t *ev);
 
+/* Files of the contact whose description is not complete: forgotten (its chat
+ * is cleared, or it is deleted). */
+void xftp_rx_waiting_drop(int contact);
+
 /* The parsed description of a READY file (valid while the file stays). */
 const xftp_descr_t *xftp_rx_descr(int handle);
 /* A copy of the file's servers (public data): their number, at most cap */

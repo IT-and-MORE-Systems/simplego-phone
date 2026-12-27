@@ -23,7 +23,7 @@
 #include "sodium.h"
 #include "nvs.h"            // ESP_ERR_NVS_NOT_FOUND
 #include "reply_queue.h"
-#include "sg_filewait.h"
+#include "xftp_rx.h"
 #include "smp_storage.h"
 #include "smp_ratchet.h"
 #include "smp_outbox.h"
@@ -341,9 +341,7 @@ void contact_delete_local_state(int idx)
     if (idx < 0 || idx >= MAX_CONTACTS) return;
     chat_local_forget(idx);             // Phone 38: a clearing that is not finished
     timed_slot_gone(idx);
-#if CONFIG_SIMPLEGO_FILES
-    sg_filewait_done(idx, NULL);
-#endif
+    xftp_rx_waiting_drop(idx);
 
     char nkey[16];
     snprintf(nkey, sizeof(nkey), "rat_%02u", (unsigned)idx);

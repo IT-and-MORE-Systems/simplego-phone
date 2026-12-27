@@ -28,7 +28,7 @@
 static const char *TAG = "SG_FWAIT";
 
 #define REC         "fwait"
-#define WAIT_MAX    SG_XFTP_RX_MAX
+#define WAIT_MAX    64                  /* more than the table in RAM: a long time offline ends with many */
 #define PART_MAX    (64u * 1024u)       /* one message: 16 KB of a frame, unpacked */
 #define PREVIEW_MAX 14000u
 
@@ -173,33 +173,45 @@ out:
 
 int sg_filewait_parts(int contact, const char *msg_id)
 {
+    if (!msg_id) return 0;
     list_t *l = malloc(sizeof(*l));
-    int i = l && msg_id && list_load(l) ? at(l, contact, msg_id) : -1;
-    int n = i >= 0 ? l->e[i].parts : 0;
+    bool ok = l && list_load(l);
+    int i = ok ? at(l, contact, msg_id) : -1;
+    int n = !ok ? -1 : i >= 0 ? l->e[i].parts : 0;
     free(l);
     return n;
 }
 
-bool sg_filewait_load(int contact, const char *msg_id, int no, char **text, size_t *len, sg_xftp_rx_info_t *info,
+int sg_filewait_load(int contact, const char *msg_id, int no, char **text, size_t *len, sg_xftp_rx_info_t *info,
                       uint8_t **preview, size_t *preview_len)
 {
     *text = NULL;
     *len = 0;
     list_t *l = malloc(sizeof(*l));
-    int i = l && list_load(l) ? at(l, contact, msg_id) : -1;
+    if (!l || !list_load(l)) {
+        free(l);
+        return -1;
+    }
+    int i = at(l, contact, msg_id);
     uint32_t id = i >= 0 ? l->e[i].id : 0;
     bool ok = i >= 0 && no < l->e[i].parts;
     free(l);
     char path[64], n83[13];
     uint8_t *raw = NULL, *pt = NULL;
     size_t rn = 0, n = 0;
-    if (!ok || !part_path(id, no, path, sizeof(path), n83) || !sg_platform_storage_lock(3000)) return false;
-    ok = sg_cardfile_get(path, sizeof(head_t) + PREVIEW_MAX + PART_MAX + 1 + SG_SEAL_OVERHEAD, &raw, &rn) == 1;
+    if (!ok) return 0;
+    if (!part_path(id, no, path, sizeof(path), n83) || !sg_platform_storage_lock(3000)) return -1;
+    int there = sg_cardfile_get(path, sizeof(head_t) + PREVIEW_MAX + PART_MAX + 1 + SG_SEAL_OVERHEAD, &raw, &rn);
     sg_platform_storage_unlock();
-    ok = ok && rn > SG_SEAL_OVERHEAD && (pt = malloc(rn - SG_SEAL_OVERHEAD)) != NULL &&
-         sg_profile_file_open(n83, raw, rn, pt) == 0;
+    if (there != 1) return there;
+    if (rn > SG_SEAL_OVERHEAD && (pt = malloc(rn - SG_SEAL_OVERHEAD)) == NULL) {
+        free(raw);
+        return -1;
+    }
+    ok = pt && sg_profile_file_open(n83, raw, rn, pt) == 0;
     free(raw);
     size_t at0 = 0;
+    bool no_mem = false;
     if (ok) n = rn - SG_SEAL_OVERHEAD;
     if (ok && no == 0) {
         head_t h;
@@ -226,12 +238,12 @@ bool sg_filewait_load(int contact, const char *msg_id, int no, char **text, size
     if (ok) {
         *len = n - at0 - 1;
         *text = malloc(*len + 1);
-        ok = *text != NULL;
-        if (ok) memcpy(*text, pt + at0, *len + 1);
+        if (*text) memcpy(*text, pt + at0, *len + 1);
+        else no_mem = true;
     }
     if (pt) sodium_memzero(pt, rn - SG_SEAL_OVERHEAD);
     free(pt);
-    return ok;
+    return no_mem ? -1 : ok;
 }
 
 void sg_filewait_done(int contact, const char *msg_id)

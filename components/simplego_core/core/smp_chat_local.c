@@ -29,7 +29,7 @@
 
 #include "simplego_core.h"
 #include "sg_seccode.h"
-#include "sg_filewait.h"
+#include "xftp_rx.h"
 #include "sg_files.h"
 #include "smp_history.h"
 #include "smp_outbox.h"
@@ -308,9 +308,7 @@ static bool clear_steps(int slot)
         smp_history_hold((uint8_t)slot, true);
         timed_slot_gone(slot);
         outbox_delete(slot);
-#if CONFIG_SIMPLEGO_FILES
-        sg_filewait_done(slot, NULL);
-#endif
+        xftp_rx_waiting_drop(slot);
         if (!clr_done(CLR_WAITING, slot)) return false;
     }
     if (clr_is(CLR_CHAT, slot)) {

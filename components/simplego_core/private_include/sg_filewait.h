@@ -26,12 +26,14 @@
 bool sg_filewait_part(int contact, const char *msg_id, int no, const char *text, size_t len,
                       const sg_xftp_rx_info_t *info, const uint8_t *preview, size_t preview_len);
 
-/** How many parts of this file are stored, 0: it does not wait. */
+/** How many parts of this file are stored, 0: it does not wait, -1: that
+ *  cannot be read now. */
 int sg_filewait_parts(int contact, const char *msg_id);
 
 /** Part no into a new buffer (free it, zeroed); part 0 fills info and the
- *  preview as well. False: it does not read. */
-bool sg_filewait_load(int contact, const char *msg_id, int no, char **text, size_t *len, sg_xftp_rx_info_t *info,
+ *  preview as well. 1, 0: it is not on this card or damaged, -1: it does not
+ *  read now. */
+int sg_filewait_load(int contact, const char *msg_id, int no, char **text, size_t *len, sg_xftp_rx_info_t *info,
                       uint8_t **preview, size_t *preview_len);
 
 /** The file is offered, cancelled or refused: nothing of it waits. msg_id
