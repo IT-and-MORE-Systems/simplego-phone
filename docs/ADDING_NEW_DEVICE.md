@@ -80,6 +80,8 @@ static const sg_platform_t s_platform = {
 
 Leave a member NULL for the default: no SD card (no history), no lock, network always up. If the board's own chip starts a radio (Wi-Fi on the ESP32-S3; not on the ESP32-P4, whose radio is the C6), call `smp_entropy_rf_starting()` before `esp_wifi_start()` and `smp_entropy_rf_started(ok)` after it.
 
+A board that sets its card up again while it runs (`.sd_state`) must leave the slot in place when another device hangs on the same controller, and then has to bring the new card to the slot's four data lines itself: ESP-IDF 6.1.1 cannot take the slot back to one. `devices/esp32p4_common/platform/p4_sd.c` shows how.
+
 ### 5. Start-up and UI
 
 `app/app_main.c` in the template has the order the core needs. Register the event handler before `simplego_core_mount_storage()`; the handler runs on the core's tasks, so copy each event to the UI's own task (the Phone: `devices/esp32p4_common/app/`).

@@ -192,6 +192,14 @@ A card can be pulled, stop answering, or not be there at the start. The device g
 - **Another card** is read as at a start with it. Everything the core had in RAM about the first card's files was dropped before, so nothing of it is written to the other one, and nothing that is on it is deleted. Messages that arrive meanwhile are on that card only. With the first card back, its chats, notes and files are there as they were.
 - **What is deleted while another card is in** does not come back with the first one: a cleared chat gets another salt (`hs_XX`), and a file with another salt is destroyed at the first look. A contact that is deleted meanwhile leaves its encrypted file on the card that was out, until its slot is used again.
 
+Three records are for a card that was changed, also while the device was off (sealed like every record, random ids and states only):
+
+| Record | What it says |
+|---|---|
+| `hp_XX` | a changed message that was stopped when its card went (`hr_XX` until another card was in): finished when that card is back |
+| `ofq_blob` | which stored file each queued file is. The queue knows it by its number on the card, and on another card that number is another file: it is never sent |
+| `own_went` | what became of the last 64 own texts that waited, so that the first card's chat does not say "not sent" about them |
+
 A step of the ratchet that a cut stopped (`rj_XX`) and that does not read at the next start stops only its own contact: it counts as "Cannot be read right now", its messages stay at the relay, and nothing of it is written over. The others go on.
 
 ## 8. Calculator, emergency calculation, erase
