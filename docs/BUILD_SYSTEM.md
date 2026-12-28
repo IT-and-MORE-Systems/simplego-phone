@@ -47,7 +47,30 @@ After each build, `tools/check_app_fill.py` prints a warning when the applicatio
 
 `tools/app_sizes.py` then measures in the linker's map file what each App takes of the image and prints a warning when the sizes the Store shows (`devices/esp32p4_common/apps/p4_app_sizes.h`) no longer match. `python tools/app_sizes.py --map build/simplex_client.map --write` updates them, from a build that contains Tor. The pictures on an App's page are screenshots of the device, prepared by `tools/gen_app_previews.py`.
 
-Pictures are embedded only for an App that is in the image: those of Tor only in a build with the Tor overlay (`devices/esp32p4_common/p4.cmake`).
+Pictures are in a build only for an App that is in the image: those of Tor only in a build with the Tor overlay (`devices/esp32p4_common/p4.cmake`).
+
+## The Pictures Partition
+
+A board whose partition table has a `pictures` partition (data, subtype 0x44) keeps the pictures of the App pages there and not in the program. `tools/gen_pictures_partition.py` runs when the build is configured (`devices/esp32p4_common/pictures.cmake`): it packs as many of the JPEGs as fit into one file, `build/esp-idf/main/pictures/pictures.bin`, the rest stays in the program, and it prints which. A picture that is there twice (two languages, the same pixels) is stored once. `idf.py flash` writes the file together with the program; `idf.py app-flash` writes only the program, so after a change of a picture use `idf.py flash`.
+
+The program carries the SHA-256 of the file it was built with and reads the partition only if it matches, checked once when an App page is first opened. If the partition is missing, empty or holds another file, the App pages that have a picture there open without any pictures (the log tag `PICTURES` says why). Nothing else is affected.
+
+| Board | Where the pictures are |
+|---|---|
+| Waveshare 4.3 | `pictures`, 1 MiB at `0x1f00000` (the last of its 32 MB); what does not fit is in the program |
+| Phone (JC4880) | all in the program: its 16 MB flash has no free space |
+
+The sizes the Store shows do not change: `tools/app_sizes.py` counts an App's pictures in the partition as before.
+
+### What an update over the air has to do
+
+An update over the air writes an application slot, not this partition. It therefore has to:
+
+1. Bring `pictures.bin` of the new build along and check its SHA-256 against the one the new program carries.
+2. Write it only after the new program has started and confirmed itself (`esp_ota_mark_app_valid_cancel_rollback()`). Until then the new program finds the old file and shows the App pages without pictures, and a rollback to the old program still finds its own. There is room for one file only.
+3. After a rollback or a later downgrade, write the file of the program that runs.
+
+A partition table cannot be changed over the air. A device whose table has no `pictures` partition runs a program that expects one without pictures on those pages until it is flashed by cable.
 
 ## ESP32-P4 and ESP-IDF 6
 

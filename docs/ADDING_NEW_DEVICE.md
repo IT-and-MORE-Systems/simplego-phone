@@ -11,7 +11,7 @@ SimpleGo is one firmware repository for several devices. The SimpleX protocol (r
 | Part | Where | What |
 |---|---|---|
 | Build configuration | `devices/<board>/sdkconfig.defaults` | target, the Kconfig choice of the device, flash, PSRAM, console, partition table |
-| Flash layout | `devices/<board>/partitions.csv` | NVS for the core (large: about 5.7 KB per contact), the app partition |
+| Flash layout | `devices/<board>/partitions.csv` | NVS for the core (large: about 5.7 KB per contact), the app partition; with free flash, a `pictures` partition for the App pages (BUILD_SYSTEM.md) |
 | Build list | `devices/<board>/device.cmake` | source folders, include folders, ESP-IDF components the device code uses |
 | Start-up | `devices/<board>/app/` | `app_main`: platform, core, NVS, UI, storage, network, `simplego_core_run()` |
 | Platform functions | `devices/<board>/platform/` | an `sg_platform_t` for the core: SD card, bus lock, network state |
