@@ -2,9 +2,11 @@
  * SimpleGo - ui_app_preview.h
  * Phone 37, addendum 1: the pictures of an App on its page in the Store.
  *
- * Real screens of this device, JPEG in the image (ui/previews, made by
+ * Real screens of this device, JPEG (ui/previews, made by
  * tools/gen_app_previews.py from screenshots; lab content only), one set per
- * language, each at 168 x 280 for the page and at 360 x 600. The page's
+ * language, each at 168 x 280 for the page and at 360 x 600. They are in the
+ * program or, on a board with a "pictures" partition, in that (p4_pictures.h).
+ * The page's
  * pictures are decoded when it is built and kept for a moment after it goes,
  * for the page that takes its place (a step rebuilds it).
  *
@@ -21,7 +23,8 @@
 #define UI_PREVIEW_H    280
 
 /** How many pictures App a has (0: no Preview section; so for an App that is
- *  not in the image) */
+ *  not in the image, or whose pictures are in a partition that does not hold
+ *  this build's) */
 int ui_app_preview_count(ui_app_t a);
 
 /** Picture i of App a, UI_PREVIEW_W x UI_PREVIEW_H, in parent; a tap shows

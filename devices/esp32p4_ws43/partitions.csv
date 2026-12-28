@@ -5,7 +5,8 @@
 # Phone 35). ota_1 and emoji lie above 16 MB (see sdkconfig.defaults).
 # c6_fw: the ESP32-C6's esp_hosted image (c6/README.md). sg_keys: the profile
 # key store (sg_profile.c uses its first two sectors). tor_state: Tor's guard
-# state, never on the SD card.
+# state, never on the SD card. pictures: the pictures of the Store's App pages
+# (tools/gen_pictures_partition.py), written by "idf.py flash"; the last MiB.
 #
 # Name,    Type, SubType,  Offset,    Size,     Flags
 nvs,       data, nvs,      0x21000,   0x180000,
@@ -18,3 +19,4 @@ ota_0,     app,  ota_0,    0x200000,  0xc00000,
 c6_fw,     data, 0x40,     0xe00000,  0x200000,
 ota_1,     app,  ota_1,    0x1000000, 0xc00000,
 emoji,     data, 0x42,     0x1c00000, 0x300000,
+pictures,  data, 0x44,     0x1f00000, 0x100000,

@@ -21,10 +21,12 @@ set(DEVICE_SRC_DIRS
 # Phone 37: the pictures on an App's page (ui/ui_app_preview.c,
 # tools/gen_app_previews.py), only of the Apps that are in the image
 set(DEVICE_EMBED_FILES)
+# Phone 38c: the pictures go through pictures.cmake (at the end of this file)
+set(P4_PICTURE_FILES)
 macro(p4_app_pictures)
     foreach(_n ${ARGN})
         foreach(_l en de en_s de_s)
-            list(APPEND DEVICE_EMBED_FILES "${P4_COMMON}/ui/previews/pv_${_n}_${_l}.jpg")
+            list(APPEND P4_PICTURE_FILES "${P4_COMMON}/ui/previews/pv_${_n}_${_l}.jpg")
         endforeach()
     endforeach()
 endmacro()
@@ -100,4 +102,8 @@ if(_sg_tor)
         idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=lab_alloc" APPEND)
         idf_build_set_property(LINK_OPTIONS "-Wl,--wrap=lab_realloc" APPEND)
     endif()
+endif()
+# Phone 38c: the App pages' pictures, into the board's partition or the program
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include("${P4_COMMON}/pictures.cmake")
 endif()

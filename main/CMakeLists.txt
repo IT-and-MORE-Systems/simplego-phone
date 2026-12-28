@@ -40,6 +40,10 @@ idf_component_register(
     EMBED_FILES ${DEVICE_EMBED_FILES}
     REQUIRES simplego_core ${DEVICE_REQUIRES}
 )
+# Phone 38c: the pictures of the App pages, with "idf.py flash" (pictures.cmake)
+if(P4_PICTURES_BIN)
+    esptool_py_flash_to_partition(flash "pictures" "${P4_PICTURES_BIN}")
+endif()
 if(EFUSE_GUARD_MAC)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE "SIMPLEGO_BURN_EFUSES_ON=\"${EFUSE_GUARD_MAC}\"")
 endif()

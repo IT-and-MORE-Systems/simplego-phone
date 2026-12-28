@@ -9,6 +9,8 @@
 #include "ui_nav.h"
 #include "ui_strings.h"
 #include "theme/ui_theme.h"
+#include "p4_pictures.h"
+#include "p4_pictures_gen.h"
 #include "sg_image.h"
 #include "misc/cache/instance/lv_image_cache.h"
 #include "misc/cache/instance/lv_image_header_cache.h"
@@ -23,33 +25,15 @@ static const char *TAG = "UI_PREVIEW";
 #define LARGE_W     360
 #define LARGE_H     600
 
-typedef struct {
-    const uint8_t *start, *end;
-} jpg_t;
-
-/* the files of ui/previews, embedded by p4.cmake: only of the Apps that are
- * in the image */
-#define FILE_OF(n)      extern const uint8_t _binary_pv_##n##_jpg_start[], _binary_pv_##n##_jpg_end[];
-#define FILES(n)        FILE_OF(n##_en) FILE_OF(n##_de) FILE_OF(n##_en_s) FILE_OF(n##_de_s)
-#define JPG(n)          { _binary_pv_##n##_jpg_start, _binary_pv_##n##_jpg_end }
+/* the files of ui/previews, only of the Apps that are in the image: each in the
+ * program or in the "pictures" partition (devices/esp32p4_common/pictures.cmake) */
+#define JPG(n)          PV_SRC_##n
 #define BOTH(n)         { { JPG(n##_en_s), JPG(n##_en) }, { JPG(n##_de_s), JPG(n##_de) } }
-
-FILES(vault_1) FILES(vault_2) FILES(vault_3)
-FILES(incognito_1) FILES(incognito_2)
-#if CONFIG_SIMPLEGO_TOR_PLATFORM
-FILES(tor_1) FILES(tor_2)
-#endif
-#if CONFIG_SIMPLEGO_APP_SOS_LIGHT
-FILES(sos_1) FILES(sos_2) FILES(sos_3) FILES(sos_4)
-#endif
-#if CONFIG_SIMPLEGO_APP_TRADECRAFT
-FILES(tradecraft_1) FILES(tradecraft_2) FILES(tradecraft_3)
-#endif
 
 #define PER_APP 4
 static const struct {
     int n;
-    jpg_t p[PER_APP][2][2];             /* English, German; the page's size, large */
+    p4_pic_src_t p[PER_APP][2][2];      /* English, German; the page's size, large */
 } SET[UI_APP_COUNT] = {
     [UI_APP_VAULT] = { 3, { BOTH(vault_1), BOTH(vault_2), BOTH(vault_3) } },
     [UI_APP_INCOGNITO] = { 2, { BOTH(incognito_1), BOTH(incognito_2) } },
@@ -64,9 +48,23 @@ static const struct {
 #endif
 };
 
+/* an App shows its pictures only as a whole: none if one of them is in the
+ * partition and that does not hold this build's file */
+static bool there(int a)
+{
+    for (int i = 0; i < SET[a].n; i++) {
+        for (int l = 0; l < 2; l++) {
+            for (int s = 0; s < 2; s++) {
+                if (!SET[a].p[i][l][s].start && !p4_pictures_file()) return false;
+            }
+        }
+    }
+    return true;
+}
+
 int ui_app_preview_count(ui_app_t a)
 {
-    return a < UI_APP_COUNT ? SET[a].n : 0;
+    return a < UI_APP_COUNT && there((int)a) ? SET[a].n : 0;
 }
 
 /* an image and its pixels */
@@ -77,9 +75,16 @@ typedef struct {
 
 static pic_t *pic_decode(int a, int i, bool large)
 {
-    const jpg_t *j = &SET[a].p[i][ui_lang() == UI_LANG_DE][large];
+    const p4_pic_src_t *j = &SET[a].p[i][ui_lang() == UI_LANG_DE][large];
+    const uint8_t *data = j->start;
+    size_t len = data ? (size_t)(j->end - j->start) : j->len;
+    if (!data) {
+        const uint8_t *file = p4_pictures_file();
+        if (!file) return NULL;
+        data = file + j->off;
+    }
     sg_image_t img;
-    int rc = sg_image_decode(j->start, (size_t)(j->end - j->start), large ? LARGE_W : UI_PREVIEW_W,
+    int rc = sg_image_decode(data, len, large ? LARGE_W : UI_PREVIEW_W,
                              large ? LARGE_H : UI_PREVIEW_H, SG_IMAGE_COVER, SG_IMAGE_BGR888, &img);
     if (rc != SG_IMAGE_OK) {
         ESP_LOGW(TAG, "picture %d of App %d: rc %d", i, a, rc);

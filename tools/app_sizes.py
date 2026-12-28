@@ -54,6 +54,15 @@ def measure(path):
             if re.match(objs, obj) or (libs and re.match(libs, lib)):
                 size[app] += n
                 break
+    # Phone 38c: an App's pictures in the "pictures" partition count as before
+    listed = os.path.join(os.path.dirname(path), 'esp-idf', 'main', 'pictures', 'pictures_partition.txt')
+    if os.path.exists(listed):
+        with open(listed, encoding='utf-8') as f:
+            for name, n in (line.split() for line in f if line.strip()):
+                for app, (objs, _) in APPS.items():
+                    if re.match(objs, f'pv_{name}.'):
+                        size[app] += int(n)
+                        break
     return size
 
 
