@@ -33,6 +33,8 @@
 #include "reply_queue.h"     // per-contact reply queues
 #include "smp_storage.h"
 #include "smp_tasks.h"
+#include "smp_own_msg.h"
+#include "smp_typed.h"       // Phone 38b: typed texts, stored at once
 #include "smp_x448.h"
 #include "smp_home_relay.h"
 #include "smp_handshake.h"   // handshake_load_state
@@ -306,6 +308,12 @@ int simplego_core_load(void)
     /* Phone 19i: the ratchets and the file index now, or once chats can be
      * opened (simplego_core_defer_chats) */
     if (!sg_core_chats_deferred() && sg_core_chats_core_load() != 0) return -1;
+
+    /* Phone 38b: the messages that wait for their contact's relay (Phone 18t),
+     * and the task that stores typed texts: before the device shows a chat,
+     * so the first text does not wait for the App Task either */
+    own_msg_start();
+    typed_start();
 
     s_core_loaded = true;
     return 0;

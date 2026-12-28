@@ -14,6 +14,7 @@
 #include "smp_history.h"
 
 #define SLOT 5
+#define OTHER 6                     /* a second contact, only a place to send to (Phone 38b) */
 #define SNAP_MAX HISTORY_MAX_LOAD
 #define IDS_MAX 4
 
@@ -66,6 +67,12 @@ typedef struct {
     uint8_t up_first;               /* the first byte of the last one, its size */
     uint64_t up_size;
     int file_msgs;                  /* messages about files to the contact */
+    /* Phone 38b */
+    int active;                     /* the chat on the screen */
+    uint32_t gen[OTHER + 1];        /* sg_core_slot_generation */
+    int other_n;                    /* what went to the second contact */
+    char other[8][32];
+    int told_failed;                /* the screen was told so often that a text is not sent */
 } world_t;
 extern world_t *W, *W0;             /* now, and as it was before the step under test */
 
@@ -86,8 +93,14 @@ bool relay_empty(void);
 void peer_read(void);
 
 /* the user of the device */
-void user_text(const char *text);
+void user_text(const char *text);   /* typed, stored, its line, sent: all at once */
+bool user_types(const char *text);  /* only typed: typed_step() stores it (Phone 38b) */
 bool user_file(uint32_t item, char id[17]);     /* sends a file of the Vault */
+/* a file of 9,000 bytes: the contact offers it, the device loads it */
+void descr_json(char *o);
+void file_msg(const char *id, const char *name);
+void file_bytes(uint8_t *b, uint8_t v);
+int download(const char *id, uint8_t v);
 void user_reads(void);              /* opens the chat */
 void app_turn(void);                /* a turn of the App Task: outbox, timers, a cleared chat */
 void app_settle(void);              /* turns until nothing waits */

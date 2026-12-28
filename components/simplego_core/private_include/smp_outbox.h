@@ -1,11 +1,13 @@
 /**
  * SimpleGo - smp_outbox.h
  * The device's own messages on their way to their contact's relay
- * (Phone 18t, Phone 38)
+ * (Phone 18t, Phone 38, Phone 38b)
  *
  * Every typed message goes through here in the same order, so a power cut
  * between two steps loses nothing (Phone 38):
- *   1. it is stored here;
+ *   1. it is stored here, by a task that does nothing else (outbox_put,
+ *      smp_typed.c): while the App Task connects or sends, a text would
+ *      wait in the RAM (Phone 38b);
  *   2. it gets its line in the chat, PENDING (the clock);
  *   3. it is sent, if the relay is there and nothing older waits;
  *   4. its line says sent or failed;
@@ -32,7 +34,12 @@
  * caller shows it as failed), never dropped or cut silently. A message
  * that goes out at once may stand above that while it does (Phone 38).
  *
- * App Task only.
+ * A message written before the clock was set has no time yet
+ * (sg_stamp.h). Once the clock is set, its record gets the time and then
+ * its line (Phone 38b); a power cut between the two: the next look at the
+ * line takes it from the record.
+ *
+ * App Task only, except outbox_put.
  *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
@@ -58,8 +65,8 @@ typedef struct {
 
 typedef struct {
     uint32_t ui_seq;                 /* the UI's number; valid only in this run (session) */
-    uint32_t session;
-    int64_t  timestamp;              /* when it was written, Unix seconds */
+    uint32_t session;                /* sg_stamp_session(); 0: timestamp was corrected (Phone 38b) */
+    int64_t  timestamp;              /* when it was written (sg_stamp.h) */
     char     msg_id[OUTBOX_ID_MAX];  /* the chat message id it will be sent with */
     outbox_extra_t extra;
     char     text[OUTBOX_TEXT_MAX];
@@ -69,10 +76,13 @@ typedef enum {
     OUTBOX_OK = 0,
     OUTBOX_FULL = -1,                /* OUTBOX_MAX wait already, or OUTBOX_BYTES_MAX would be passed */
     OUTBOX_ERR = -2,                 /* not stored (storage, arguments) */
+    OUTBOX_GONE = -3,                /* its contact was deleted meanwhile (Phone 38b) */
 } outbox_result_t;
 
-/** Read every slot's index (the counts) of the open profile. Call once the
- *  profile's records can be read, before the first other call. */
+/** Read every slot's index (the counts) of the open profile, once. The
+ *  first outbox_put() or outbox_lines() does it: it takes some 150 ms, for
+ *  which the chat list shall not wait. After outbox_set_ops(), with the
+ *  profile open. */
 void outbox_load(void);
 
 /** Pending messages of a slot (0 if none or not a slot). */
@@ -88,8 +98,10 @@ bool outbox_has(int slot, const char *msg_id);
  *  sent any more, and its text goes (Phone 38). */
 void outbox_remove(int slot, const char *msg_id);
 
-/** The contact of slot was deleted: every pending message goes. */
-void outbox_delete(int slot);
+/** The contact of slot was deleted, or its chat cleared: every pending
+ *  message goes. False: the key store did not take all of it, call again
+ *  (Phone 38b: before the slot gets another contact). */
+bool outbox_delete(int slot);
 
 /** Forget the counts in RAM (the core stops; the records stay stored). */
 void outbox_reset(void);
@@ -125,46 +137,48 @@ typedef struct {
     /* send text to slot's contact now with the chat message id msg_id; x:
      * what it carries besides its text (Phone 23b), never NULL */
     outbox_send_t (*send)(int slot, const char *text, const char *msg_id, const outbox_extra_t *x);
-    /* the message's line in the chat */
-    outbox_line_t (*line)(int slot, const char *msg_id, int64_t written);
+    /* the message's line in the chat. One without a time takes m's, if m
+     * has one (Phone 38b) */
+    outbox_line_t (*line)(int slot, const outbox_msg_t *m);
     /* write its line, PENDING; false: the card did not take it */
     bool (*note)(int slot, const outbox_msg_t *m);
     /* its line says sent or failed; waited: it was not sent at once, so the
      * open chat shows its old state. False: the card did not take it */
     bool (*done)(int slot, const char *msg_id, bool sent, bool waited);
-    /* not stored, so never sent: a line that says failed */
-    void (*refused)(int slot, const char *text, const outbox_extra_t *x);
-    /* the screen's mark, receipts (seq 0: typed in an earlier run) */
+    /* the message goes, its line has no time yet: noted, so that it gets
+     * one when the clock is set. False: not noted (Phone 38b) */
+    bool (*later)(int slot, const char *msg_id);
+    /* the screen's mark, receipts (seq 0: typed in an earlier run). Of a
+     * refused one from the task that stores */
     void (*told)(int slot, uint32_t seq, outbox_told_t what);
     bool (*new_msg_id)(char out[OUTBOX_ID_MAX]);
     int64_t (*now_ms)(void);      /* monotonic */
-    int64_t (*unix_time)(void);
     /* 1 yes, 0 it is gone (its messages go, too), -1 it cannot be read now */
     int (*contact_active)(int slot);
+    /* another number when the slot gets another contact (Phone 38b) */
+    uint32_t (*contact_gen)(int slot);
 } outbox_ops_t;
 
+/** The first call of all; no other task uses the outbox yet. */
 void outbox_set_ops(const outbox_ops_t *ops);
 
 /** After the history was started: every waiting message has its line in
- *  the chat (Phone 38: a power cut may have come between the two). True
- *  if one was added. */
+ *  the chat (Phone 38: a power cut may have come between the two), and its
+ *  time, once the clock is set (Phone 38b). True if a line was added. */
 bool outbox_lines(void);
 
-/** A message typed for slot: sent at once, or (no relay connection,
- *  offline, or older messages of slot still wait) kept as pending, or,
- *  beyond OUTBOX_MAX, refused at once. */
-void outbox_submit(int slot, uint32_t seq, const char *text, bool offline);
+/** Any task (Phone 38b): a message typed for the contact that slot had in
+ *  generation gen (contact_gen), written at `written` (sg_stamp_now), with
+ *  what it carries (x NULL: nothing), is stored behind the others. Only the
+ *  key store is written. offline: no relay connection now, so it will wait.
+ *  Not OUTBOX_OK: refused, told() said so, nothing is stored. */
+outbox_result_t outbox_put(int slot, uint32_t gen, uint32_t seq, const char *text, const outbox_extra_t *x,
+                           int64_t written, bool offline);
 
-/** Phone 23b: the same for a reply or a forwarded message (x NULL: as
- *  outbox_submit); what x says waits with the message. */
-void outbox_submit_ex(int slot, uint32_t seq, const char *text, const outbox_extra_t *x, bool offline);
-
-/** A message typed for slot while the core stops: stored as pending
- *  without a try. */
-void outbox_store(int slot, uint32_t seq, const char *text);
-
-/** Phone 23b: the same with what the message carries (x NULL: none) */
-void outbox_store_ex(int slot, uint32_t seq, const char *text, const outbox_extra_t *x);
+/** What outbox_put() stored since the last call: each gets its line in the
+ *  chat, then it is sent at once, or (no relay connection, offline, or
+ *  older messages of its contact still wait) it waits. */
+void outbox_typed(bool offline);
 
 /** Once per App Task turn: the oldest waiting message of the next contact,
  *  if its pause is over (5 s doubling to 60 s after a relay that was not

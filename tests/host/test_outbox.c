@@ -1,8 +1,8 @@
 /* Host test (Phone 18t, Phone 38): the device's own messages on their way
  * to their contact's relay (components/simplego_core/state/smp_outbox.c).
  *
- * The outbox runs as on the device: outbox_submit() for every typed
- * message, outbox_flush() once per App Task turn, outbox_connected() after
+ * The outbox runs as on the device: outbox_put() for every typed
+ * message, outbox_typed() and outbox_flush() once per App Task turn, outbox_connected() after
  * "Relay connected". Around it: the profile's records as an in-memory store
  * (smp_storage_*), the chat's lines, a peer that receives what is sent
  * and refuses to connect while the transport is down, a virtual clock.
@@ -20,6 +20,7 @@
  *
  * Build: see build.sh. Prints one line per case and PASS or FAIL. */
 #include "smp_outbox.h"
+#include "sg_stamp.h"
 #include "nvs.h"
 #include "smp_storage.h"
 
@@ -157,8 +158,8 @@ static outbox_send_t t_send(int slot, const char *text, const char *msg_id, cons
     }
     return OUTBOX_SEND_OK;
 }
-static outbox_line_t t_line(int slot, const char *id, int64_t written) {
-    (void)written;
+static outbox_line_t t_line(int slot, const outbox_msg_t *m) {
+    const char *id = m->msg_id;
     if (g_card_out) return OUTBOX_LINE_ERR;
     int l = line_of(slot, id);
     if (l < 0) return OUTBOX_LINE_NONE;
@@ -186,10 +187,7 @@ static bool t_done(int slot, const char *id, bool sent, bool waited) {
     if (sent && waited) g_sent_waited++;
     return l >= 0;
 }
-static void t_refused(int slot, const char *text, const outbox_extra_t *x) {
-    (void)x;
-    line_put(slot, "", text, L_FAILED);
-}
+static bool t_later(int slot, const char *id) { (void)slot; (void)id; return true; }
 static void t_told(int slot, uint32_t seq, outbox_told_t what) {
     (void)slot;
     switch (what) {
@@ -204,12 +202,16 @@ static bool t_new_id(char out[OUTBOX_ID_MAX]) {
     return true;
 }
 static int64_t t_now(void) { return g_now; }
-static int64_t t_unix(void) { return 1765000000 + g_now / 1000; }
+int64_t esp_timer_get_time(void) { return g_now * 1000; }
+int64_t sg_wall_now(void) { return 1765000000 + g_now / 1000; }
+uint32_t sg_stamp_host_start = 7, sg_stamp_host_runs;
+static uint32_t g_gen[SG_MAX_CONTACTS];
+static uint32_t t_gen(int slot) { return g_gen[slot]; }
 static int t_active(int slot) { return slot >= 0 && slot < SG_MAX_CONTACTS && g_active[slot]; }
 
 static const outbox_ops_t OPS = {
-    .send = t_send, .line = t_line, .note = t_note, .done = t_done, .refused = t_refused, .told = t_told,
-    .new_msg_id = t_new_id, .now_ms = t_now, .unix_time = t_unix, .contact_active = t_active,
+    .send = t_send, .line = t_line, .note = t_note, .done = t_done, .later = t_later, .told = t_told,
+    .new_msg_id = t_new_id, .now_ms = t_now, .contact_active = t_active, .contact_gen = t_gen,
 };
 
 /* App Task turns (1 s each) */
@@ -220,9 +222,12 @@ static void turns(int n) {
     }
 }
 
-static void type(int slot, uint32_t seq, const char *text) {
-    outbox_submit(slot, seq, text, g_offline);
+/* typed, stored by its task, then the App Task's turn */
+static void type_x(int slot, uint32_t seq, const char *text, const outbox_extra_t *x, bool offline) {
+    outbox_put(slot, g_gen[slot], seq, text, x, sg_stamp_now(), offline);
+    outbox_typed(offline);
 }
+static void type(int slot, uint32_t seq, const char *text) { type_x(slot, seq, text, NULL, g_offline); }
 
 static void reset_counts(void) {
     g_peer_n = g_tries = 0;
@@ -378,10 +383,10 @@ int main(void) {
     g_active[7] = 1;
     g_offline = true;
     outbox_extra_t rx = { .quote_id = "RFNuN2tKVi81U2pSVE1jZw==" }, fx = { .forwarded = true };
-    outbox_submit_ex(3, 500, "a reply", &rx, g_offline);
+    type_x(3, 500, "a reply", &rx, g_offline);
     check(g_pending_ev == 1 && strcmp(g_pending_x.quote_id, rx.quote_id) == 0 && !g_pending_x.forwarded,
           "reply offline: pending with its quoted id");
-    outbox_submit_ex(3, 501, "fwd", &fx, g_offline);
+    type_x(3, 501, "fwd", &fx, g_offline);
     check(g_pending_ev == 2 && g_pending_x.forwarded && !g_pending_x.quote_id[0],
           "forward offline: pending with its mark");
     type(3, 502, "plain");
@@ -400,7 +405,7 @@ int main(void) {
           "after a restart: reply, forward, plain sent in order with what they carry");
     check(g_sent_waited == 3 && lines_waiting() == 0, "and their lines say so");
     reset_counts();
-    outbox_submit_ex(7, 503, "now", &fx, false);
+    type_x(7, 503, "now", &fx, false);
     check(g_peer_n == 1 && g_peer[0].x.forwarded && g_pending_x.forwarded && outbox_count(7) == 0,
           "a forward sent at once: marked, nothing left behind");
 

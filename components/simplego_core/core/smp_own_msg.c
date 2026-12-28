@@ -8,16 +8,21 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "smp_own_msg.h"
+#include "sdkconfig.h"
 
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sodium.h"
 
+#if CONFIG_SIMPLEGO_FILES
+#include "sg_outfile.h"
+#endif
+#include "sg_stamp.h"
+#include "sg_transport_core.h"  /* sg_core_slot_generation */
 #include "smp_chat_rx.h"        /* chat_rx_new_msg_id */
 #include "smp_contacts.h"
 #include "smp_handshake.h"      /* handshake_get_last_msg_id */
@@ -29,9 +34,10 @@
 
 static const char *TAG = "SMP_APP";
 
-/* Append an own text. False: not on the card */
+/* Append an own text; start: the chip's start that ts counts from, if it is
+ * no time yet. False: not on the card */
 static bool line_add(int slot, const char *text, const char *msg_id, uint8_t status, int64_t ts,
-                     const outbox_extra_t *x)
+                     uint32_t start, const outbox_extra_t *x)
 {
     /* Phone 23b: in PSRAM, not on the App Task's stack */
     history_message_t *h = heap_caps_calloc(1, sizeof(*h), MALLOC_CAP_SPIRAM);
@@ -42,6 +48,7 @@ static bool line_add(int slot, const char *text, const char *msg_id, uint8_t sta
     h->direction = HISTORY_DIR_SENT;
     h->delivery_status = status;
     h->timestamp = ts;
+    h->clock_start = sg_stamp_unset(ts) ? start : 0;
     /* The chat message id: the peer's reactions refer to it */
     if (msg_id) snprintf(h->msg_id, sizeof(h->msg_id), "%s", msg_id);
     size_t len = strlen(text);
@@ -64,12 +71,36 @@ static bool set_status(history_message_t *m, void *ctx)
     return true;
 }
 
+typedef struct {
+    outbox_line_t line;
+    int64_t ts;
+} look_t;
+
 static bool look(history_message_t *m, void *ctx)
 {
-    outbox_line_t *l = ctx;
-    if (m->flags & HISTORY_FLAG_REMOVED) *l = OUTBOX_LINE_REMOVED;
-    else *l = m->delivery_status == HISTORY_STATUS_PENDING ? OUTBOX_LINE_WAITS : OUTBOX_LINE_DONE;
+    look_t *l = ctx;
+    if (m->flags & HISTORY_FLAG_REMOVED) l->line = OUTBOX_LINE_REMOVED;
+    else l->line = m->delivery_status == HISTORY_STATUS_PENDING ? OUTBOX_LINE_WAITS : OUTBOX_LINE_DONE;
+    l->ts = m->timestamp;
     return false;                               /* only read */
+}
+
+/* Phone 38b: a line that was written before the clock was set gets its
+ * time: *ctx, or (NULL) what its own stamp says now */
+static bool s_timed;            /* since the last own_msg_clock() */
+static bool set_time(history_message_t *m, void *ctx)
+{
+    int64_t ts = ctx ? *(const int64_t *)ctx : sg_stamp_real(m->timestamp, m->clock_start);
+    if (!sg_stamp_unset(m->timestamp) || sg_stamp_unset(ts)) return false;
+    m->timestamp = ts;
+    m->clock_start = 0;
+    s_timed = true;
+    return true;
+}
+
+esp_err_t own_msg_time(int slot, const char *msg_id, int64_t ts)
+{
+    return smp_history_update_by_id((uint8_t)slot, msg_id, set_time, sg_stamp_unset(ts) ? NULL : &ts);
 }
 
 static outbox_send_t own_send(int slot, const char *text, const char *msg_id, const outbox_extra_t *x)
@@ -81,17 +112,131 @@ static outbox_send_t own_send(int slot, const char *text, const char *msg_id, co
     }
 }
 
-static outbox_line_t own_line(int slot, const char *msg_id, int64_t written)
+static outbox_line_t own_line(int slot, const outbox_msg_t *m)
 {
-    outbox_line_t l = OUTBOX_LINE_NONE;
-    esp_err_t err = smp_history_look_own((uint8_t)slot, msg_id, written, look, &l);
+    look_t l = { OUTBOX_LINE_NONE, 0 };
+    /* session 0: the time was given to it when the clock was set (Phone 38b).
+     * A younger message may have an older one, it must not end the look: the
+     * message would get a second line */
+    esp_err_t err = smp_history_look_own((uint8_t)slot, m->msg_id, m->session ? m->timestamp : 0, look, &l);
     if (err == ESP_ERR_NOT_FOUND) return OUTBOX_LINE_NONE;
-    return err == ESP_OK ? l : OUTBOX_LINE_ERR;
+    if (err != ESP_OK) return OUTBOX_LINE_ERR;
+    if (sg_stamp_unset(l.ts) && !sg_stamp_unset(m->timestamp) && own_msg_time(slot, m->msg_id, m->timestamp) != ESP_OK)
+        return OUTBOX_LINE_ERR;
+    return l.line;
 }
 
 static bool own_note(int slot, const outbox_msg_t *m)
 {
-    return line_add(slot, m->text, m->msg_id, HISTORY_STATUS_PENDING, m->timestamp, &m->extra);
+    return line_add(slot, m->text, m->msg_id, HISTORY_STATUS_PENDING, m->timestamp,
+                    sg_stamp_start_of(m->session), &m->extra);
+}
+
+/* Phone 38b: lines without a time whose message is not in the outbox any
+ * more. The newest CLK_MAX of them; an older one gets its time when its chat
+ * is opened (own_msg_check). */
+#define CLK_KEY "own_clk"
+#define CLK_MAX 48
+#define CLK_AGAIN_MS 30000
+typedef struct {
+    uint8_t version, n;
+    struct {
+        uint8_t slot;
+        char id[OUTBOX_ID_MAX];
+    } e[CLK_MAX];
+} clk_t;
+static bool s_clk_any;          /* there may be some */
+static bool s_clk_looked;       /* the outbox was looked through since the clock is set */
+static int64_t s_clk_next_ms;
+
+/* NULL: no memory, or the record does not read now: it stays */
+static clk_t *clk_load(void)
+{
+    clk_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM);
+    size_t n = 0;
+    if (!c) return NULL;
+    esp_err_t err = smp_storage_load_blob(CLK_KEY, c, sizeof(*c), &n);
+    if (err != ESP_OK && smp_storage_exists(CLK_KEY)) {
+        heap_caps_free(c);
+        return NULL;
+    }
+    if (err != ESP_OK || n != sizeof(*c) || c->version != 1 || c->n > CLK_MAX) {
+        memset(c, 0, sizeof(*c));
+        c->version = 1;
+    }
+    return c;
+}
+
+static bool clk_save(const clk_t *c)
+{
+    if (c->n) return smp_storage_save_blob_sync(CLK_KEY, c, sizeof(*c)) == ESP_OK;
+    return !smp_storage_exists(CLK_KEY) || smp_storage_delete(CLK_KEY) == ESP_OK;
+}
+
+static void clk_take(clk_t *c, int i)
+{
+    c->n--;
+    memmove(&c->e[i], &c->e[i + 1], (size_t)(c->n - i) * sizeof(c->e[0]));
+    memset(&c->e[c->n], 0, sizeof(c->e[0]));
+}
+
+bool own_msg_later(int slot, const char *msg_id)
+{
+    clk_t *c = clk_load();
+    if (!c) return false;
+    bool ok = false;
+    for (int i = 0; i < c->n && !ok; i++) ok = c->e[i].slot == slot && strcmp(c->e[i].id, msg_id) == 0;
+    if (!ok) {
+        if (c->n == CLK_MAX) clk_take(c, 0);
+        c->e[c->n].slot = (uint8_t)slot;
+        snprintf(c->e[c->n].id, sizeof(c->e[0].id), "%s", msg_id);
+        c->n++;
+        ok = clk_save(c);
+    }
+    if (ok) s_clk_any = true;
+    heap_caps_free(c);
+    return ok;
+}
+
+static int own_active(int slot);
+
+/* the lines of the list; false: not all of them now */
+static bool clk_run(void)
+{
+    clk_t *c = clk_load();
+    if (!c) return false;
+    int had = c->n, i = 0;
+    while (i < c->n) {
+        esp_err_t err = own_active(c->e[i].slot) == 0 ? ESP_ERR_NOT_FOUND : own_msg_time(c->e[i].slot, c->e[i].id, 0);
+        /* not there: the chat was cleared, or it is on another card, then
+         * it gets its time when it is back and its chat is opened */
+        if (err == ESP_OK || err == ESP_ERR_NOT_FOUND) clk_take(c, i);
+        else i++;
+    }
+    bool ok = had == c->n || clk_save(c);
+    if (had != c->n) ESP_LOGI(TAG, "the clock is set: %d message(s) got their time", had - c->n);
+    ok = ok && c->n == 0;
+    heap_caps_free(c);
+    return ok;
+}
+
+bool own_msg_clock(void)
+{
+    if (sg_wall_now() <= 0) {
+        s_clk_looked = false;
+    } else if (esp_timer_get_time() / 1000 >= s_clk_next_ms) {
+        if (!s_clk_looked) {
+            s_clk_looked = true;
+            outbox_lines();         /* a chat that does not take it is tried again there */
+        }
+        if (s_clk_any) {
+            s_clk_any = !clk_run();
+            if (s_clk_any) s_clk_next_ms = esp_timer_get_time() / 1000 + CLK_AGAIN_MS;
+        }
+    }
+    bool any = s_timed;
+    s_timed = false;
+    return any;
 }
 
 /* Phone 38: what became of the last messages that waited. Their line may be
@@ -157,10 +302,15 @@ static bool own_done(int slot, const char *msg_id, bool sent, bool waited)
     return true;
 }
 
-static void own_refused(int slot, const char *text, const outbox_extra_t *x)
+void own_msg_refused(int slot, const char *text, const outbox_extra_t *x, int64_t written)
 {
     /* survives a restart with the failed mark */
-    line_add(slot, text, NULL, HISTORY_STATUS_FAILED, (int64_t)time(NULL), x);
+    if (own_active(slot) <= 0) return;
+    char id[OUTBOX_ID_MAX] = "";
+    int64_t ts = sg_stamp_real(written, sg_stamp_start());
+    /* only a line without a time needs a name, for the time it gets later */
+    if (sg_stamp_unset(ts)) chat_rx_new_msg_id(id);
+    if (line_add(slot, text, id, HISTORY_STATUS_FAILED, ts, sg_stamp_start(), x) && id[0]) own_msg_later(slot, id);
 }
 
 static void own_told(int slot, uint32_t seq, outbox_told_t what)
@@ -186,7 +336,6 @@ static void own_told(int slot, uint32_t seq, outbox_told_t what)
 }
 
 static int64_t own_now_ms(void) { return esp_timer_get_time() / 1000; }
-static int64_t own_unix(void) { return (int64_t)time(NULL); }
 static int own_active(int slot)
 {
     if (contact_unreadable(slot)) return -1;
@@ -198,28 +347,55 @@ static const outbox_ops_t s_ops = {
     .line = own_line,
     .note = own_note,
     .done = own_done,
-    .refused = own_refused,
+    .later = own_msg_later,
     .told = own_told,
     .new_msg_id = chat_rx_new_msg_id,
     .now_ms = own_now_ms,
-    .unix_time = own_unix,
     .contact_active = own_active,
+    .contact_gen = sg_core_slot_generation,
 };
 
 void own_msg_start(void)
 {
     outbox_set_ops(&s_ops);
-    outbox_load();
+    s_clk_any = smp_storage_exists(CLK_KEY);
 }
 
 bool own_msg_lines(void)
 {
+    if (sg_wall_now() > 0) s_clk_looked = true;     /* own_msg_clock() need not */
     return outbox_lines();
+}
+
+/* a file that waits gets its time from its queue (sg_outfile.c) */
+static bool in_file_queue(int slot, const char *msg_id)
+{
+#if CONFIG_SIMPLEGO_FILES
+    sg_outfile_info_t f;
+    return sg_outfile_get(slot, msg_id, &f);
+#else
+    (void)slot; (void)msg_id;
+    return false;
+#endif
+}
+
+/* Phone 38b: no time yet, or no list says so (another card, an older
+ * firmware): the chat is open, so it gets one now. What waits gets it with
+ * its record. */
+static void check_time(int slot, history_message_t *m)
+{
+    if (m->direction == HISTORY_DIR_SENT && m->msg_id[0] && sg_wall_now() > 0 && !outbox_has(slot, m->msg_id) &&
+        !in_file_queue(slot, m->msg_id) && own_msg_time(slot, m->msg_id, 0) == ESP_OK) {
+        m->timestamp = sg_stamp_real(m->timestamp, m->clock_start);
+        m->clock_start = 0;
+    }
+    if (sg_stamp_unset(m->timestamp)) m->timestamp = 0;     /* the screen shows none, never 1970 */
 }
 
 void own_msg_check(int slot, history_message_t *m, int n)
 {
     for (int i = 0; m && i < n; i++) {
+        if (sg_stamp_unset(m[i].timestamp)) check_time(slot, &m[i]);
         /* a file says itself what becomes of it (sg_outfile.c) */
         if (m[i].direction != HISTORY_DIR_SENT || m[i].delivery_status != HISTORY_STATUS_PENDING ||
             (m[i].flags & HISTORY_FLAG_INFO_REC) || outbox_has(slot, m[i].msg_id)) {

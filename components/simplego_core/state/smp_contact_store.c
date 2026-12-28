@@ -317,10 +317,16 @@ void contact_delete_pending(void)
     bool any = false;
     for (int i = 0; contacts_db.contacts && i < MAX_CONTACTS; i++) {
         if (s_dying[i] != DYING_READY) continue;
-        any = true;
         /* after a start: the power went before the contact list without it
          * was stored: it is still there, whole */
-        if (!contacts_db.contacts[i].active && !contact_unreadable(i)) contact_delete_local_state(i);
+        if (!contacts_db.contacts[i].active && !contact_unreadable(i)) {
+            /* Phone 38b: first what waited for it, with the slot still taken:
+             * the next contact here must not get it. Not all gone: again
+             * with the next turn */
+            if (!outbox_delete(i)) continue;
+            contact_delete_local_state(i);
+        }
+        any = true;
         s_dying[i] = DYING_NO;
     }
     if (any) del_save();

@@ -7,3 +7,5 @@ typedef void *TaskHandle_t;
 #define vTaskDelete(t) ((void)(t))
 #define uxTaskPriorityGet(t) 1
 #define xTaskCreate(f, n, s, a, p, h) ((void)(f), (void)(a), pdPASS)
+/* the test runs its steps itself (typed_step) */
+#define xTaskCreatePinnedToCore(f, n, s, a, p, h, c) ((void)(f), (void)(a), pdPASS)

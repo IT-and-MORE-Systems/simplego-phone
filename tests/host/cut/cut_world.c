@@ -37,6 +37,8 @@
 #include "pq_crypto_task.h"
 #include "xftp_client.h"
 #include "smp_own_msg.h"
+#include "smp_typed.h"
+#include "sg_stamp.h"
 #include "reply_queue.h"
 #include "sg_transport_core.h"
 
@@ -97,7 +99,9 @@ int sg_contact_count(void) { int n = 0; for (int i = 0; i < MAX_CONTACTS; i++) n
 reply_queue_db_t *reply_queue_db;
 void smp_clear_42d(int i);
 void smp_clear_42d(int i) { (void)i; }
-void sg_core_slot_freed(int i) { (void)i; }
+void sg_core_slot_freed(int i) { if (i >= 0 && i <= OTHER) W->gen[i]++; }
+uint32_t sg_stamp_host_start, sg_stamp_host_runs;
+bool smp_app_offline(void) { return W->offline; }
 bool sg_profile_has_copies(void);
 bool sg_profile_has_copies(void) { return !W->old_device; }
 
@@ -109,7 +113,7 @@ void rotation_mark_qtest_received(int i) { (void)i; }
 bool peer_switch_send_queue(int i, const uint8_t *p, size_t n) { (void)i; (void)p; (void)n; return false; }
 
 void smp_app_wake(void) {}
-int smp_get_active_contact(void) { return SLOT; }
+int smp_get_active_contact(void) { return W->active; }
 bool smp_history_show_new(int s) { (void)s; return true; }
 void smp_request_load_history(int s) { (void)s; }
 void smp_contact_problem(int i, uint8_t f, const struct smp_err_s *e) { (void)i; (void)f; (void)e; }
@@ -118,10 +122,10 @@ void smp_notify_ui_contact(const char *t) { (void)t; }
 void smp_notify_ui_connect_name(int i, const char *t) { (void)i; (void)t; }
 void smp_notify_receipt_received(int c, uint64_t id) { (void)c; (void)id; }
 void smp_notify_ui_message(const char *t, bool out, uint32_t s, int c) { (void)t; (void)out; (void)s; (void)c; W->notices++; }
-void smp_notify_ui_delivery_status(uint32_t s, msg_delivery_status_t st, int c) { (void)s; (void)st; (void)c; }
+void smp_notify_ui_delivery_status(uint32_t s, msg_delivery_status_t st, int c) { (void)s; (void)c; W->told_failed += st == MSG_STATUS_FAILED; }
 void smp_register_msg_mapping(int c, uint32_t s, uint64_t id) { (void)c; (void)s; (void)id; }
 bool smp_tasks_stopping(void) { return HE->stopping; }
-int64_t sg_wall_now(void) { return HE->now; }
+int64_t sg_wall_now(void) { return env_wall(); }
 
 void xftp_client_cancel_all(void) {}
 void xftp_client_resume(void) {}
@@ -131,6 +135,7 @@ bool app_payload_received(int slot, const char *id, const char *b, size_t n) { (
 
 void sg_timed_boot_run(void)
 {
+    contact_delete_load();
     chat_local_finish();
     timed_run(sg_wall_now(), NULL);
 }
@@ -186,7 +191,11 @@ bool peer_send_raw_agent_msg(contact_t *c, const uint8_t *m, int n, const char *
 bool peer_send_ratchet_key(contact_t *c, const uint8_t *e, int n, size_t o) { (void)c; (void)e; (void)n; (void)o; return false; }
 peer_send_result_t peer_send_chat_json_as(contact_t *c, const char *json, size_t n, const char *id)
 {
-    (void)c;
+    if (c == &contacts_db.contacts[OTHER]) {
+        if (!W->relay_up || W->offline) return PEER_SEND_NO_CONNECTION;
+        snprintf(W->other[W->other_n++ % 8], sizeof(W->other[0]), "%s", id ? id : "");
+        return PEER_SEND_OK;
+    }
     char tag[40];
     snprintf(tag, sizeof(tag), "text %s", id ? id : "");
     return dev_send(tag, (const uint8_t *)json, n);
@@ -325,11 +334,17 @@ void relay_pump(void)
  * The device's own messages
  * ============================================================ */
 
-static void own_start(void) { own_msg_start(); }
+static void own_start(void) { own_msg_start(); typed_start(); }
 uint64_t handshake_get_last_msg_id(void) { return 0; }
 
 /* the page of a contact that cannot be read has no field to type in */
-void user_text(const char *text) { if (!contact_unreadable(SLOT)) outbox_submit(SLOT, ++W->seq, text, W->offline); }
+bool user_types(const char *text) { return simplego_core_send_msg(-1, text, ++W->seq, NULL, false) == SG_SEND_OK; }
+void user_text(const char *text)
+{
+    if (contact_unreadable(SLOT) || !user_types(text)) return;
+    typed_step(0);
+    typed_app(W->offline);
+}
 
 bool user_file(uint32_t item, char id[17])
 {
@@ -338,9 +353,66 @@ bool user_file(uint32_t item, char id[17])
            sg_outfile_submit(SLOT, item, &in, true, 0, id) == 0;
 }
 
+/* ---- a file the contact sends, and its way into the Vault ---- */
+
+static const char B64A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+static void b64u(char **o, const uint8_t *d, size_t n)
+{
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = ((uint32_t)d[i] << 16) | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+        *(*o)++ = B64A[v >> 18];
+        *(*o)++ = B64A[(v >> 12) & 63];
+        *(*o)++ = i + 1 < n ? B64A[(v >> 6) & 63] : '=';
+        *(*o)++ = i + 2 < n ? B64A[v & 63] : '=';
+    }
+}
+/* an XFTP description of one chunk of 64 KB, its line ends escaped for JSON */
+void descr_json(char *o)
+{
+    uint8_t k[64];
+    for (int i = 0; i < 64; i++) k[i] = (uint8_t)(i * 7 + 1);
+    uint8_t p8[48];
+    memcpy(p8, "\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20", 16);
+    memcpy(p8 + 16, k, 32);
+    o += sprintf(o, "chunkSize: 64kb\\ndigest: "); b64u(&o, k, 64);
+    o += sprintf(o, "\\nkey: "); b64u(&o, k, 32);
+    o += sprintf(o, "\\nnonce: "); b64u(&o, k, 24);
+    o += sprintf(o, "\\nparty: recipient\\nreplicas:\\n- chunks:\\n  - 1:"); b64u(&o, k, 24);
+    *o++ = ':'; b64u(&o, p8, 48);
+    *o++ = ':'; b64u(&o, k + 8, 32);
+    o += sprintf(o, "\\n  server: xftp://"); b64u(&o, k, 32);
+    o += sprintf(o, "@a.example:443\\nsize: 64kb\\n");
+}
+void file_msg(const char *id, const char *name)
+{
+    static char d[2000], j[3000];
+    descr_json(d);
+    snprintf(j, sizeof(j), "{\"v\":\"1-16\",\"msgId\":\"%s\",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"file\",\"text\":\"\"},"
+             "\"file\":{\"fileName\":\"%s\",\"fileSize\":9000,\"fileDescr\":{\"fileDescrText\":\"%s\",\"fileDescrPartNo\":0,\"fileDescrComplete\":true}}}}",
+             id, name, d);
+    peer_say(j, 6000, 1, &id);
+}
+void file_bytes(uint8_t *b, uint8_t v) { for (int i = 0; i < 9000; i++) b[i] = (uint8_t)(v + i * 3); }
+
+int download(const char *id, uint8_t v)
+{
+    sg_files_dl_t *dl = NULL;
+    sg_xftp_sink_t s;
+    if (sg_files_download_begin(SLOT, id, "Contact", &dl, &s) != SG_FILES_OK) return -1;
+    static uint8_t b[9000];
+    file_bytes(b, v);
+    int rc = s.begin(s.ctx, 9000, "x");
+    if (rc == 0) rc = s.write(s.ctx, b, 5000);
+    if (rc == 0) rc = s.write(s.ctx, b + 5000, 4000);
+    if (rc == 0) rc = s.commit(s.ctx);
+    if (rc != 0) s.abort(s.ctx);
+    sg_files_download_end(dl);
+    return rc;
+}
+
 /* the file server: what a file is made of reaches it */
 const sg_transport_t *sg_core_net(void) { return NULL; }
-uint32_t sg_core_slot_generation(int s) { (void)s; return 0; }
+uint32_t sg_core_slot_generation(int s) { return s >= 0 && s <= OTHER ? W->gen[s] : 0; }
 sg_transport_mode_t simplego_core_transport_mode(void) { return SG_TRANSPORT_DIRECT; }
 const char *sg_xftp_strerror(int rc) { (void)rc; return "file error"; }
 void smp_notify_file_out(int s, const char *id) { (void)s; (void)id; }
@@ -400,6 +472,8 @@ void app_turn(void)
     contact_delete_pending();
     timed_scan();
     timed_run(sg_wall_now(), NULL);
+    own_msg_clock();
+    typed_app(W->offline);
     outbox_connected();
     outbox_flush(W->offline);
     sg_outfile_app_work(W->offline);
@@ -423,6 +497,7 @@ int outbox_waiting(void) { return outbox_count(SLOT); }
 void world_boot(void)
 {
     env_boot();
+    sg_stamp_host_start = HE->starts * 77;
     smp_storage_init();
     contacts_db = (contacts_db_t){ 0 };
     contacts_init_psram();
@@ -453,6 +528,9 @@ void world_new(void)
     W->mem = mem;
     W->mem_cap = cap;
     W->relay_up = true;
+    W->active = SLOT;
+    HE->unset = false;
+    HE->wrong = 0;
     HE->rng = 12345;
     HE->now = 1798300000;
     HE->stopping = false;
@@ -507,6 +585,8 @@ void world_rollback(void)
     env_unread(RD_GOOD, NULL, false);
     env_rollback();
     *W = *W0;
+    HE->unset = false;
+    HE->wrong = 0;
     HE->rng = 777;
     HE->now = 1798300000;
 }

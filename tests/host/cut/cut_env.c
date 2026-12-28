@@ -37,8 +37,37 @@ void env_cut(void)
     __builtin_longjmp(HE->jb, 1);
 }
 
+/* ---- the other task (Phone 38b) ---- */
+
+static void second_now(void)
+{
+    void (*f)(void) = HE->second;
+    HE->second = NULL;
+    HE->pending = false;
+    HE->in_second = true;
+    f();
+    HE->in_second = false;
+}
+void env_point(void)
+{
+    if (!HE->second || HE->in_second) return;
+    if (HE->pt++ == HE->pt_at) HE->pending = true;
+    if (HE->pending && HE->depth == 0) second_now();
+}
+static void lock_point(void)
+{
+    if (HE->pending && HE->depth == 0 && HE->second && !HE->in_second) second_now();
+    if (!HE->moved) return;         /* the same as at the last point */
+    HE->moved = false;
+    env_point();
+}
+void env_take(void) { lock_point(); HE->depth++; }
+void env_give(void) { HE->depth--; lock_point(); }
+
 bool env_step(cut_step_t kind, bool *half)
 {
+    env_point();
+    HE->moved = true;
     *half = false;
     long k = HE->steps++;
     if (kind == STEP_SECTOR) HE->n_sector++;
@@ -181,6 +210,35 @@ void *cut_realloc(void *p, size_t n)
     cut_free(p);
     return q;
 }
+/* ---- queues ---- */
+
+typedef struct { unsigned n, size, have; uint8_t b[]; } cut_queue_t;
+void *xQueueCreate(unsigned n, unsigned size)
+{
+    cut_queue_t *q = cut_calloc(1, sizeof(*q) + (size_t)n * size);
+    q->n = n;
+    q->size = size;
+    return q;
+}
+void vQueueDelete(void *q) { cut_free(q); }
+int xQueueSend(void *h, const void *item, uint32_t wait)
+{
+    cut_queue_t *q = h;
+    (void)wait;
+    if (q->have == q->n) return 0;
+    memcpy(q->b + (size_t)q->have++ * q->size, item, q->size);
+    return 1;
+}
+int xQueueReceive(void *h, void *item, uint32_t wait)
+{
+    cut_queue_t *q = h;
+    (void)wait;
+    if (!q->have) return 0;
+    memcpy(item, q->b, q->size);
+    memmove(q->b, q->b + q->size, (size_t)--q->have * q->size);
+    return 1;
+}
+
 static void heap_drop(void)
 {
     while (s_blk) {
@@ -229,6 +287,11 @@ void env_boot(void)
 {
     heap_drop();
     statics_back();
+    HE->second = NULL;
+    HE->depth = 0;
+    HE->pending = HE->in_second = false;
+    HE->booted = HE->now - 5;
+    HE->starts++;
     memset(fs(), 0, sizeof(FATFS));
     HE->mounted = HE->fresh = HE->may_init = false;
     HE->lost = HE->tells && (HE->no_card || HE->card_gone);
@@ -393,8 +456,15 @@ int cut_stat(const char *p, struct stat *st)
     return 0;
 }
 
-int64_t esp_timer_get_time(void) { return HE->now * 1000000; }
-time_t cut_time(time_t *t) { if (t) *t = (time_t)HE->now; return (time_t)HE->now; }
+int64_t esp_timer_get_time(void) { return (HE->now - HE->booted) * 1000000; }
+int64_t env_wall(void) { return HE->unset ? 0 : HE->now + HE->wrong; }
+/* without a clock the C library counts from the start */
+time_t cut_time(time_t *t)
+{
+    time_t n = (time_t)(HE->unset ? HE->now - HE->booted : env_wall());
+    if (t) *t = n;
+    return n;
+}
 
 int cut_log(const char *lvl, const char *tag, const char *fmt, ...)
 {
@@ -469,6 +539,10 @@ esp_err_t nvs_get_blob(nvs_handle_t h, const char *k, void *b, size_t *n)
         *n = s_back_n;
         s_back_n = 0;
         return ESP_OK;
+    }
+    if (!b) {                       /* its size is asked for first: one point for both */
+        env_point();
+        HE->moved = true;
     }
     kv_t *e = kv(k, false);
     if (unread(k)) return HE->rd == RD_NOMEM ? ESP_ERR_NO_MEM : 0x10b;

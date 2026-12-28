@@ -75,6 +75,20 @@ typedef struct {
     int64_t now;
     bool verbose;
     bool stopping;
+    /* Phone 38b: another task's work, done at point pt_at of this one: before
+     * every read and write of a record or the card, and where the outbox's
+     * lock is taken or given after one; while the lock is held it waits for
+     * its end */
+    void (*second)(void);
+    long pt, pt_at;
+    bool moved;                     /* something was read or written since the last point */
+    int depth;
+    bool pending, in_second;
+    /* Phone 38b: the clock is not set; `now` is the true time all the same */
+    bool unset;
+    int64_t booted;                 /* the start of the chip */
+    int64_t wrong;                  /* the clock is set, and off by this */
+    uint32_t starts;
 } cut_env_t;
 extern cut_env_t *HE;
 
@@ -84,6 +98,8 @@ void env_format(void);              /* a new card and no records */
 void env_boot(void);                /* a restart: statics, heap, card mounted */
 bool env_step(cut_step_t kind, bool *half);   /* one write: false = it fails; half: write half, then env_cut() */
 void env_cut(void);
+void env_point(void);               /* a point at which the other task may run */
+int64_t env_wall(void);             /* the clock, 0: not set */
 void env_base(void);                /* from here on rollback() comes back to this state */
 void env_rollback(void);
 

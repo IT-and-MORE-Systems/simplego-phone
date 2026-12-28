@@ -15,8 +15,10 @@
 
 #include <stdbool.h>
 #include "simplego_core.h"
+#include "smp_outbox.h"
 
-/** The open profile's outbox, before anything is sent. */
+/** Once the open profile's contacts are loaded: from here on outbox_put()
+ *  may be called. It is quick, the outbox itself is read later. */
 void own_msg_start(void);
 
 /** After smp_history_init(): waiting messages a power cut left without a
@@ -26,7 +28,25 @@ bool own_msg_lines(void);
 /** The chat of slot was loaded into m (n messages): a text that says it
  *  waits and does not lie in the outbox will never go out. It says failed
  *  from now on, on the card and in m. (Older firmware could leave one, and
- *  a record the key store lost.) */
+ *  a record the key store lost.) Phone 38b: a message without a time gets
+ *  one, or 0 in m while the clock is not set. */
 void own_msg_check(int slot, history_message_t *m, int n);
+
+/** Phone 38b: a text the outbox refused, written at `written`: a line that
+ *  says failed. */
+void own_msg_refused(int slot, const char *text, const outbox_extra_t *x, int64_t written);
+
+/** Phone 38b, once per turn: when the clock is set, the messages that were
+ *  written before get their time. True: a chat's times changed (also by
+ *  another function here since the last call). */
+bool own_msg_clock(void);
+
+/** The line msg_id of slot, if it has no time, gets ts (one that is none:
+ *  what its own stamp says now). ESP_ERR_NOT_FOUND: there is no such line. */
+esp_err_t own_msg_time(int slot, const char *msg_id, int64_t ts);
+
+/** The line msg_id of slot has no time, and nothing else keeps it: it gets
+ *  one from own_msg_clock(). False: not noted. */
+bool own_msg_later(int slot, const char *msg_id);
 
 #endif /* SMP_OWN_MSG_H */

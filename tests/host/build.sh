@@ -80,6 +80,8 @@
 #                 (content identical), nothing written to the card; Phone
 #                 24e: the ledger and recovery (two profile keys, a damaged
 #                 index, files.nam missing, names twice, stop and lock)
+# test_typed      Phone 38b (cut/): typed texts are stored beside the App Task,
+#                 and a clock that is set late, with a cut at every write
 # test_power_cut  Phone 38 (cut/): the power goes at every write to the card and
 #                 to the sealed records, or the write fails; what was
 #                 received and written must survive it. The core's sources on
@@ -180,7 +182,7 @@ gcc -O1 -Wall -Wextra -DSMP_TIMED_TEST_HOOKS -I "$R/components/simplego_core/inc
 
 # messages that wait for their contact's relay (smp_outbox.c), store and peer in memory
 gcc -O1 -Wall -Wextra -idirafter "$HERE/stub" -I "$R/components/simplego_core/include" -I "$R/components/simplego_core/private_include" \
-    "$R/components/simplego_core/state/smp_outbox.c" "$HERE/test_outbox.c" -o "$OUT/test_outbox"
+    "$R/components/simplego_core/state/smp_outbox.c" "$R/components/simplego_core/core/sg_stamp.c" "$HERE/test_outbox.c" -o "$OUT/test_outbox"
 
 J="$IDF_PATH/components/json/cJSON"
 gcc -c -O2 -w -I "$R/components/zstd/include" "$R/components/zstd/zstd.c" -o "$OUT/zstd.o"
@@ -427,7 +429,7 @@ echo "$CUT_INC" > "$OUT/cut/inc.txt"          # cut/planted.sh builds single sou
 for f in state/smp_storage state/smp_contact_store state/smp_home_relay state/smp_servers net/sg_transport_mode protocol/smp_presets \
          protocol/smp_cmd state/smp_history state/smp_outbox state/smp_timed state/sg_vault state/sg_files state/sg_store state/sg_cardfile state/sg_card state/sg_filewait state/sg_outfile \
          protocol/smp_ratchet protocol/smp_ratchet_sync protocol/smp_agent protocol/smp_chat \
-         core/smp_chat_rx core/sg_info core/smp_msg_act core/smp_chat_local core/smp_own_msg \
+         core/smp_chat_rx core/sg_info core/smp_msg_act core/smp_chat_local core/smp_own_msg core/smp_typed core/sg_stamp \
          util/sg_name util/sg_ftype util/sg_meta util/sg_meta_mp4 util/sg_meta_zip util/sg_inflate util/sg_send \
          util/sg_seccode xftp/xftp_rx xftp/xftp_descr xftp/xftp_policy; do
     # whether a card is there is the test's to say
@@ -441,13 +443,13 @@ for f in ff ffunicode; do
     # shellcheck disable=SC2086
     gcc -c -O1 -w $CUT_INC "$FATFS/$f.c" -o "$OUT/cut/$f.o" &
 done
-for f in cut_env cut_world test_power_cut test_unreadable; do
+for f in cut_env cut_world test_power_cut test_unreadable test_typed; do
     # shellcheck disable=SC2086
     gcc -c -O1 -Wall -Wextra -Wno-array-parameter $CUT_INC "$HERE/cut/$f.c" -o "$OUT/cut/$f.o" &
 done
 wait
-# test_unreadable is the same world with another main()
-for t in test_power_cut test_unreadable; do
+# test_unreadable and test_typed are the same world with another main()
+for t in test_power_cut test_unreadable test_typed; do
     o=
     for f in "$OUT"/cut/*.o; do case "$f" in */test_*.o) [ "$f" = "$OUT/cut/$t.o" ] || continue;; esac; o="$o $f"; done
     # shellcheck disable=SC2086
@@ -488,4 +490,4 @@ gcc -O1 -Wall -Wextra $XFTP_INC $XFTP_SRC "$HERE/xftp_lab.c" $XFTP_TLS "$OUT/zst
     "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" "$OUT/libwolf_host.a" -DXFTP_LAB_IMAGE -I "$IMG/include" $IMG_OBJ \
     -D__USE_MINGW_ANSI_STDIO=1 -o "$OUT/xftp_lab" -lws2_32 -lcrypt32 -ladvapi32 -pthread
 
-echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_nvs_foreign $OUT/test_nvs_cut $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
+echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_typed $OUT/test_nvs_foreign $OUT/test_nvs_cut $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"

@@ -474,7 +474,9 @@ void sg_history_set_preview_filter(sg_preview_filter_t filter);
  *  text is sent shortened (the quote is a copy of a message the contact
  *  has; the new text itself is never shortened). ui_seq as for
  *  simplego_core_send_text (0: not tracked). Returns 0 if queued, or an
- *  sg_send_err_t as simplego_core_send_text. */
+ *  sg_send_err_t as simplego_core_send_text. Phone 38b: the contact is the
+ *  one slot (or the open chat) has at this call; the text is stored within
+ *  some 10 ms by a task of its own, whatever the core is doing. */
 int simplego_core_send_msg(int slot, const char *text, uint32_t ui_seq, const char *quote_id, bool forwarded);
 
 /** What the menus offer for a message as a batch carries it (any task;

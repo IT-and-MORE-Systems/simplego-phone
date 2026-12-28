@@ -319,43 +319,6 @@ static int v_note_del(char *w, size_t c, bool last) { (void)last; return notes_c
 
 /* ---- files ---- */
 
-static const char B64A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-static void b64u(char **o, const uint8_t *d, size_t n)
-{
-    for (size_t i = 0; i < n; i += 3) {
-        uint32_t v = ((uint32_t)d[i] << 16) | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
-        *(*o)++ = B64A[v >> 18];
-        *(*o)++ = B64A[(v >> 12) & 63];
-        *(*o)++ = i + 1 < n ? B64A[(v >> 6) & 63] : '=';
-        *(*o)++ = i + 2 < n ? B64A[v & 63] : '=';
-    }
-}
-/* an XFTP description of one chunk of 64 KB, its line ends escaped for JSON */
-static void descr_json(char *o)
-{
-    uint8_t k[64];
-    for (int i = 0; i < 64; i++) k[i] = (uint8_t)(i * 7 + 1);
-    uint8_t p8[48];
-    memcpy(p8, "\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20", 16);
-    memcpy(p8 + 16, k, 32);
-    o += sprintf(o, "chunkSize: 64kb\\ndigest: "); b64u(&o, k, 64);
-    o += sprintf(o, "\\nkey: "); b64u(&o, k, 32);
-    o += sprintf(o, "\\nnonce: "); b64u(&o, k, 24);
-    o += sprintf(o, "\\nparty: recipient\\nreplicas:\\n- chunks:\\n  - 1:"); b64u(&o, k, 24);
-    *o++ = ':'; b64u(&o, p8, 48);
-    *o++ = ':'; b64u(&o, k + 8, 32);
-    o += sprintf(o, "\\n  server: xftp://"); b64u(&o, k, 32);
-    o += sprintf(o, "@a.example:443\\nsize: 64kb\\n");
-}
-static void file_msg(const char *id, const char *name)
-{
-    static char d[2000], j[3000];
-    descr_json(d);
-    snprintf(j, sizeof(j), "{\"v\":\"1-16\",\"msgId\":\"%s\",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"file\",\"text\":\"\"},"
-             "\"file\":{\"fileName\":\"%s\",\"fileSize\":9000,\"fileDescr\":{\"fileDescrText\":\"%s\",\"fileDescrPartNo\":0,\"fileDescrComplete\":true}}}}",
-             id, name, d);
-    peer_say(j, 6000, 1, &id);
-}
 /* the same as an app sends it: the description behind the message, in two
  * parts (Phone 38: a lock or a cut comes in between) */
 static void file_msg_parts(const char *id, const char *name)
@@ -376,23 +339,6 @@ static void file_msg_parts(const char *id, const char *name)
                  no == 2 ? "true" : "false");
         peer_say(j, 6000, 0, NULL);
     }
-}
-static void file_bytes(uint8_t *b, uint8_t v) { for (int i = 0; i < 9000; i++) b[i] = (uint8_t)(v + i * 3); }
-
-static int download(const char *id, uint8_t v)
-{
-    sg_files_dl_t *dl = NULL;
-    sg_xftp_sink_t s;
-    if (sg_files_download_begin(SLOT, id, "Contact", &dl, &s) != SG_FILES_OK) return -1;
-    static uint8_t b[9000];
-    file_bytes(b, v);
-    int rc = s.begin(s.ctx, 9000, "x");
-    if (rc == 0) rc = s.write(s.ctx, b, 5000);
-    if (rc == 0) rc = s.write(s.ctx, b + 5000, 4000);
-    if (rc == 0) rc = s.commit(s.ctx);
-    if (rc != 0) s.abort(s.ctx);
-    sg_files_download_end(dl);
-    return rc;
 }
 static void with_file(const char *id, const char *name, uint8_t v)
 {

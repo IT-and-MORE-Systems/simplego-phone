@@ -7,3 +7,10 @@ typedef struct { int x; } StaticSemaphore_t;
 #define xSemaphoreCreateMutexStatic(b) ((SemaphoreHandle_t)(b))
 #define xSemaphoreTake(m, t) ((void)(m), pdTRUE)
 #define xSemaphoreGive(m) ((void)(m))
+/* Phone 38b: the outbox's lock: what the other task does waits for its end
+ * (cut_env.c) */
+void env_take(void);
+void env_give(void);
+#define xSemaphoreCreateRecursiveMutexStatic(b) ((SemaphoreHandle_t)(b))
+#define xSemaphoreTakeRecursive(m, t) ((void)(m), env_take(), pdTRUE)
+#define xSemaphoreGiveRecursive(m) ((void)(m), env_give())

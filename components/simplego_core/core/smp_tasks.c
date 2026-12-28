@@ -30,6 +30,7 @@
 #include "smp_ack.h"       // smp_send_ack()
 #include "smp_peer.h"      // peer_send_chat_message()
 #include "smp_outbox.h"    // messages that wait for their contact's relay
+#include "smp_typed.h"     // Phone 38b: typed texts, stored at once
 #include "smp_own_msg.h"
 #include "smp_msg_act.h"   // Phone 23b: replies, forwards, edits, deletions, reactions
 #include "sg_app_payload_int.h" // Phone 27: App payloads
@@ -250,72 +251,6 @@ void smp_notify_boot_status(const char *text, int progress)
     evt.progress = progress;
     if (text) snprintf(evt.text, sizeof(evt.text), "%s", text);
     h(&evt, s_evt_ctx);
-}
-
-// Text to send (UI -> App Task), created on first use. Phone 27: the text
-// travels as a PSRAM copy of its own length (up to SG_TEXT_MAX as sent);
-// whoever takes an entry from the queue wipes and frees it.
-typedef struct {
-    uint32_t ui_seq;
-    int16_t slot;               /* Phone 23b: the contact, -1 the active one */
-    outbox_extra_t extra;       /* Phone 23b: a reply's quote, the forwarded mark */
-    char *text;                 /* PSRAM, NUL-terminated */
-} core_outgoing_t;
-static QueueHandle_t s_send_queue = NULL;
-static portMUX_TYPE s_send_queue_lock = portMUX_INITIALIZER_UNLOCKED;
-
-static QueueHandle_t send_queue(void)
-{
-    if (!s_send_queue) {
-        QueueHandle_t q = xQueueCreate(4, sizeof(core_outgoing_t));
-        taskENTER_CRITICAL(&s_send_queue_lock);
-        if (!s_send_queue) { s_send_queue = q; q = NULL; }
-        taskEXIT_CRITICAL(&s_send_queue_lock);
-        if (q) vQueueDelete(q);
-    }
-    return s_send_queue;
-}
-
-static void outgoing_free(core_outgoing_t *m)
-{
-    if (m->text) {
-        sodium_memzero(m->text, strlen(m->text));
-        heap_caps_free(m->text);
-    }
-    sodium_memzero(m, sizeof(*m));
-}
-
-size_t simplego_core_text_cost(const char *text)
-{
-    return text ? smp_chat_json_escaped_len(text) : 0;
-}
-
-int simplego_core_send_text(const char *text, uint32_t ui_seq)
-{
-    return simplego_core_send_msg(-1, text, ui_seq, NULL, false);
-}
-
-int simplego_core_send_msg(int slot, const char *text, uint32_t ui_seq, const char *quote_id, bool forwarded)
-{
-    if (!text || text[0] == '\0' || slot < -1 || slot >= SG_MAX_CONTACTS) return SG_SEND_E_ARG;
-    if (quote_id && (strlen(quote_id) >= OUTBOX_QUOTE_MAX || (quote_id[0] && forwarded))) return SG_SEND_E_ARG;
-    /* refused whole, before anything of it is copied (Phone 27) */
-    if (simplego_core_text_cost(text) > SG_TEXT_MAX) return SG_SEND_E_TOO_LONG;
-    QueueHandle_t q = send_queue();
-    if (!q) return SG_SEND_E_NO_MEMORY;
-    size_t len = strlen(text);
-    core_outgoing_t m = { .ui_seq = ui_seq, .slot = (int16_t)slot };
-    m.text = heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM);
-    if (!m.text) return SG_SEND_E_NO_MEMORY;
-    memcpy(m.text, text, len + 1);
-    if (quote_id) memcpy(m.extra.quote_id, quote_id, strlen(quote_id) + 1);
-    m.extra.forwarded = forwarded;
-    if (xQueueSend(q, &m, 0) != pdTRUE) {
-        outgoing_free(&m);
-        return SG_SEND_E_QUEUE_FULL;
-    }
-    sodium_memzero(&m, sizeof(m));      /* the queue owns the copy now */
-    return SG_SEND_OK;
 }
 
 // seq <-> msg_id mapping for delivery receipt matching. Room for a full
@@ -1384,7 +1319,6 @@ static void app_init_run(uint8_t **local_block_out)
 
     invite_init();   /* invitation and join state, in PSRAM */
     chat_rx_init();
-    own_msg_start();   /* Phone 18t: messages that wait for their contact's relay */
 #if CONFIG_SIMPLEGO_FILES
     sg_outfile_load();   /* Phone 18f: files that wait to be sent */
 #endif
@@ -2423,6 +2357,17 @@ int64_t sg_wall_now(void)
     return (int64_t)time(NULL);
 }
 
+/* Phone 38b: when the clock is set, what was written before gets its time */
+static void app_clock(void)
+{
+    if (own_msg_clock() && core_events_on()) {
+        sg_event_t evt = {0};
+        evt.type = SG_EVT_CHATS_CHANGED;
+        core_emit(&evt);
+        smp_history_show_new(smp_get_active_contact());
+    }
+}
+
 static void timed_gone(int slot, const char *msg_id)
 {
     if (!core_events_on()) return;
@@ -2559,6 +2504,7 @@ static void app_local_work(void)
     if (s_chats_loaded) {
         timed_tick();
         timed_scan();                /* Phone 38: a lost list of them is made again */
+        app_clock();
     }
     if (s_history_load_pending >= 0) {
         int slot = s_history_load_pending;
@@ -2574,6 +2520,8 @@ static bool app_offline(void)
 {
     return !s_owner || (xEventGroupGetBits(s_owner) & OWN_TO_APP);
 }
+
+bool smp_app_offline(void) { return app_offline(); }
 
 /* A new contact: reply queue, handshake state, then the contact list,
  * so a saved contact always has both. */
@@ -2634,13 +2582,11 @@ static void app_rq_save(void)
     }
 }
 
-static void app_send_queue_store(void);
-
 /* Phone 15b: the core stops (a profile lock): what waits for the App
  * Task's next turn is stored now */
 static void app_store_pending(void)
 {
-    app_send_queue_store();          /* Phone 18t: typed, not yet sent: pending */
+    typed_stop();                    /* Phone 38b: every typed text is stored */
     msg_act_drop();                  /* Phone 23b: edits, deletions, reactions not sent: nothing changed */
     app_payload_drop();              /* Phone 27: App payloads not sent (the Apps keep their own) */
     chat_local_drop();               /* Phone 23c: nothing of them was done, the code is wiped */
@@ -2763,50 +2709,6 @@ static void app_process_deferred_work(void)
     /* Session 49: Queue Rotation processing */
     if (rotation_is_active()) {
         app_rotation_step();
-    }
-}
-
-/* ---- Typed texts: the outbox (smp_outbox.h, smp_own_msg.c) ---- */
-
-static bool own_active(int slot)
-{
-    return slot >= 0 && slot < MAX_CONTACTS && contacts_db.contacts &&
-           contacts_db.contacts[slot].active;
-}
-
-static void app_process_send_queue(void)
-{
-    core_outgoing_t out;
-    QueueHandle_t q = s_send_queue;
-    while (q && xQueueReceive(q, &out, 0) == pdTRUE) {
-        ESP_LOGD(TAG_APP, "Sending a text");
-        uint32_t seq = out.ui_seq;
-        /* Read once: the user may open another chat while this one sends
-         * (Phone 23b: a forward names its contact) */
-        int msg_idx = out.slot >= 0 ? out.slot : s_active_contact_idx;
-
-        if (!own_active(msg_idx)) {
-            ESP_LOGE(TAG_APP, "   [FAIL] Active contact [%d] is not active!", msg_idx);
-            smp_notify_ui_delivery_status(seq, MSG_STATUS_FAILED, msg_idx);
-        } else {
-            /* stored, its line in the chat, then sent now, or it waits (no
-             * relay connection, nothing of it encrypted), or refused
-             * (smp_outbox.h) */
-            outbox_submit_ex(msg_idx, seq, out.text, &out.extra, app_offline());
-        }
-        outgoing_free(&out);
-    }
-}
-
-/* The core stops (a profile lock): what the UI queued is stored as pending */
-static void app_send_queue_store(void)
-{
-    core_outgoing_t out;
-    QueueHandle_t q = s_send_queue;
-    while (q && xQueueReceive(q, &out, 0) == pdTRUE) {
-        int slot = out.slot >= 0 ? out.slot : s_active_contact_idx;
-        if (own_active(slot)) outbox_store_ex(slot, out.ui_seq, out.text, &out.extra);
-        outgoing_free(&out);
     }
 }
 
@@ -3145,7 +3047,7 @@ void smp_app_run(void)
         app_process_deferred_work();
         /* Phone 18t: without a relay connection a message waits in the
          * outbox (stored), and is sent after the next connection */
-        app_process_send_queue();
+        typed_app(app_offline());
         msg_act_process(app_offline());          /* Phone 23b: edits, deletions, reactions */
         app_payload_process(app_offline());      /* Phone 27: App payloads */
         if (chat_local_process() && core_events_on()) {      /* Phone 23c: unread, clear history, security code */
@@ -3456,6 +3358,8 @@ int smp_tasks_stop(void)
     if (sg_rxload_stop() != 0) return -1;
 #endif
 
+    if (!typed_free()) return -1;       /* its task would store with keys that are gone */
+
     /* every connection the App Task owns */
     s_ssl = NULL;
     smp_server_disconnect(&s_main);
@@ -3470,12 +3374,6 @@ int smp_tasks_stop(void)
     if (app_to_net_buf) {
         vRingbufferDeleteWithCaps(app_to_net_buf);
         app_to_net_buf = NULL;
-    }
-    if (s_send_queue) {
-        core_outgoing_t out;
-        while (xQueueReceive(s_send_queue, &out, 0) == pdTRUE) outgoing_free(&out);
-        vQueueDelete(s_send_queue);
-        s_send_queue = NULL;
     }
     smp_frame_pool_deinit();
     if (s_owner) {

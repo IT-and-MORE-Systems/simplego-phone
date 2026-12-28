@@ -307,7 +307,7 @@ static bool clear_steps(int slot)
     if (clr_is(CLR_WAITING, slot)) {
         smp_history_hold((uint8_t)slot, true);
         timed_slot_gone(slot);
-        outbox_delete(slot);
+        if (!outbox_delete(slot)) return false;
         xftp_rx_waiting_drop(slot);
         if (!clr_done(CLR_WAITING, slot)) return false;
     }

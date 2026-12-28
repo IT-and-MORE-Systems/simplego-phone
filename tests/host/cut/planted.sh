@@ -17,7 +17,8 @@ rm -rf "$D"; mkdir -p "$D"
 [ -f "$OUT/cut/inc.txt" ] || { echo "run build.sh $OUT first"; exit 1; }
 
 # planted NAME RULE CASE GROUPS SOURCE SED: RULE 1 to 8, or "line" (a
-# situation that must fail), or "read" (test_unreadable must fail)
+# situation that must fail), or "read" (test_unreadable must fail), or
+# "typed" (test_typed must fail, CASE is one of its names)
 planted()
 {
     n="$1"; rule="$2"; case="$3"; groups="$4"; src="$5"; how="$6"
@@ -32,6 +33,7 @@ planted()
     fi
     x=; [ "$b" = smp_storage ] && x="-Dsmp_storage_sd_available=smp_storage_sd_of_the_device -Dsmp_storage_sd_again=smp_storage_sd_again_of_the_device"
     main=test_power_cut; [ "$rule" = read ] && main=test_unreadable
+    [ "$rule" = typed ] && main=test_typed
     # shellcheck disable=SC2046
     if ! gcc -c -O1 -w $x -include "$HERE/cut/cut_port.h" $(cat "$OUT/cut/inc.txt") "$d/$b.c" -o "$d/$b.o" 2> "$d/log"; then
         echo "$n: does not compile" > "$d/res"
@@ -44,7 +46,7 @@ planted()
     # a fault may take the harness down with it: that is found, too, but it
     # has to be the rule that is meant
     "$d/t" $groups "$case" > "$d/out" 2>&1
-    if [ "$rule" = line ] || [ "$rule" = read ]; then
+    if [ "$rule" = line ] || [ "$rule" = read ] || [ "$rule" = typed ]; then
         grep -q "^FAIL \|FAIL:" "$d/out" && r=found || r=MISSED
     else
         grep -q "rule $rule:" "$d/out" && r=found || r=MISSED
@@ -63,7 +65,7 @@ planted "the two parts of the ratchet are stored one by one" 4 turn -g1 protocol
     '/^static bool journal_write/,/^}/s/bool ok = smp_storage_save_blob_sync.*/bool ok = true;/' &
 wait
 planted "an own message is sent before it is in the chat" 5 direct -g1 state/smp_outbox \
-    's/bool noted = .*/bool noted = true;/' &
+    's/^        noted = s_ops->note(slot, m);/        noted = true;/' &
 planted "the index's helper is not looked at" 6 filemv -g1 state/sg_files \
     's/if (s == 1 && (m != 1/if (s == 5 \&\& (m != 1/' &
 planted "a note is written without its helper" 6 notec -g1 state/sg_vault \
@@ -132,6 +134,32 @@ planted "a text that went with another card is forgotten" line situations -g0 co
 wait
 planted "a part of a description is not kept" 6 parts -g1 state/sg_filewait \
     's/^    if (len > PART_MAX/    if (true || len > PART_MAX/' &
+wait
+
+# Phone 38b: the storing task beside the App Task, and the clock that is set
+# late. -p0/2: every second point, that is enough to find these
+planted "the outbox has no lock" typed "two go out" -p0/2 state/smp_outbox \
+    's/^    xSemaphoreTakeRecursive(.*//;s/^static void unlock(void) .*/static void unlock(void) {}/' &
+planted "the index before the record" typed "while one" -p0/2 state/smp_outbox \
+    's/^    if (!rec_save(slot, id, m, len)) return OUTBOX_ERR;//;s/^    s_new\[slot\]++;/    if (!rec_save(slot, id, m, len)) return OUTBOX_ERR; s_new[slot]++;/' &
+planted "a text goes to the chat that is open now" typed "changed after" -p0/2 core/smp_typed \
+    's/outbox_put(m.slot, /outbox_put(smp_get_active_contact(), /' &
+planted "a text goes to the next contact of the slot" typed "is deleted" -p0/2 state/smp_outbox \
+    's/ || s_ops->contact_gen(slot) != gen//' &
+wait
+planted "what waited stays for the next contact" typed "is deleted" -p0/2 state/smp_outbox \
+    's/return gone \&\& !index;/return true;/;s/index ? s_count\[slot\] : 0/0/' &
+planted "a lock does not wait for what was typed" typed "a lock" -p0/2 core/smp_typed \
+    '/^void typed_stop/,/^}/s/^    while (typed_step(0)) {}.*//' &
+planted "the line gets its time before the record" typed clock "" state/smp_outbox \
+    's/^    m->timestamp = ts;$/    { extern int own_msg_time(int, const char *, int64_t); own_msg_time(slot, m->msg_id, ts); } m->timestamp = ts;/' &
+planted "a corrected time ends the look for its line" typed clock "" state/smp_outbox \
+    's/^    m->session = 0;$//' &
+wait
+planted "a message that went out before the clock keeps 1970" typed clock "" state/smp_outbox \
+    's/^    if (sg_stamp_unset(ts) \&\& !s_ops->later.*//' &
+planted "the running time of another start is taken for this one" typed clock "" core/sg_stamp \
+    's/start == sg_stamp_start() \&\& //' &
 wait
 
 fails=0
