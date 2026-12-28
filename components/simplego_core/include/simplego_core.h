@@ -381,7 +381,8 @@ typedef struct {
     uint8_t   delivery_status; // HISTORY_STATUS_SENT/DELIVERED/FAILED/PENDING
     int64_t   timestamp;       // Unix time (s): an own message when it was written, a received
                                // one when the relay took it (Phone 38). Not the order: that is
-                               // the order of arrival, as loaded
+                               // the order of arrival, as loaded. In a batch 0 (Phone 38b): not
+                               // known, the clock is not set yet
     uint16_t  text_len;        // length of text in bytes
     uint8_t   flags;           // HISTORY_FLAG_*
     char      msg_id[HISTORY_MSG_ID_MAX];     // chat message id, "" if none
@@ -400,6 +401,8 @@ typedef struct {
     uint8_t   relay_id[24];
     uint8_t   relay_id_len;    // 0: not known
     uint16_t  relay_no;
+    uint32_t  clock_start;     // Phone 38b, the core's own: the start of the chip an own message
+                               // without a time counts from (sg_stamp.h), 0: none
     char      text[HISTORY_MAX_TEXT];  // UTF-8 message text
 } history_message_t;
 
@@ -649,7 +652,8 @@ void sg_info_format_en(const sg_info_t *info, char *out, size_t cap);
 #define SG_CHAT_PREVIEW_MAX 96
 
 typedef struct {
-    int64_t  timestamp;             /* of the last message (Unix s), 0 = none */
+    int64_t  timestamp;             /* of the last message (Unix s), 0 = not known: written before
+                                     * the clock was set (Phone 38b) */
     uint16_t total;                 /* messages stored */
     uint16_t unread;                /* received messages not read yet */
     uint8_t  flags;                 /* HISTORY_FLAG_* of the last message */

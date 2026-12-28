@@ -115,7 +115,9 @@ typedef struct __attribute__((packed)) {
  *    'Q' quote_dir(1) id_len(1) quote_id text_len(1) quote_text (Phone 23b),
  *    'R' len(1) own_reactions (Phone 23b),
  *    'I' len(1) relay_id(len - 2) no(2) (Phone 38: the relay's message a
- *    received one came in, and its place in it)]
+ *    received one came in, and its place in it),
+ *    'U' len(1) start(4) (Phone 38b: an own message written before the clock
+ *    was set: timestamp is the running time of this start, sg_stamp.h)]
  *   ['P' zeros: padding to the end (Phone 38)]
  * Readers ignore bytes after the text they do not know, so older records
  * simply have no extension.
@@ -206,7 +208,8 @@ esp_err_t smp_history_walk(uint8_t slot, history_walk_t *w, int max,
 typedef bool (*history_update_fn)(history_message_t *m, void *ctx);
 
 /** smp_history_update_by_id for an own text that was written at `written`
- *  (Unix seconds). Own texts stand in the order they were written, so the look
+ *  (Unix seconds; 0: its time is not sure, then the whole chat is looked
+ *  through). Own texts stand in the order they were written, so the look
  *  backwards ends at one that is clearly older: a line that is not there costs
  *  a look at the newest messages, not at the whole chat (Phone 38: six seconds
  *  with 1,200 messages). */

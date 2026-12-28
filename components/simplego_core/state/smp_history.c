@@ -74,6 +74,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "smp_tasks.h"      // Phone 18s: sg_timed_boot_run
+#include "sg_stamp.h"       // Phone 38b: times before the clock was set
 
 static const char *TAG = "HISTORY";
 
@@ -409,10 +410,13 @@ void smp_history_process_pending(void)
  *   'R' len(1) own_reactions                               the device's reactions
  * Phone 38, after those:
  *   'I' len(1) relay_id no(u16 BE)   the relay's message it came in
+ *   'U' 4 start(u32 BE)              Phone 38b: written while the clock was not
+ *                                    set, timestamp counts from that start
  *   'P' zeros to the end             room for changes, always the last */
 #define HISTORY_QUOTE_TAG 'Q'
 #define HISTORY_OWN_TAG   'R'
 #define HISTORY_RELAY_TAG 'I'
+#define HISTORY_CLOCK_TAG 'U'
 #define HISTORY_PAD_TAG   'P'
 
 static bool history_has_timed(const history_message_t *m)
@@ -428,7 +432,7 @@ static bool history_has_quote(const history_message_t *m)
 static bool history_has_ext(const history_message_t *m)
 {
     return m->flags != 0 || m->msg_id[0] != '\0' || m->reactions[0] != '\0' || history_has_timed(m) ||
-           history_has_quote(m) || m->own_reactions[0] != '\0' || m->relay_id_len != 0;
+           history_has_quote(m) || m->own_reactions[0] != '\0' || m->relay_id_len != 0 || m->clock_start != 0;
 }
 
 /* The length a plaintext of len bytes is written with: old_len for a
@@ -459,6 +463,7 @@ static uint8_t *history_pack(const history_message_t *m, size_t old_len, size_t 
     if (own_len) ext_len += 2 + own_len;
     uint8_t rl = m->relay_id_len <= HISTORY_RELAY_ID_MAX ? m->relay_id_len : 0;
     if (rl) ext_len += 2u + rl + 2u;
+    if (m->clock_start) ext_len += 6;
     size_t len = padded_len(V2_PT_HEADER + text_len + ext_len, old_len);
 
     uint8_t *pt = calloc(1, len);
@@ -508,6 +513,11 @@ static uint8_t *history_pack(const history_message_t *m, size_t old_len, size_t 
             o += rl;
             pt[o++] = (uint8_t)(m->relay_no >> 8);
             pt[o++] = (uint8_t)m->relay_no;
+        }
+        if (m->clock_start) {
+            pt[o++] = HISTORY_CLOCK_TAG;
+            pt[o++] = 4;
+            for (int i = 3; i >= 0; i--) pt[o++] = (uint8_t)(m->clock_start >> (i * 8));
         }
     }
     if (o < len) pt[o] = HISTORY_PAD_TAG;       /* zeros follow */
@@ -599,7 +609,12 @@ static bool history_unpack(const uint8_t *pt, size_t pt_len, bool has_status,
                         m->relay_id_len = (uint8_t)(l - 2);
                         memcpy(m->relay_id, &pt[q + 2], m->relay_id_len);
                         m->relay_no = (uint16_t)((pt[q + l] << 8) | pt[q + l + 1]);
+                        q += 2u + l;
                     }
+                }
+                /* Phone 38b: written while the clock was not set */
+                if (q + 6 <= pt_len && pt[q] == HISTORY_CLOCK_TAG && pt[q + 1] == 4) {
+                    for (int b = 2; b <= 5; b++) m->clock_start = (m->clock_start << 8) | pt[q + b];
                 }
             }
             m->flags = flags;
@@ -2190,12 +2205,12 @@ static uint32_t *older_offsets(uint8_t slot, const hist_slot_t *s, uint32_t n)
 
 /* a clock that is set by the network may go back by a little */
 #define OWN_OLDER_S  3600
-#define CLOCK_SET    1700000000
 
 static bool older_own(const history_message_t *m, int64_t written)
 {
-    return written > CLOCK_SET && m->direction == HISTORY_DIR_SENT && !(m->flags & HISTORY_FLAG_INFO_REC) &&
-           m->timestamp > CLOCK_SET && m->timestamp < written - OWN_OLDER_S;
+    /* one whose own time is not known yet says nothing (Phone 38b) */
+    return !sg_stamp_unset(written) && m->direction == HISTORY_DIR_SENT && !(m->flags & HISTORY_FLAG_INFO_REC) &&
+           !sg_stamp_unset(m->timestamp) && m->timestamp < written - OWN_OLDER_S;
 }
 
 /* written: 0, or as smp_history_look_own */
@@ -2429,7 +2444,7 @@ static void sum_preview(char *dst, const history_message_t *m)
 
 static void sum_set_last(sg_chat_summary_t *s, const history_message_t *m)
 {
-    s->timestamp = m->timestamp;
+    s->timestamp = sg_stamp_unset(m->timestamp) ? 0 : m->timestamp;     /* Phone 38b: never 1970 */
     s->flags = m->flags;
     s->delivery_status = m->delivery_status;
     s->outgoing = m->direction == HISTORY_DIR_SENT;
