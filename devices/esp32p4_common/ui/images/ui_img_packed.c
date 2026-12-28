@@ -147,7 +147,6 @@ extern const uint8_t ui_img_mic_26_z[262];
 extern const uint8_t ui_img_x_22_z[95];
 extern const uint8_t ui_img_lr_vault_44_z[3745];
 extern const uint8_t ui_img_lr_folder_44_z[3825];
-extern const uint8_t ui_img_lr_info_44_z[3899];
 extern const uint8_t ui_img_lr_info_40_z[3062];
 extern const uint8_t ui_img_lr_trash_44_z[3738];
 extern const uint8_t ui_img_lr_reply_44_z[3602];
@@ -178,7 +177,6 @@ extern const uint8_t ui_img_lr_help_40_z[3715];
 extern const uint8_t ui_img_server_16_z[79];
 extern const uint8_t ui_img_eye_amber_16_z[127];
 extern const uint8_t ui_img_lock_16_z[128];
-extern const uint8_t ui_img_lr_server_44_z[3858];
 extern const uint8_t ui_img_lr_eye_44_z[3723];
 extern const uint8_t ui_img_lr_warning_44_z[3704];
 extern const uint8_t ui_img_lr_star_44_z[3732];
@@ -522,7 +520,6 @@ const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N] = {
     { &ui_img_x_22, ui_img_x_22_z, 95 },
     { &ui_img_lr_vault_44, ui_img_lr_vault_44_z, 3745 },
     { &ui_img_lr_folder_44, ui_img_lr_folder_44_z, 3825 },
-    { &ui_img_lr_info_44, ui_img_lr_info_44_z, 3899 },
     { &ui_img_lr_info_40, ui_img_lr_info_40_z, 3062 },
     { &ui_img_lr_trash_44, ui_img_lr_trash_44_z, 3738 },
     { &ui_img_lr_reply_44, ui_img_lr_reply_44_z, 3602 },
@@ -553,7 +550,6 @@ const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N] = {
     { &ui_img_server_16, ui_img_server_16_z, 79 },
     { &ui_img_eye_amber_16, ui_img_eye_amber_16_z, 127 },
     { &ui_img_lock_16, ui_img_lock_16_z, 128 },
-    { &ui_img_lr_server_44, ui_img_lr_server_44_z, 3858 },
     { &ui_img_lr_eye_44, ui_img_lr_eye_44_z, 3723 },
     { &ui_img_lr_warning_44, ui_img_lr_warning_44_z, 3704 },
     { &ui_img_lr_star_44, ui_img_lr_star_44_z, 3732 },

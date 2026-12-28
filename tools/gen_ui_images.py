@@ -12,6 +12,9 @@
 #
 # Output: devices/esp32p4_common/ui/images/ui_img_*.c and ui_images.h.
 #
+# A picture that two names would have is stored once: the second name is a
+# #define for the first in ui_images.h.
+#
 # What is rendered here (as CSS draws it, 8x supersampled, area-averaged):
 #  - Leuchtring icons: 2 or 2.5 px gold ring, radial disc from #2A2416 at
 #    the top to #0F0F11 (radial-gradient(120% 140% at 50% 0%, ... 70%)),
@@ -1929,10 +1932,16 @@ def main() -> int:
            '#ifndef UI_IMAGES_H', '#define UI_IMAGES_H', '', '#include "lvgl.h"', '']
     total = 0
     accent = []
+    seen = {}                   # a picture that is there already -> its name
     for entry in imgs:
         name, img, what = entry[:3]
         fmt = entry[3] if len(entry) > 3 else 'ARGB8888'
         acc = fmt == 'ARGB8888' and name not in NEUTRAL
+        key = (fmt, acc, img.size, img.tobytes())
+        if key in seen:
+            hdr.append(f'#define {name} {seen[key]}   /* the same picture: {what} */')
+            continue
+        seen[key] = name
         n = write_c(name, img, fmt, acc)
         total += n
         if acc:

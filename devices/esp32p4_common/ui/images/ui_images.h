@@ -196,7 +196,7 @@ extern lv_image_dsc_t ui_img_vault_15;   /* 15x15, file bubble: "In the vault" (
 extern lv_image_dsc_t ui_img_x_22;   /* 22x22, picture loading: cancel (accent) */
 extern lv_image_dsc_t ui_img_lr_vault_44;   /* 72x72, ConvFileSheet: show in the vault; VaultHome (accent) */
 extern lv_image_dsc_t ui_img_lr_folder_44;   /* 72x72, ConvFileSheet: save to another folder (accent) */
-extern lv_image_dsc_t ui_img_lr_info_44;   /* 72x72, ConvFileSheet: details (accent) */
+#define ui_img_lr_info_44 ui_img_lr_about_44   /* the same picture: ConvFileSheet: details */
 extern lv_image_dsc_t ui_img_lr_info_40;   /* 68x68, Viewer: details and metadata (Phone 18s) (accent) */
 extern lv_image_dsc_t ui_img_lr_trash_44;   /* 72x72, ConvFileSheet: delete from this chat (accent) */
 extern lv_image_dsc_t ui_img_lr_reply_44;   /* 72x72, Menu: reply (accent) */
@@ -228,7 +228,7 @@ extern lv_image_dsc_t ui_img_lr_help_40;   /* 68x68, UnknownServerFull: about fi
 extern lv_image_dsc_t ui_img_server_16;   /* 16x16, UnknownServerFull: a line (accent) */
 extern lv_image_dsc_t ui_img_eye_amber_16;   /* 16x16, UnknownServerFull, Info: what the server sees */
 extern lv_image_dsc_t ui_img_lock_16;   /* 16x16, UnknownServerFull: a line (accent) */
-extern lv_image_dsc_t ui_img_lr_server_44;   /* 72x72, UnknownServerInfo: what is a file server (accent) */
+#define ui_img_lr_server_44 ui_img_lr_relays_44   /* the same picture: UnknownServerInfo: what is a file server */
 extern lv_image_dsc_t ui_img_lr_eye_44;   /* 72x72, UnknownServerInfo: what the server sees (accent) */
 extern lv_image_dsc_t ui_img_lr_warning_44;   /* 72x72, UnknownServerInfo: the risk (accent) */
 extern lv_image_dsc_t ui_img_lr_star_44;   /* 72x72, UnknownServerInfo: your three choices (accent) */
@@ -460,7 +460,7 @@ typedef struct {
     const uint8_t *z;
     uint32_t z_size;
 } ui_img_packed_t;
-#define UI_IMG_PACKED_N 373
+#define UI_IMG_PACKED_N 371
 extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 
 /** Make every packed image and every accent image one that is unpacked
@@ -469,7 +469,7 @@ extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 void ui_images_unpack(void);
 
 /* the images drawn in gold, recoloured for the accent (ui_accent.c) */
-#define UI_IMG_ACCENT_N 264
+#define UI_IMG_ACCENT_N 262
 extern lv_image_dsc_t *const ui_img_accent[UI_IMG_ACCENT_N];
 
 #endif /* UI_IMAGES_H */
