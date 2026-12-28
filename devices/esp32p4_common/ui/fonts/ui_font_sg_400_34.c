@@ -12,6 +12,7 @@
 #else
 #include "lvgl.h"
 #endif
+#include "ui_font_shared.h"
 
 #ifndef UI_FONT_SG_400_34
 #define UI_FONT_SG_400_34 1
@@ -676,12 +677,7 @@ static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
  *  CHARACTER MAPPING
  *--------------------*/
 
-static const uint16_t unicode_list_0[] = {
-    0x0, 0x5, 0x8, 0x9, 0xb, 0xc, 0xd, 0xe,
-    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
-    0x18, 0x19, 0x1d, 0x25, 0x26, 0x45, 0x48, 0x4c,
-    0x4f, 0x52, 0x80, 0xb7, 0xd7, 0x21f2
-};
+#define unicode_list_0 ui_font_tab_1b64c85a
 
 /*Collect the unicode lists and glyph_id offsets*/
 static const lv_font_fmt_txt_cmap_t cmaps[] =
@@ -698,95 +694,7 @@ static const lv_font_fmt_txt_cmap_t cmaps[] =
 
 
 /*Pair left and right glyphs for kerning*/
-static const uint8_t kern_pair_glyph_ids[] =
-{
-    1, 6,
-    1, 7,
-    1, 8,
-    3, 4,
-    3, 9,
-    3, 10,
-    3, 11,
-    3, 13,
-    3, 15,
-    3, 17,
-    3, 18,
-    3, 22,
-    3, 25,
-    6, 1,
-    6, 9,
-    6, 10,
-    6, 15,
-    6, 16,
-    6, 18,
-    6, 22,
-    6, 25,
-    7, 1,
-    7, 16,
-    8, 1,
-    8, 9,
-    8, 10,
-    8, 15,
-    8, 16,
-    8, 18,
-    8, 22,
-    8, 25,
-    9, 4,
-    9, 6,
-    9, 8,
-    9, 16,
-    11, 7,
-    11, 12,
-    11, 13,
-    11, 16,
-    11, 18,
-    12, 10,
-    13, 10,
-    13, 16,
-    14, 10,
-    14, 11,
-    14, 16,
-    15, 4,
-    15, 6,
-    15, 8,
-    15, 10,
-    15, 11,
-    15, 16,
-    16, 6,
-    16, 7,
-    16, 8,
-    16, 9,
-    16, 10,
-    16, 11,
-    16, 13,
-    16, 15,
-    16, 17,
-    16, 18,
-    17, 4,
-    17, 16,
-    18, 4,
-    18, 6,
-    18, 8,
-    18, 16,
-    20, 7,
-    21, 6,
-    21, 7,
-    21, 8,
-    21, 22,
-    21, 25,
-    22, 4,
-    22, 6,
-    22, 8,
-    23, 4,
-    25, 4,
-    25, 6,
-    25, 8,
-    26, 6,
-    26, 7,
-    26, 8,
-    26, 22,
-    26, 25
-};
+#define kern_pair_glyph_ids ui_font_tab_45a15760
 
 /* Kerning between the respective left and right glyphs
  * 4.4 format which needs to scaled with `kern_scale`*/

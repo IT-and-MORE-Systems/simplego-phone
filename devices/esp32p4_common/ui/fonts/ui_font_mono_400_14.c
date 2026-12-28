@@ -12,6 +12,7 @@
 #else
 #include "lvgl.h"
 #endif
+#include "ui_font_shared.h"
 
 #ifndef UI_FONT_MONO_400_14
 #define UI_FONT_MONO_400_14 1
@@ -2825,10 +2826,7 @@ static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
  *  CHARACTER MAPPING
  *--------------------*/
 
-static const uint16_t unicode_list_2[] = {
-    0x0, 0x5, 0x6, 0x7, 0x8, 0x9, 0xa, 0xb,
-    0xf, 0x13, 0x99
-};
+#define unicode_list_2 ui_font_tab_5a5bc4ee
 
 /*Collect the unicode lists and glyph_id offsets*/
 static const lv_font_fmt_txt_cmap_t cmaps[] =

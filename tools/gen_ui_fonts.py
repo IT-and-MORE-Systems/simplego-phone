@@ -23,8 +23,6 @@
 #   SpaceGrotesk-Medium.ttf
 #       the instance at wght 500 (wght=500), template release 1: the
 #       technical lines and the list's counts
-#   SpaceGrotesk-Bold.ttf
-#       Space Grotesk 2.0.0, ttf/static
 #   Inter-Italic.ttf
 #       Inter 4.1, extras/ttf (Phone 19j: italic in formatted messages)
 #   DejaVuSansMono.ttf
@@ -36,6 +34,7 @@
 # LV_FONT_CONV is the lv_font_conv 1.5.3 executable (npm lv_font_conv).
 #
 # Output: devices/esp32p4_common/ui/fonts/ (one .c per font, ui_fonts.h,
+# ui_font_shared.c/.h with the tables several fonts have alike (font_share.py),
 # the three licence texts). Only the weights and sizes the approved design
 # uses (SIZES below).
 
@@ -43,6 +42,8 @@ import os
 import shutil
 import subprocess
 import sys
+
+import font_share
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'devices', 'esp32p4_common', 'ui', 'fonts')
@@ -83,7 +84,6 @@ FAMILIES = {
     'sg_400': 'SpaceGrotesk-Regular.ttf',
     'sg_500': 'SpaceGrotesk-Medium.ttf',
     'sg_600': 'SpaceGrotesk-SemiBold.ttf',
-    'sg_700': 'SpaceGrotesk-Bold.ttf',
 }
 
 # family: [(size, ranges)]
@@ -103,7 +103,7 @@ SIZES = {
     'inter_600': [(11, TEXT_RANGES),                       # Phone 24: the day separator
                   (12, TEXT_RANGES), (13, TEXT_RANGES), (14, TEXT_RANGES),   # 12: palette sections
                   (15, TEXT_RANGES), (16, TEXT_RANGES), (17, TEXT_RANGES)],
-    'inter_400i': [(15, TEXT_RANGES), (16, TEXT_RANGES)],                     # Phone 19j: italic in bubbles
+    'inter_400i': [(15, TEXT_RANGES)],                                        # Phone 19j: italic in bubbles
     'mono_400': [(14, TEXT_RANGES)],                        # Phone 19j: code in bubbles
     'sg_400': [(34, CALC_RANGES), (44, CALC_RANGES), (64, CALC_RANGES),
                (100, TOR_CLOCK_RANGES)],                    # Phone 19d: the Tor start screen's countdown
@@ -113,7 +113,6 @@ SIZES = {
                (20, TEXT_RANGES), (22, TEXT_RANGES), (24, TEXT_RANGES), (26, TEXT_RANGES),
                (28, TEXT_RANGES),                                  # 28: UnknownServerFull (Phone 18)
                (30, TEXT_RANGES), (38, INITIAL_RANGES), (44, INITIAL_RANGES)],
-    'sg_700': [(22, '0x20,0x47,0x4F')],          # "GO"
 }
 
 
@@ -157,6 +156,7 @@ def main() -> int:
         for n in names:
             f.write(f'LV_FONT_DECLARE({n})\n')
         f.write('\n#endif /* UI_FONTS_H */\n')
+    font_share.share(OUT)
     shutil.copyfile(os.path.join(fdir, 'Inter-LICENSE.txt'), os.path.join(OUT, 'OFL-Inter.txt'))
     shutil.copyfile(os.path.join(fdir, 'SpaceGrotesk-OFL.txt'), os.path.join(OUT, 'OFL-SpaceGrotesk.txt'))
     shutil.copyfile(os.path.join(fdir, 'DejaVu-LICENSE.txt'), os.path.join(OUT, 'LICENSE-DejaVu.txt'))

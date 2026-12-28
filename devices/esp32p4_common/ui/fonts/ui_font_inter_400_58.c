@@ -12,6 +12,7 @@
 #else
 #include "lvgl.h"
 #endif
+#include "ui_font_shared.h"
 
 #ifndef UI_FONT_INTER_400_58
 #define UI_FONT_INTER_400_58 1
@@ -3438,16 +3439,9 @@ static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
  *  CHARACTER MAPPING
  *--------------------*/
 
-static const uint16_t unicode_list_0[] = {
-    0x0, 0x5, 0x8, 0x9, 0xb, 0xc, 0xd, 0xe,
-    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
-    0x18, 0x19, 0x1d, 0x25, 0x26, 0x3e
-};
+#define unicode_list_0 ui_font_tab_2111d123
 
-static const uint16_t unicode_list_2[] = {
-    0x0, 0x12, 0x13, 0x19, 0x37, 0x57, 0x320, 0x1f86,
-    0x1fdb, 0x2172, 0x217a
-};
+#define unicode_list_2 ui_font_tab_a9a5f724
 
 /*Collect the unicode lists and glyph_id offsets*/
 static const lv_font_fmt_txt_cmap_t cmaps[] =
@@ -3472,89 +3466,7 @@ static const lv_font_fmt_txt_cmap_t cmaps[] =
 
 
 /*Pair left and right glyphs for kerning*/
-static const uint8_t kern_pair_glyph_ids[] =
-{
-    5, 11,
-    5, 12,
-    5, 16,
-    6, 9,
-    6, 10,
-    6, 12,
-    6, 14,
-    6, 15,
-    6, 16,
-    6, 17,
-    6, 18,
-    7, 11,
-    7, 12,
-    7, 16,
-    8, 9,
-    8, 10,
-    8, 12,
-    8, 14,
-    8, 15,
-    8, 16,
-    8, 17,
-    8, 18,
-    9, 6,
-    9, 8,
-    9, 16,
-    9, 56,
-    11, 13,
-    12, 6,
-    12, 8,
-    12, 22,
-    12, 56,
-    13, 6,
-    13, 8,
-    13, 10,
-    13, 22,
-    13, 56,
-    14, 6,
-    14, 8,
-    14, 56,
-    15, 6,
-    15, 8,
-    15, 56,
-    16, 6,
-    16, 8,
-    16, 9,
-    16, 12,
-    16, 13,
-    16, 14,
-    16, 15,
-    16, 16,
-    16, 17,
-    16, 18,
-    16, 56,
-    17, 6,
-    17, 8,
-    17, 22,
-    17, 56,
-    18, 6,
-    18, 8,
-    18, 16,
-    18, 56,
-    22, 6,
-    22, 8,
-    22, 13,
-    22, 56,
-    54, 11,
-    54, 12,
-    54, 16,
-    56, 9,
-    56, 10,
-    56, 12,
-    56, 14,
-    56, 15,
-    56, 16,
-    56, 17,
-    56, 18,
-    57, 50,
-    58, 11,
-    58, 12,
-    58, 16
-};
+#define kern_pair_glyph_ids ui_font_tab_fa540bbb
 
 /* Kerning between the respective left and right glyphs
  * 4.4 format which needs to scaled with `kern_scale`*/
