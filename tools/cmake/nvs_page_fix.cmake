@@ -8,6 +8,11 @@
 # The build compiles a copy of that one file with the number in the look. The
 # ESP-IDF itself is not touched. Another ESP-IDF version stops here: see
 # whether it still needs this.
+#
+# Espressif has already changed the place in the development branch (e4cd1639,
+# 2026-12-22): the look skips an unfinished BLOB_DATA altogether and leaves it
+# to the clean-up in Storage::init(). The first ESP-IDF with that change needs
+# none of this file.
 function(sg_nvs_page_fix)
     idf_build_get_property(idf_path IDF_PATH)
     set(src "${idf_path}/components/nvs_flash/src/nvs_page.cpp")
