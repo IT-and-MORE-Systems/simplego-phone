@@ -39,6 +39,7 @@
 #include "p4_c6_update.h"
 #include "p4_events.h"
 #include "p4_files.h"
+#include "p4_pictures.h"
 #include "p4_send.h"
 #include "p4_memwatch.h"
 #include "p4_tor.h"
@@ -340,6 +341,9 @@ void app_main(void)
     ui_emoji_reserve();
     if (board && lvgl_port_lock(0)) {
         ui_images_start();          /* before anything draws an image */
+        /* Phone 38c: the App pages' pictures, checked here once (some 40 ms),
+         * not when the first of those pages opens */
+        p4_pictures_file();
         lvgl_port_unlock();
     }
     mem_report("board up");

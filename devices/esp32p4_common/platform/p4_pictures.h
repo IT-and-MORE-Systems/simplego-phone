@@ -21,5 +21,6 @@ typedef struct {
 
 /** The file of the partition, mapped, if it is the one of this build; NULL if
  *  the partition is missing, cannot be read or holds another file (the log
- *  says which). Checked once, at the first call. LVGL task only. */
+ *  says which). Checked once, at the first call (at the start, p4_main.c).
+ *  With the LVGL lock held. */
 const uint8_t *p4_pictures_file(void);
