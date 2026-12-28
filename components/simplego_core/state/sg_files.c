@@ -64,6 +64,7 @@
 #include "sg_profile.h"
 #include "sg_profile_keys.h"
 #include "sg_name.h"
+#include "sg_stamp.h"
 #include "smp_storage.h"
 #include "core_platform.h"
 #ifdef ESP_PLATFORM
@@ -238,10 +239,13 @@ static bool name_ok(const char *s)
     return false;
 }
 
+/* Phone 38b: before the clock is set the running time (sg_stamp.h), until
+ * sg_files_clock() */
 static int64_t now_s(void)
 {
-    return (int64_t)time(NULL);
+    return sg_stamp_now();
 }
+static int64_t s_open_run;      /* the index was opened then, if the clock was not set */
 
 static bool idx_name(const char *ext, char out[13])
 {
@@ -1401,6 +1405,7 @@ int sg_files_open(void)
         rc = 0;
     }
     s_x = x;
+    s_open_run = now_s();
     if (rc == 1) names_load();          /* Phone 24d: the names longer than the index holds */
     /* Phone 24e: an index without the flag (a new one, or one an older
      * firmware started) may have lost files the ledger lists */
@@ -2744,6 +2749,40 @@ int sg_files_note_put(uint32_t note, const char *title, int64_t edited, uint32_t
     if (rc == SG_FILES_OK) rc = idx_save();
     mx_give();
     return rc;
+}
+
+/* Phone 38b: the clock is set: what was added before gets its time. An
+ * item does not say in which start: what may be of this one counts as such,
+ * the others get the time now. False: the index is not open. */
+bool sg_files_clock(void)
+{
+    if (!enter()) return false;
+    int n = 0;
+    for (uint32_t i = 0; i < s_x->nnodes; i++) {
+        node_t *nd = &s_x->nodes[i];
+        if (nd->added <= 0 || !sg_stamp_unset(nd->added)) continue;
+        nd->added = sg_stamp_real(nd->added, nd->added >= s_open_run ? sg_stamp_start() : 0);
+        n++;
+    }
+    if (n) {
+        FLOGI("%d item(s) of the Vault got their time", n);
+        idx_save();
+    }
+    mx_give();
+    return true;
+}
+
+/* the time of a note's item, 0: none (Phone 38b) */
+int64_t sg_files_note_time(uint32_t note)
+{
+    if (!enter()) return 0;
+    int64_t t = 0;
+    for (uint32_t i = 0; i < s_x->nnodes && !t; i++) {
+        const node_t *n = &s_x->nodes[i];
+        if (!n->folder && n->area == SG_AREA_NOTES && n->note == note) t = n->added;
+    }
+    mx_give();
+    return t;
 }
 
 bool sg_files_note_has(uint32_t note)

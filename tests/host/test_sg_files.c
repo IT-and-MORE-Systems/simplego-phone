@@ -13,6 +13,7 @@
 #include "sg_ftype.h"
 #include "sg_meta.h"
 #include "sg_vault.h"
+#include "sg_stamp.h"
 #include "sg_send.h"
 #include "sg_entropy.h"
 #include "sg_profile_keys.h"
@@ -102,6 +103,11 @@ bool smp_tasks_stopping(void)
     s_stop_at--;
     return false;
 }
+
+/* Phone 38b: the clock is always set here (the power cut test has the other case) */
+int64_t sg_stamp_now(void) { return time(NULL); }
+int64_t sg_stamp_real(int64_t ts, uint32_t start) { (void)start; return sg_stamp_unset(ts) ? time(NULL) : ts; }
+uint32_t sg_stamp_start(void) { return 1; }
 
 static sg_note_info_t s_notes[3];
 static int s_nnotes;
@@ -1270,15 +1276,15 @@ static void test_send(void)
     tzset();
     sg_send_name(nm, sizeof(nm), SG_FT_JPEG, SG_XFTP_KIND_IMAGE, "a.jpg", 1796947920, 0);
     bool utc1 = strcmp(nm, "IMG_20261211_001200.jpg") == 0;
-    sg_send_name(nm, sizeof(nm), SG_FT_JPEG, SG_XFTP_KIND_IMAGE, "a.jpg", 951868799, 0);
-    bool utc2 = strcmp(nm, "IMG_20000229_235959.jpg") == 0;
+    sg_send_name(nm, sizeof(nm), SG_FT_JPEG, SG_XFTP_KIND_IMAGE, "a.jpg", 1835481599, 0);
+    bool utc2 = strcmp(nm, "IMG_20280229_235959.jpg") == 0;
     sg_send_name(nm, sizeof(nm), SG_FT_JPEG, SG_XFTP_KIND_IMAGE, "a.jpg", 0, 0);
-    bool utc3 = strcmp(nm, "IMG_19700101_000000.jpg") == 0;
+    bool utc3 = strcmp(nm, "IMG.jpg") == 0;                 /* Phone 38b: the clock was not set: no date */
     sg_send_name(nm, sizeof(nm), SG_FT_JPEG, SG_XFTP_KIND_IMAGE, "a.jpg", 4102403696LL, 0);
     bool utc4 = strcmp(nm, "IMG_20991231_123456.jpg") == 0;
     putenv((char *)"TZ=");
     tzset();
-    CHECK(utc1 && utc2 && utc3 && utc4, "send: the time in UTC with TZ=UTC-14 (2026, a leap day, 1970, 2099)");
+    CHECK(utc1 && utc2 && utc3 && utc4, "send: the time in UTC with TZ=UTC-14 (2026, a leap day, no clock, 2099)");
 
     /* two files in the same second: _1, _2 */
     sg_send_clash_reset();

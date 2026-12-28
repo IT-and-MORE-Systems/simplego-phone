@@ -2360,12 +2360,20 @@ int64_t sg_wall_now(void)
 /* Phone 38b: when the clock is set, what was written before gets its time */
 static void app_clock(void)
 {
+    static bool s_set;
+#if CONFIG_SIMPLEGO_FILES
+    sg_outfile_clock();
+#endif
     if (own_msg_clock() && core_events_on()) {
         sg_event_t evt = {0};
         evt.type = SG_EVT_CHATS_CHANGED;
         core_emit(&evt);
         smp_history_show_new(smp_get_active_contact());
     }
+#if CONFIG_SIMPLEGO_FILES
+    bool set = sg_wall_now() > 0;
+    s_set = set && (s_set || sg_files_clock());
+#endif
 }
 
 static void timed_gone(int slot, const char *msg_id)

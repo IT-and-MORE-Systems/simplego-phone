@@ -36,11 +36,11 @@
 #include "smp_storage.h"
 #include "core_platform.h"
 #include "sg_entropy.h"
+#include "sg_stamp.h"
 
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include <sys/stat.h>
 #include "esp_log.h"
 #include "nvs.h"
@@ -70,11 +70,13 @@ static uint32_t s_going;
 static void hold(void) { sg_files_hold(); }
 static void release(void) { sg_files_release(); }
 static int item_put(uint32_t id, const char *title, int64_t edited) { return sg_files_note_put(id, title, edited, 0); }
+static int64_t item_time(uint32_t id) { return sg_files_note_time(id); }
 static int item_gone(uint32_t id) { return sg_files_note_gone(id); }
 #else
 static void hold(void) {}
 static void release(void) {}
 static int item_put(uint32_t id, const char *title, int64_t edited) { (void)id; (void)title; (void)edited; return 0; }
+static int64_t item_time(uint32_t id) { (void)id; return 0; }
 static int item_gone(uint32_t id) { (void)id; return 0; }
 #endif
 
@@ -273,7 +275,9 @@ int sg_vault_read(uint32_t id, char *title, size_t title_cap, char *text, size_t
     if (note_parse(pt, len, &t, &ti, &tl, &tx, &xl)) {
         if (title) copy_str(title, title_cap, ti, tl);
         if (text) copy_str(text, text_cap, tx, xl);
-        if (edited) *edited = t;
+        /* written before the clock was set: the note itself stays as it is,
+         * its item has the time (Phone 38b) */
+        if (edited) *edited = sg_stamp_unset(t) ? item_time(id) : t;
         rc = 0;
     }
     sodium_memzero(pt, (size_t)len);
@@ -520,7 +524,7 @@ static int note_change(uint32_t id, const uint8_t *pt, size_t len, const char *t
 int sg_vault_write(uint32_t *id, const char *title, const char *text)
 {
     if (!id || !title || !text || !sg_vault_available()) return -1;
-    int64_t now = (int64_t)time(NULL);
+    int64_t now = sg_stamp_now();
     size_t len = 0;
     uint8_t *pt = note_build(title, text, now, &len);
     if (!pt) return -1;

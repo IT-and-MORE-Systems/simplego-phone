@@ -160,6 +160,8 @@ planted "a message that went out before the clock keeps 1970" typed clock "" sta
     's/^    if (sg_stamp_unset(ts) \&\& !s_ops->later.*//' &
 planted "the running time of another start is taken for this one" typed clock "" core/sg_stamp \
     's/start == sg_stamp_start() \&\& //' &
+planted "a queued file's line does not get its time" typed files "" state/sg_outfile \
+    's/^            j->look_time = true; .*//' &
 wait
 
 fails=0

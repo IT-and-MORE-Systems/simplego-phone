@@ -472,7 +472,9 @@ void app_turn(void)
     contact_delete_pending();
     timed_scan();
     timed_run(sg_wall_now(), NULL);
+    sg_outfile_clock();
     own_msg_clock();
+    sg_files_clock();
     typed_app(W->offline);
     outbox_connected();
     outbox_flush(W->offline);

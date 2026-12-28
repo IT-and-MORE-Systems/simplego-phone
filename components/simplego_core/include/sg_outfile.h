@@ -109,6 +109,9 @@ void sg_outfile_app_work(bool offline);
 /** A card is there again (App Task): what failed because its file was not
  *  there is tried again. */
 void sg_outfile_card_back(void);
+/** Each App Task turn (Phone 38b): once the clock is set, files queued
+ *  before get their time. */
+void sg_outfile_clock(void);
 /** The core stops (a lock): what changed is stored, the RAM wiped. */
 void sg_outfile_stop(void);
 /** A contact was deleted: its queued files go. */

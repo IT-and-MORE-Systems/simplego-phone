@@ -19,7 +19,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -45,6 +44,8 @@
 #include "xftp_policy.h"
 #include "sg_info_int.h"
 #include "sg_name.h"
+#include "sg_stamp.h"
+#include "smp_own_msg.h"          // Phone 38b: the time of a chat line
 
 static const char *TAG = "SG_OUT";
 
@@ -53,7 +54,8 @@ static const char *TAG = "SG_OUT";
 #define OFQ_MAGIC_V1   0x3151464Fu          /* "OFQ1": names of 64 bytes (read, then stored as OFQ2) */
 #define OFQ_NAME_V1    64
 /* Phone 38: which stored file each queued one is, beside "ofq", so that an
- * older firmware still reads that one */
+ * older firmware still reads that one. Phone 38b: and the start of the chip
+ * its time counts from (sg_stamp.h), where that firmware has zeros */
 #define OFB_KEY        "ofq_blob"
 #define OFB_MAGIC      0x3142464Fu          /* "OFB1" */
 #define PART_CHARS     9000u                /* description characters per x.msg.file.descr */
@@ -131,6 +133,8 @@ typedef struct {
     int64_t next_try_ms;
     uint32_t pause_ms;
     uint64_t blob;          /* the stored file, 0: queued by an older firmware */
+    uint32_t start;         /* Phone 38b: r.ts is no time yet, it counts from this start */
+    bool look_time;         /* its line may have no time although r.ts is one */
     /* Phone 24d: what the upload applied (RAM: a restart uploads again):
      * SG_INFO_SENT_*, the mark of the copy that went, SG_SEND_CAT_* */
     char sent_plan;
@@ -156,10 +160,12 @@ typedef struct {
     uint8_t pad[3];
     struct {
         char msg_id[SG_OUTFILE_ID_MAX];
-        uint8_t pad[7];
+        uint8_t pad[3];
+        uint32_t start;         /* Phone 38b, 0 before */
         uint64_t blob;
     } r[SG_OUTFILE_MAX];
 } ofb_t;
+_Static_assert(sizeof(ofb_t) == 8 + SG_OUTFILE_MAX * 32, "as Phone 38 stored it");
 
 static void lock(void)
 {
@@ -240,7 +246,8 @@ int sg_outfile_submit(int slot, uint32_t item, const sg_send_info_t *info, bool 
         j->r.item = item;
         j->r.duration = n.duration;
         j->r.size = info->size;
-        j->r.ts = (int64_t)time(NULL);
+        j->r.ts = sg_stamp_now();
+        j->start = sg_stamp_unset(j->r.ts) ? sg_stamp_start() : 0;
         j->blob = info->blob;
         memcpy(j->r.msg_id, id, sizeof(j->r.msg_id));
         sg_name_fit(j->r.name, sizeof(j->r.name), info->name, false);
@@ -644,6 +651,7 @@ static void store(void)
         q->r[q->n] = j->r;
         memcpy(f->r[q->n].msg_id, j->r.msg_id, sizeof(f->r[0].msg_id));
         f->r[q->n].blob = j->blob;
+        f->r[q->n].start = j->start;
         f->n = q->n + 1;
         /* an upload or a send under way starts again after a restart */
         if (q->r[q->n].state != SG_OUT_FAILED) q->r[q->n].state = SG_OUT_WAITING;
@@ -723,7 +731,11 @@ void sg_outfile_load(void)
             j->r.msg_id[SG_OUTFILE_ID_MAX - 1] = '\0';
             j->r.name[SG_FILES_NAME_MAX - 1] = '\0';
             for (int k = 0; f && k < f->n; k++)
-                if (memcmp(f->r[k].msg_id, j->r.msg_id, SG_OUTFILE_ID_MAX) == 0) j->blob = f->r[k].blob;
+                if (memcmp(f->r[k].msg_id, j->r.msg_id, SG_OUTFILE_ID_MAX) == 0) {
+                    j->blob = f->r[k].blob;
+                    j->start = f->r[k].start;
+                }
+            j->look_time = true;                /* a cut may have come between the two (sg_outfile_clock) */
             j->hist = true;                     /* written when it was queued */
             j->retry_req = j->r.state == SG_OUT_FAILED && (j->r.flags & F_NO_FILE);  /* perhaps its card is in now */
             j->hist_failed = j->r.state == SG_OUT_FAILED;
@@ -767,6 +779,7 @@ static void hist_write(const job_t *j)
     m->direction = HISTORY_DIR_SENT;
     m->delivery_status = HISTORY_STATUS_PENDING;
     m->timestamp = j->r.ts;
+    m->clock_start = sg_stamp_unset(j->r.ts) ? j->start : 0;
     m->flags = HISTORY_FLAG_INFO | HISTORY_FLAG_INFO_REC;
     snprintf(m->msg_id, sizeof(m->msg_id), "%s", j->r.msg_id);
     file_record(m, j->r.name, j->r.size, j->r.kind, j->r.duration, SG_INFO_SENT_NONE, 0, 0);
@@ -907,6 +920,38 @@ void sg_outfile_card_back(void)
     unlock();
 }
 
+/* Phone 38b: the clock is set: what was queued before gets its time, the
+ * stored queue first, then its line in the chat */
+void sg_outfile_clock(void)
+{
+    if (!s_loaded || sg_wall_now() <= 0 || !smp_storage_sd_available()) return;
+    bool any = false, changed = false;
+    lock();
+    for (int i = 0; s_jobs && i < SG_OUTFILE_MAX; i++) {
+        job_t *j = &s_jobs[i];
+        if (!j->used) continue;
+        if (sg_stamp_unset(j->r.ts)) {
+            j->r.ts = sg_stamp_real(j->r.ts, j->start);
+            j->start = 0;
+            j->look_time = changed = true;
+        }
+        any |= j->look_time;
+    }
+    unlock();
+    if (!any) return;
+    if (changed) {
+        store();
+        if (s_dirty) return;                /* not stored: again with the next turn */
+    }
+    for (int i = 0; s_jobs && i < SG_OUTFILE_MAX; i++) {
+        job_t *j = &s_jobs[i];
+        if (!j->used || !j->look_time) continue;
+        /* without a line yet: it is written with the time it has now */
+        esp_err_t err = j->hist ? own_msg_time(j->r.slot, j->r.msg_id, j->r.ts) : ESP_OK;
+        if (err == ESP_OK || err == ESP_ERR_NOT_FOUND) j->look_time = false;
+    }
+}
+
 void sg_outfile_app_work(bool offline)
 {
     if (!s_loaded) return;
@@ -984,6 +1029,7 @@ void sg_outfile_app_work(bool offline)
         } else if (j->r.state == SG_OUT_SENDING && !offline && t >= j->next_try_ms) {
             if (send_messages(j)) {
                 hist_set(j, HISTORY_STATUS_SENT, true);
+                if (sg_stamp_unset(j->r.ts)) own_msg_later(slot, j->r.msg_id);
                 if (sg_files_chat_link_sent(slot, j->r.msg_id, j->r.item, j->r.name, j->sent_size) != SG_FILES_OK)
                     ESP_LOGW(TAG, "the sent file's chat reference was not stored");
                 ESP_LOGI(TAG, "a file sent to contact [%d]", slot);

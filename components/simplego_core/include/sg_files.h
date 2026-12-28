@@ -297,6 +297,10 @@ int sg_files_note_gone(uint32_t note);
 /* Phone 38: the note has an item (true also when the index is closed); the
  * index's mutex, held over the steps of a note's change. */
 bool sg_files_note_has(uint32_t note);
+/* Phone 38b (App Task): the clock is set, items added before get their
+ * time; and the time a note's item has. */
+bool sg_files_clock(void);
+int64_t sg_files_note_time(uint32_t note);
 void sg_files_hold(void);
 void sg_files_release(void);
 

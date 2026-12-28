@@ -25,7 +25,10 @@
 #include "cut_world.h"
 #include <stdarg.h>
 #include "simplego_core.h"
+#include "sg_files.h"
+#include "sg_outfile.h"
 #include "sg_stamp.h"
+#include "sg_vault.h"
 #include "smp_chat_local.h"
 #include "smp_contacts.h"
 #include "smp_outbox.h"
@@ -53,6 +56,8 @@ typedef struct {
     int part, parts;
     long runs, bad;
     int64_t t[8];
+    uint32_t item;
+    char fid[17];
     int done;                       /* steps of a scenario that ran to their end */
 } test_t;
 static test_t *T;
@@ -688,6 +693,107 @@ static int clock_all(void)
     return fails;
 }
 
+/* ---- files, notes ---- */
+
+static int files_all(void)
+{
+    int fails = 0;
+    long n = 0, bads = 0;
+    char first[300] = "";
+    world_new();
+    memset(T->x, 0, sizeof(T->x));
+    T->n = 0;
+    HE->unset = true;
+    world_boot();
+    HE->now += 50;
+    uint32_t id = 0;
+    file_msg("f1", "a file.txt");
+    relay_pump();
+    static sg_files_node_t have[4];
+    if (download("f1", 1) != 0 || sg_files_recent(have, 4) != 1) { printf("no file\n"); exit(3); }
+    T->item = have[0].id;
+    sg_vault_write(&id, "A note", "its text");
+    W->offline = true;
+    T->t[0] = HE->now;
+    T->t[7] = HE->starts;
+    if (!user_file(T->item, T->fid)) { printf("the file is not queued\n"); exit(3); }
+    app_turn();
+    world_base();
+    *T0 = *T;
+    for (int early = 0; early < 2; early++) {
+        for (long at = -1; at < 80; at++) {
+            for (int m = 0; m < 4; m++) {
+                static const cut_mode_t MODE[] = { CUT_WHOLE, CUT_HALF, CUT_ERR_ONE, CUT_ERR_ALL };
+                world_rollback();
+                *T = *T0;
+                HE->unset = true;
+                HE->now += 200;
+                if (!early) {
+                    HE->starts = (uint32_t)T->t[7] - 1;
+                    world_boot();
+                    HE->booted = T->t[0] - 55;
+                } else {
+                    world_boot();
+                }
+                W->offline = true;
+                app_turn();
+                HE->now += 40;
+                HE->unset = false;
+                HE->steps = 0;
+                HE->mode = at < 0 ? CUT_NONE : MODE[m];
+                HE->at = at;
+                HE->armed = true;
+                bool cut = true;
+                if (__builtin_setjmp(HE->jb) == 0) { app_turn(); HE->now += 5; app_turn(); cut = false; }
+                bool all = HE->steps <= at;
+                HE->armed = false;
+                HE->mode = CUT_NONE;
+                T->why[0] = '\0';
+                if (cut) world_boot();
+                app_turn();
+                HE->now += 35;
+                app_turn();
+                for (int round = 0; round < 2; round++) {
+                    lines_of(SLOT);
+                    int k = 0;
+                    while (k < T->nl && strcmp(T->l[k].id, T->fid) != 0) k++;
+                    if (k == T->nl) bad("the file's line is gone");
+                    else if (sg_stamp_unset(T->l[k].ts)) bad("the file's line has no time");
+                    else if (T->l[k].ts < T->t[0] - 2 || T->l[k].ts > HE->now) bad("the file's line has a wrong time");
+                    else if (at < 0 && !early && T->l[k].ts > T->t[0] + 2) bad("the file's line is %lld s late", (long long)(T->l[k].ts - T->t[0]));
+                    else T->t[1 + round] = T->l[k].ts;
+                    W->offline = false;
+                    for (int i = 0; i < 4; i++) { app_turn(); HE->now += 65; }
+                }
+                if (!T->why[0] && T->t[1] != T->t[2]) bad("the file's line changed its time");
+                static sg_files_node_t f[16];
+                int nf = sg_files_recent(f, 16);
+                if (nf != 2) bad("%d items in the Vault, not 2", nf);
+                /* a write error of the index: with the next start */
+                if (at >= 0) { world_boot(); app_turn(); nf = sg_files_recent(f, 16); }
+                for (int i = 0; i < nf; i++) if (sg_stamp_unset(f[i].added)) bad("an item of the Vault has no time");
+                int64_t ed = 0;
+                if (sg_vault_read(id, NULL, 0, NULL, 0, &ed) != 0 || sg_stamp_unset(ed)) bad("the note has no time");
+                if (sg_outfile_count(-1)) bad("the file still waits");
+                n++;
+                if (T->why[0]) {
+                    bads++;
+                    if (!first[0]) snprintf(first, sizeof(first), "write %ld, mode %d%s: %s", at, m, early ? ", after a restart" : "", T->why);
+                }
+                if (at < 0) break;
+                if (all && m == 3) at = 80;
+            }
+        }
+    }
+    T->why[0] = '\0';
+    if (first[0]) bad("%s (%ld of %ld runs)", first, bads, n);
+    char t[100];
+    snprintf(t, sizeof(t), "a queued file, the Vault's items and a note (%ld runs)", n);
+    say(t, &fails);
+    HE->unset = false;
+    return fails;
+}
+
 int main(int argc, char **argv)
 {
     env_init();
@@ -706,9 +812,10 @@ int main(int argc, char **argv)
         for (int k = 0; k < nn; k++) want |= strstr(SCENES[i].name, names[k]) != NULL;
         if (want) fails += scene(&SCENES[i]);
     }
-    bool c = nn == 0;
-    for (int k = 0; k < nn; k++) c |= strcmp(names[k], "clock") == 0;
+    bool c = nn == 0, f = nn == 0;
+    for (int k = 0; k < nn; k++) { c |= strcmp(names[k], "clock") == 0; f |= strcmp(names[k], "files") == 0; }
     if (c) fails += clock_all();
+    if (f) fails += files_all();
     printf("%s\n", fails ? "FAIL" : "PASS");
     return fails ? 1 : 0;
 }

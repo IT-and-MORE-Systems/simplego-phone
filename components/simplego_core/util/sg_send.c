@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "sg_send.h"
+#include "sg_stamp.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -193,7 +194,11 @@ int sg_send_name(char *out, size_t cap, sg_ftype_t t, sg_xftp_kind_t kind, const
     sg_send_ext(t, orig, ext);
     char n[16] = "";
     if (clash > 0) snprintf(n, sizeof(n), "_%d", clash);
-    int k = snprintf(out, cap, "%s_%04d%02d%02d_%02d%02d%02d%s%s%s", sg_send_prefix(t, kind), y, mo, d,
+    int k;
+    if (sg_stamp_unset(utc))        /* Phone 38b: the clock is not set: no date rather than 1970 */
+        k = snprintf(out, cap, "%s%s%s%s", sg_send_prefix(t, kind), n, ext[0] ? "." : "", ext);
+    else
+        k = snprintf(out, cap, "%s_%04d%02d%02d_%02d%02d%02d%s%s%s", sg_send_prefix(t, kind), y, mo, d,
                      (int)(sec / 3600), (int)(sec / 60 % 60), (int)(sec % 60), n, ext[0] ? "." : "", ext);
     if (k < 0 || (size_t)k >= cap) {
         out[0] = '\0';
