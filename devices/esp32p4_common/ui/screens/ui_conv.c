@@ -2087,7 +2087,7 @@ static void send_build(ui_page_t *p)
 {
     conv_ctx_t *c = p->ctx;
     empty_gone(c);
-    int64_t now = (int64_t)time(NULL);
+    int64_t now = ui_now();
     lv_obj_t *cell = NULL;
     lv_obj_t *row = message(c, c->send_text, true, now, UI_BUB_ST_PENDING, 0, NULL, c->send_x, &cell);
     group_close(c);
@@ -2266,7 +2266,7 @@ static bool send_now(ui_page_t *p, const char *t, bool clear)
     }
     bool reply = clear && c->mode == MODE_REPLY && c->mode_id[0];
     uint32_t seq = ++s_seq;
-    int rc = simplego_core_send_msg(-1, t, seq, reply ? c->mode_id : NULL, false);
+    int rc = simplego_core_send_msg(c->idx, t, seq, reply ? c->mode_id : NULL, false);
     if (rc != SG_SEND_OK) {
         ui_toast(ui_str(rc == SG_SEND_E_TOO_LONG ? S_MSG_TOO_LONG : S_ST_FAILED));
         return false;

@@ -337,13 +337,14 @@ static void info_sheet(ui_page_t *p, const msg_t *m)
         ui_time_clock(m->ts, clock, sizeof(clock));
     }
     snprintf(when, sizeof(when), "%s, %s", day, clock);
-    int n = snprintf(t, sizeof(t), ui_str(m->out ? S_MSG_SENT_AT : S_MSG_RECV_AT), when);
+    /* Phone 38b: without a time (the clock is not set yet) no such line */
+    int n = day[0] ? snprintf(t, sizeof(t), ui_str(m->out ? S_MSG_SENT_AT : S_MSG_RECV_AT), when) : 0;
     if (m->out && !m->fresh) n += snprintf(t + n, sizeof(t) - (size_t)n, "\n%s", status_word(m->status));
     if (m->flags & HISTORY_FLAG_DELETED) n += snprintf(t + n, sizeof(t) - (size_t)n, "\n%s", ui_str(S_MSG_DELETED));
     else if (m->flags & HISTORY_FLAG_EDITED) n += snprintf(t + n, sizeof(t) - (size_t)n, "\n%s", ui_str(S_EDITED));
     snprintf(t + n, sizeof(t) - (size_t)n, "\n%s",
              ui_str(sg_contact_pq_status(m->slot) == SG_PQ_ACTIVE ? S_E2E_PQ : S_E2E));
-    lv_obj_t *sh = ui_sheet(p->root, &ui_img_lr_info_44, ui_str(S_MSG_INFO_T), t, ui_str(S_OK), false, NULL, NULL);
+    lv_obj_t *sh = ui_sheet(p->root, &ui_img_lr_info_44, ui_str(S_MSG_INFO_T), t[0] == '\n' ? t + 1 : t, ui_str(S_OK), false, NULL, NULL);
     ui_sheet_hide_cancel(sh);
     ui_sheet_dim_closes(sh);
 }

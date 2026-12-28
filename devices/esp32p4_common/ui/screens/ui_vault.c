@@ -310,6 +310,9 @@ static void recent_rows(ui_vault_home_t *h, lv_obj_t *col)
         }
         if (path[0]) snprintf(sub, sizeof(sub), "%s / %s · %s%s", ui_vault_area_name(r[i].area), path, sz, when);
         else snprintf(sub, sizeof(sub), "%s · %s%s", ui_vault_area_name(r[i].area), sz, when);
+        /* Phone 38b: no time yet: nothing behind the last dot */
+        size_t end = strlen(sub);
+        if (!when[0] && end >= 4) sub[end - 4] = '\0';
         if (r[i].area == SG_AREA_VOICE && r[i].duration >= 0)
             snprintf(title, sizeof(title), "%s, %ld:%02ld", ui_str(S_FILE_VOICE), (long)(r[i].duration / 60),
                      (long)(r[i].duration % 60));
@@ -483,7 +486,7 @@ static void read_done(void *arg)
             int32_t d = ui_day_of((int64_t)time(NULL)) - ui_day_of(j->edited);
             if ((d == 0 || d == 1) && day[0] >= 'A' && day[0] <= 'Z') day[0] = (char)tolower((unsigned char)day[0]);
             snprintf(t, sizeof(t), ui_str(S_NOTE_EDITED), day, clk);
-            lv_label_set_text(c->edited, t);
+            lv_label_set_text(c->edited, clk[0] ? t : "");      /* Phone 38b: no time yet */
         } else {
             ESP_LOGE(TAG, "note not read");
         }

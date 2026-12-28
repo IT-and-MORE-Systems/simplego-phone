@@ -211,6 +211,10 @@ void ui_tz_offset_text(int i, char *out, size_t cap);
 /** A message time for a list: "09:12", "Yesterday", "Mon", "5 Dec" */
 void ui_time_list(int64_t ts, char *out, size_t cap);
 
+/** Unix time, 0 while the clock is not set (Phone 38b). A time before the
+ *  clock was set is none: the three functions here then give "". */
+int64_t ui_now(void);
+
 /** A message time in a bubble: "09:12" */
 void ui_time_clock(int64_t ts, char *out, size_t cap);
 

@@ -11,6 +11,7 @@
 #include "p4_board.h"
 #include "p4_wifi.h"
 #include "sg_profile.h"
+#include "sg_time.h"
 #include "simplego_core.h"
 #include "widgets/ui_go.h"
 #include "widgets/ui_emoji.h"
@@ -683,9 +684,25 @@ static bool clock_set(void)
     return time(NULL) > 1704067200;     /* 2024-01-01: SNTP or the relay set it */
 }
 
+int64_t ui_now(void)
+{
+    sg_time_status_t st;
+    sg_time_status(&st);
+    return st.validity == SG_TIME_UNSET ? 0 : (int64_t)time(NULL);
+}
+
+/* Phone 38b: written before the clock was set: no date, never 1970 */
+static bool no_time(int64_t ts, char *out, size_t cap)
+{
+    if (ts >= 1700000000) return false;
+    if (cap) out[0] = '\0';
+    return true;
+}
+
 void ui_time_clock(int64_t ts, char *out, size_t cap)
 {
     struct tm tm;
+    if (no_time(ts, out, cap)) return;
     local_tm(ts, &tm);
     snprintf(out, cap, "%02d:%02d", tm.tm_hour, tm.tm_min);
 }
@@ -698,6 +715,7 @@ static void date_short(const struct tm *tm, char *out, size_t cap)
 
 void ui_time_list(int64_t ts, char *out, size_t cap)
 {
+    if (no_time(ts, out, cap)) return;
     if (!clock_set()) {
         ui_time_clock(ts, out, cap);
         return;
@@ -714,6 +732,7 @@ void ui_time_list(int64_t ts, char *out, size_t cap)
 void ui_time_day(int64_t ts, char *out, size_t cap)
 {
     struct tm tm, now;
+    if (no_time(ts, out, cap)) return;
     local_tm(ts, &tm);
     if (clock_set()) {
         int32_t d = ui_day_of((int64_t)time(NULL)) - ui_day_of(ts);

@@ -281,7 +281,7 @@ static void item_sub(const sg_files_node_t *n, char *out, size_t cap)
     else ui_file_type(n->name, ty, sizeof(ty));      /* what its bytes are (addendum 4), else its name */
     if ((n->kind == SG_XFTP_KIND_VOICE || n->kind == SG_XFTP_KIND_VIDEO) && n->duration >= 0)
         snprintf(len, sizeof(len), "%ld:%02ld · ", (long)(n->duration / 60), (long)(n->duration % 60));
-    snprintf(out, cap, "%s · %s%s · %s", ty, len, sz, when);
+    snprintf(out, cap, "%s · %s%s%s%s", ty, len, sz, when[0] ? " · " : "", when);
 }
 
 static void items_build(list_ctx_t *c, int max);
@@ -2021,8 +2021,8 @@ static void fd_build(ui_page_t *p)
     if (v[0]) fd_row(card, S_FD_FROM, v);
     char d[40], tm[8];
     int64_t when = item ? n.added : 0;
-    if (when > 0) {
-        ui_time_day(when, d, sizeof(d));
+    if (when > 0) ui_time_day(when, d, sizeof(d));
+    if (when > 0 && d[0]) {                     /* Phone 38b: "" while it has no time */
         ui_time_clock(when, tm, sizeof(tm));
         snprintf(v, sizeof(v), "%s, %s", d, tm);
         fd_row(card, S_FD_RECEIVED, v);

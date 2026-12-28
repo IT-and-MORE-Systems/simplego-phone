@@ -148,7 +148,7 @@ static void rd_build(ui_page_t *p)
         ui_time_day(s_rd.ts, day, sizeof(day));
         ui_time_clock(s_rd.ts, clock, sizeof(clock));
     }
-    snprintf(when, sizeof(when), "%s, %s", day, clock);
+    snprintf(when, sizeof(when), day[0] ? "%s, %s" : "%s%s", day, clock);
     lv_obj_t *bar = ui_topbar(p->root, "", back, NULL);
     title_two(bar, who, when);
     if (s_rd.copy && s_rd.text) {

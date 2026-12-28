@@ -88,7 +88,8 @@ static int order(int *slots)
     for (int i = 0; i < SG_MAX_CONTACTS; i++) {
         if (sg_contact_state(i) != SG_CONTACT_READY) continue;
         sg_chat_summary_t sum;
-        int64_t t = sg_chat_summary(i, &sum) ? sum.timestamp : 0;
+        /* no time yet: written just now (Phone 38b) */
+        int64_t t = !sg_chat_summary(i, &sum) ? 0 : sum.timestamp > 0 ? sum.timestamp : INT64_MAX;
         int k = n++;
         while (k > 0 && ts[k - 1] < t) {
             ts[k] = ts[k - 1];

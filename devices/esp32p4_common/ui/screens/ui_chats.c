@@ -493,7 +493,9 @@ static void list_fill(ui_page_t *p)
         bool has = sg_chat_summary(i, &s);
         if (c->mode == 1 && (!has || s.unread == 0)) continue;
         e[n].idx = i;
-        e[n].ts = has ? s.timestamp : 0;
+        /* a last message without a time was written after the start: it is the
+         * newest (Phone 38b) */
+        e[n].ts = !has ? 0 : s.timestamp > 0 ? s.timestamp : INT64_MAX;
         ui_contact_name(i, e[n].name, sizeof(e[n].name));
         n++;
     }
