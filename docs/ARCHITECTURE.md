@@ -133,7 +133,7 @@ components/simplego_core/
 
 | Area | Functions |
 |---|---|
-| Sending | `simplego_core_send_text(text, ui_seq)`: the UI's sequence number comes back in `SG_EVT_DELIVERY_STATUS` |
+| Sending | `simplego_core_send_text(text, ui_seq)`: the UI's sequence number comes back in `SG_EVT_DELIVERY_STATUS`. A task of its own (`smp_typed.c`) stores the text; the App Task sends it |
 | Contacts | `sg_contact_count/_is_active/_name/_is_connected/_delete`, `smp_set/get_active_contact`, `smp_request_add_contact`, `smp_get_pending_contact_slot`, `smp_abort_pending_contact`, `smp_get_qr_full` |
 | Joining a link | `smp_request_link_fetch/_join/_cancel`, `sl_find` |
 | History | `smp_request_load_history`, the batch `smp_history_batch*`, `smp_history_get_counts`, `history_message_t` |

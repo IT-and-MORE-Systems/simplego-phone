@@ -47,9 +47,10 @@ The Phone has its own touch interface in English and German, with an on-screen k
 - One-to-one chats with SimpleX, up to 128 contacts, post-quantum end-to-end encryption
 - Invite with a one-time link and QR code; join through a link that a contact sends in a message (there is no camera)
 - Delivery status (sending, sent, delivered, not sent), reactions, replies, edit and delete for everyone (own messages, within 24 hours)
+- A typed message is stored at once, also while the Phone connects or sends, so a power cut right after typing does not lose it. A message written before the clock is set shows no time and gets it later
 - Forward, copy, select several messages, message info, clear history
 - A received message shows the time it was sent at; one that waited at the relay is not dated to its arrival. A message that cannot be read shows a line in the chat instead of vanishing
-- What is not stored is not acknowledged, so the relay delivers it again after a power cut or a card error. Tested on a PC with a cut at every single write; the same test on the device has not been done yet
+- What is not stored is not acknowledged, so the relay delivers it again after a power cut or a card error. Tested on a PC with a cut at every single write, and on the Waveshare Phone with real cuts of the card's power
 - Contact security code with QR code and a "Verified" mark
 - SimpleX text formatting is shown; a contact's disappearing messages are removed on time (the Phone cannot set a timer itself)
 - One text message holds up to **12,000 bytes as sent** (quotes and line breaks count double). Longer text is refused, never cut. Long messages show their start, and a tap opens a full-screen reading view.
