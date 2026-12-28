@@ -3,10 +3,11 @@
  * Test builds only (Phone 38): real power cuts of the memory card, a card
  * that is "pulled", and an ESP32-C6 that does not answer.
  *
- *   sd cut US [N]    US microseconds from now, or from the beginning of the
- *                    N-th write (card or flash) from now on: the card loses
- *                    its power, both cores stop, and 80 ms later the chip
- *                    resets. The next start says what was going on.
+ *   sd cut US [N [OFF]]  US microseconds from now, or from the beginning of
+ *                    the N-th write (card or flash; 0: from now) from now on:
+ *                    the card loses its power, both cores stop, and OFF ms
+ *                    later (80 without it, 3000 at most) the chip resets. The
+ *                    next start says what was going on.
  *   sd pull US [N]   the same moment, but the device goes on without the card
  *   sd none          no card from now on, also over a restart
  *   sd on            the card has power again (after "sd pull", "sd none")
@@ -50,18 +51,20 @@
 #include "soc/gpio_sig_map.h"
 #include "soc/gpio_struct.h"
 #include "soc/io_mux_struct.h"
+#include "soc/timer_group_struct.h"
 
 static const char *TAG = "SDTEST";
 
 #define C6_RESET_GPIO CONFIG_ESP_HOSTED_HOST_RESET_GPIO
 #define NOTE_MAGIC 0x5D7E5701u
+#define WDT_KEY 0x50D83AA1u             /* lets the watchdogs' registers be written */
 
 typedef enum { DUR_NOTHING = 0, DUR_CARD, DUR_FLASH } during_t;
 static const char *const DUR[] = { "no write", "a write to the card", "a write to the flash" };
 
 /* over the reset */
 static RTC_NOINIT_ATTR struct {
-    uint32_t magic, n, during, c6_dead;
+    uint32_t magic, n, during, c6_dead, off_ms;
 } s_note;
 
 static DRAM_ATTR volatile uint32_t s_writes;            /* begun since the start */
@@ -72,6 +75,7 @@ static int s_fail;
 static DRAM_ATTR volatile bool s_reset;                 /* cut, not pull */
 static DRAM_ATTR volatile uint32_t s_wait_n;            /* starts the timer when it gets to 0 */
 static uint32_t s_wait_us;
+static DRAM_ATTR volatile uint32_t s_off_ms = 80;       /* a cut: the card is without power this long */
 static gptimer_handle_t s_timer;
 static const DRAM_ATTR uint8_t PINS[6] = { P4_PIN_SD_CLK, P4_PIN_SD_CMD, P4_PIN_SD_D0, P4_PIN_SD_D1, P4_PIN_SD_D2, P4_PIN_SD_D3 };
 static DRAM_ATTR uint32_t s_mux[6];
@@ -116,7 +120,16 @@ static bool IRAM_ATTR on_alarm(gptimer_handle_t t, const gptimer_alarm_event_dat
     if (!s_reset) return false;
     int other = esp_cpu_get_core_id() == 0 ? 1 : 0;
     cpu_utility_ll_stall_cpu(other);
-    esp_rom_delay_us(80000);
+    /* the watchdogs would end a longer break before its time */
+    TIMERG0.wdtwprotect.wdt_wkey = WDT_KEY;
+    TIMERG0.wdtconfig0.wdt_en = 0;
+    TIMERG1.wdtwprotect.wdt_wkey = WDT_KEY;
+    TIMERG1.wdtconfig0.wdt_en = 0;
+    s_note.off_ms = 0;
+    for (uint32_t i = s_off_ms; i; i--) {
+        esp_rom_delay_us(1000);
+        s_note.off_ms++;
+    }
     /* the stall would outlive the reset */
     cpu_utility_ll_reset_cpu(other);
     cpu_utility_ll_unstall_cpu(other);
@@ -203,7 +216,11 @@ void p4_sdtest_boot(void)
     if (s_note.magic == NOTE_MAGIC)
         ESP_LOGW(TAG, "the last cut: in write %lu of that run, during %s", (unsigned long)s_note.n,
                  DUR[s_note.during <= DUR_FLASH ? s_note.during : 0]);
+    if (s_note.magic == NOTE_MAGIC)
+        ESP_LOGW(TAG, "the card's power was off for %lu ms, the chip's reset was 0x%x", (unsigned long)s_note.off_ms,
+                 (unsigned)esp_rom_get_reset_reason(0));
     s_note.magic = 0;
+    s_note.off_ms = 0;
     if (s_note.c6_dead == NOTE_MAGIC) {
         c6_hold(true);
         ESP_LOGW(TAG, "the C6 is held in reset");
@@ -215,7 +232,10 @@ void p4_sdtest_boot(void)
 
 bool p4_sdtest_line(const char *line)
 {
-    unsigned us = 0, n = 0;
+    unsigned n = 0;
+#ifdef P4_PIN_SD_PWR
+    unsigned us = 0, off = 80;
+#endif
     if (strcmp(line, "c6 dead") == 0 || strcmp(line, "c6 alive") == 0) {
         bool dead = line[3] == 'd';
         s_note.c6_dead = dead ? NOTE_MAGIC : 0;
@@ -249,10 +269,11 @@ bool p4_sdtest_line(const char *line)
         }
         power_on();
         ESP_LOGW(TAG, "the card has power, after %u break(s)", n);
-    } else if (sscanf(line, "sd cut %u %u", &us, &n) >= 1 || sscanf(line, "sd pull %u %u", &us, &n) >= 1) {
+    } else if (sscanf(line, "sd cut %u %u %u", &us, &n, &off) >= 1 || sscanf(line, "sd pull %u %u", &us, &n) >= 1) {
         if (!ready()) return true;
         s_reset = line[3] == 'c';
         s_wait_us = us;
+        s_off_ms = off > 3000 ? 3000 : off;
         ESP_LOGW(TAG, "%s in %u us%s", s_reset ? "cut" : "pull", us, n ? " of a write" : "");
         if (n) s_wait_n = n;
         else go(us);
