@@ -97,7 +97,7 @@ static void power_on(void)
 {
     gpio_hold_dis(P4_PIN_SD_PWR);
     if (!s_off) {                       /* "sd none" before the last restart */
-        gpio_reset_pin(P4_PIN_SD_PWR);  /* pulled down: on */
+        p4_sd_power_on();
         return;
     }
     gpio_ll_set_level(&GPIO, P4_PIN_SD_PWR, 0);
@@ -140,9 +140,7 @@ static bool IRAM_ATTR on_alarm(gptimer_handle_t t, const gptimer_alarm_event_dat
 static bool ready(void)
 {
     if (s_timer) return true;
-    gpio_reset_pin(P4_PIN_SD_PWR);
-    gpio_set_level(P4_PIN_SD_PWR, 0);
-    gpio_set_direction(P4_PIN_SD_PWR, GPIO_MODE_OUTPUT);
+    p4_sd_power_on();
     for (int i = 0; i < 6; i++) esp_rom_gpio_connect_out_signal(PINS[i], SIG_GPIO_OUT_IDX, false, false);
     const gptimer_config_t c = { .clk_src = GPTIMER_CLK_SRC_DEFAULT, .direction = GPTIMER_COUNT_UP, .resolution_hz = 1000000,
                                  .intr_priority = 3 };

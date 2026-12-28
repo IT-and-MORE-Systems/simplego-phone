@@ -15,6 +15,9 @@
 
 /* sg_platform_t (sg_platform.h): sd_mount, sd_unmount, sd_state, sd_check */
 int p4_sd_mount(void);
+/** The switch in the card's supply (P4_PIN_SD_PWR) driven to "on", on a board
+ *  that has one (Phone 38b). */
+void p4_sd_power_on(void);
 void p4_sd_unmount(void);
 sg_sd_state_t p4_sd_state(void);
 void p4_sd_check(void);

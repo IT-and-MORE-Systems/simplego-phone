@@ -39,6 +39,7 @@
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "diskio_impl.h"
+#include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
 #include "sdmmc_cmd.h"
 #include "sd_protocol_defs.h"
@@ -195,6 +196,18 @@ static const ff_diskio_impl_t s_drv = {
 
 /* ---- the platform's functions ---- */
 
+/* The board's pull-down has the switch on by itself. Once, five times in 309
+ * cuts, the card did not answer after a start, most likely without power
+ * (Phone 38, part B): driven, the switch does not depend on that. */
+void p4_sd_power_on(void)
+{
+#ifdef P4_PIN_SD_PWR
+    gpio_set_level(P4_PIN_SD_PWR, 0);           /* before it is an output: no moment of "off" */
+    const gpio_config_t c = { .pin_bit_mask = 1ull << P4_PIN_SD_PWR, .mode = GPIO_MODE_OUTPUT };
+    if (gpio_config(&c) != ESP_OK) ESP_LOGE(TAG, "the switch of the card's supply is not driven");
+#endif
+}
+
 /* The slot, the drive and its file system, once: with or without a card. The
  * slot stays: taking it away (as ESP-IDF's mount does without a card) loses
  * the C6's interrupt on the other slot, and with it the network. */
@@ -202,6 +215,9 @@ static esp_err_t set_up(void)
 {
     static bool slot_up;
     if (s_card) return ESP_OK;
+    static bool switched;
+    if (!switched) p4_sd_power_on();
+    switched = true;
     if (!s_pwr) {
         const sd_pwr_ctrl_ldo_config_t ldo = { .ldo_chan_id = P4_LDO_SD_CHAN };
         esp_err_t err = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &s_pwr);
