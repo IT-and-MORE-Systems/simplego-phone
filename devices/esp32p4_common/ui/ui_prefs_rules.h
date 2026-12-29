@@ -1,7 +1,7 @@
 /**
  * SimpleGo - ui_prefs_rules.h
  * Phone 33: what two stored settings of the Phone mean: the automatic lock
- * and the appearance record. Pure functions without LVGL or storage; the
+ * and the appearance record; Phone 40: the Dock's record. Pure functions without LVGL or storage; the
  * host tests reach them (tests/host/test_ui_prefs.c).
  *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
@@ -107,4 +107,47 @@ static inline void ui_appear_decode(ui_appear_t *out, const void *rec, size_t n,
         if (out->bg.dock == UI_BG_STARS) out->bg.dock = UI_BG_OFF;
         if (out->bg.chat == UI_BG_STARS) out->bg.chat = UI_BG_OFF;
     }
+}
+
+/* ---- the Dock's record ----
+ * A record of the open profile (sealed, wiped with it), the same eight
+ * bytes since Phone 19. Phone 40: right and left are the chosen slot of each
+ * side (0 to 3) where they were the function (0 or 1 right, 0 to 2 left);
+ * the old defaults stood in those slots, so an old record keeps its choice.
+ * An older image reads a slot 0 or 1 as the function that stood there, takes
+ * its defaults for a later one, and does not look at the last two bytes. */
+
+#define UI_DOCK_VERSION     1
+#define UI_DOCK_SLOT_N      4
+#define UI_DOCK_HINT_N      2           /* 0 none, 1 "M", 2 "( 3" */
+#define UI_DOCK_HOLD_N      3           /* 0 the security centre, 1 Standby, 2 Deactivated */
+
+typedef struct {
+    uint8_t version;
+    uint8_t right;              /* the chosen slot of the right side */
+    uint8_t left;               /* and of the left */
+    uint8_t hint;
+    uint8_t lock;               /* 0 Standby, 1 Deactivated: auto-lock and Lock now */
+    uint8_t status_bar;         /* 1: the connection status bar (default) */
+    uint8_t hold;               /* GO's hold */
+    uint8_t carried;            /* 1: the keys are as the Dock shows them */
+} ui_dock_rec_t;
+
+_Static_assert(sizeof(ui_dock_rec_t) == 8, "the Dock's record keeps its size");
+
+#define UI_DOCK_REC_DEFAULT { UI_DOCK_VERSION, 0, 0, 0, 0, 1, 0, 0 }
+
+/** What a stored record of n bytes means: the defaults if it is none */
+static inline void ui_dock_decode(ui_dock_rec_t *out, const void *rec, size_t n)
+{
+    *out = (ui_dock_rec_t)UI_DOCK_REC_DEFAULT;
+    ui_dock_rec_t d;
+    if (!rec || n != sizeof(d)) return;
+    memcpy(&d, rec, n);
+    if (d.version != UI_DOCK_VERSION || d.right >= UI_DOCK_SLOT_N || d.left >= UI_DOCK_SLOT_N ||
+        d.hint > UI_DOCK_HINT_N || d.lock > 1) return;
+    *out = d;
+    out->status_bar = d.status_bar ? 1 : 0;
+    if (out->hold >= UI_DOCK_HOLD_N) out->hold = 0;
+    out->carried = d.carried == 1 ? 1 : 0;
 }

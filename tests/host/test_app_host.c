@@ -773,6 +773,23 @@ static void case_dock(void)
     CHECK(strcmp(sg_dock_get(SG_DOCK_LEFT_1), "host/mute") == 0);
     sg_apphost_install("simplego.incognito");
     CHECK(sg_apphost_activate("simplego.incognito", false) == SG_APP_OK);
+    /* Phone 40: an older record (the host's tokens) is carried over as it
+     * is, and the host's new ones hold */
+    strcpy(s_dock_store, "dock.package=custom\ndock.right.1=host/standby\ndock.right.2=host/deactivate\n"
+                         "dock.right.3=free\ndock.right.4=free\ndock.left.1=host/mute\n"
+                         "dock.left.2=simplego.incognito/memory_hint\ndock.left.3=simplego.incognito/count_hint\n"
+                         "dock.left.4=host/new_identity\ndock.double_tap=host/lock\n");
+    s_dock_len = strlen(s_dock_store);
+    int saves = s_dock_saves;
+    sg_dock_load(DOCK_DEFAULTS);
+    CHECK(s_dock_saves == saves);                       /* nothing changed, nothing written */
+    CHECK(strcmp(sg_dock_get(SG_DOCK_PACKAGE), "custom") == 0);
+    CHECK(strcmp(sg_dock_get(SG_DOCK_RIGHT_1), "host/standby") == 0);
+    CHECK(strcmp(sg_dock_get(SG_DOCK_LEFT_2), "simplego.incognito/memory_hint") == 0);
+    CHECK(strcmp(sg_dock_get(SG_DOCK_LEFT_4), "host/new_identity") == 0);
+    CHECK(strcmp(sg_dock_get(SG_DOCK_DOUBLE_TAP), "host/lock") == 0);
+    CHECK(sg_dock_set(SG_DOCK_DOUBLE_TAP, "host/mute") && sg_dock_set(SG_DOCK_RIGHT_4, "host/standby"));
+    CHECK(sg_dock_set(SG_DOCK_PACKAGE, "security"));
     printf("dock keys: %s\n", s_bad == bad0 ? "ok" : "FAILED");
 }
 

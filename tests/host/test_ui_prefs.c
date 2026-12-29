@@ -119,10 +119,35 @@ static void appearance(void)
     CHECK(d.accent == 2 && d.bg.dock == UI_BG_OFF && d.bg.chat == UI_BG_OFF);
 }
 
+/* Phone 40: the Dock's record and its older form */
+static void dock(void)
+{
+    ui_dock_rec_t d;
+    /* Phone 19 to 38: right = Deactivated (1), left = Count hint (2) */
+    const uint8_t old[8] = { 1, 1, 2, 2, 1, 0, 0, 0 };
+    ui_dock_decode(&d, old, sizeof(old));
+    CHECK(d.right == 1 && d.left == 2 && d.hint == 2 && d.lock == 1 && d.status_bar == 0);
+    CHECK(d.hold == 0 && d.carried == 0);           /* the keys still to be carried over */
+    const uint8_t now[8] = { 1, 3, 3, 0, 0, 1, 2, 1 };
+    ui_dock_decode(&d, now, sizeof(now));
+    CHECK(d.right == 3 && d.left == 3 && d.hold == 2 && d.carried == 1);
+    const uint8_t bad[8] = { 1, 4, 0, 0, 0, 1, 0, 0 };
+    ui_dock_decode(&d, bad, sizeof(bad));
+    CHECK(d.right == 0 && d.status_bar == 1);
+    ui_dock_decode(&d, old, 7);
+    CHECK(d.right == 0 && d.left == 0 && d.status_bar == 1);
+    ui_dock_decode(&d, NULL, 0);
+    CHECK(d.version == 1 && d.status_bar == 1 && d.lock == 0);
+    const uint8_t hold[8] = { 1, 0, 0, 0, 0, 1, 7, 9 };
+    ui_dock_decode(&d, hold, sizeof(hold));
+    CHECK(d.hold == 0 && d.carried == 0);
+}
+
 int main(void)
 {
     autolock();
     appearance();
+    dock();
     printf("%d ok, %d failed\n", s_ok, s_bad);
     return s_bad ? 1 : 0;
 }

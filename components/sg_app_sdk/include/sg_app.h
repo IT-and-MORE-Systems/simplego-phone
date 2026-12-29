@@ -411,6 +411,11 @@ typedef struct {
     const char *left[SG_DOCK_SIDE_SLOTS];
     const char *double_tap;
     const char * const *needs;      /* the App IDs it needs installed and active, NULL-terminated */
+    /* Phone 40: the proposal asked for after "Get": the sheet's title and
+     * text, and one line each for the places it takes (NULL: none). An
+     * App's own slots and double tap are added to what the side holds */
+    const char *title_key, *text_key;
+    const char *double_tap_line_key, *left_line_key, *right_line_key;
 } sg_pkg_proposal_t;
 
 /* ======================================================================
