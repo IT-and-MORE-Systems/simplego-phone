@@ -21,6 +21,10 @@ set(DEVICE_SRC_DIRS
 # Phone 37: the pictures on an App's page (ui/ui_app_preview.c,
 # tools/gen_app_previews.py), only of the Apps that are in the image
 set(DEVICE_EMBED_FILES)
+# Phone 40: the digits of the Standby clock (ui/widgets/sg_glyf.c)
+foreach(_w fine medium bold)
+    list(APPEND DEVICE_EMBED_FILES "${P4_COMMON}/ui/fonts/clock/clock_${_w}.ttf")
+endforeach()
 # Phone 38c: the pictures go through pictures.cmake (at the end of this file)
 set(P4_PICTURE_FILES)
 macro(p4_app_pictures)
