@@ -837,6 +837,12 @@ static void darken(void)
     }
     p4_backlight_set(0);
     ESP_LOGI(TAG, "dark: the backlight off");
+    /* the PIN page does not stay in the dark: the typed digits are wiped and
+     * the next light shows the clock */
+    if (s_sb.v >= 0.5f) {
+        move_end(0);
+        ESP_LOGI(TAG, "dark: the PIN page is closed, its digits wiped");
+    }
 }
 
 static void dark_tick(lv_timer_t *t)
