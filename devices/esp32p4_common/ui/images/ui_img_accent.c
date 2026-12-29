@@ -212,6 +212,7 @@ lv_image_dsc_t *const ui_img_accent[UI_IMG_ACCENT_N] = {
     &ui_img_dk_close,
     &ui_img_dk_ring,
     &ui_img_dk_ring_sel,
+    &ui_img_dk_ring_44,
     &ui_img_dk_onion,
     &ui_img_dk_onion_dark,
     &ui_img_fold_22,

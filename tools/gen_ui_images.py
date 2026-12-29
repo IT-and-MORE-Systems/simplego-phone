@@ -80,7 +80,7 @@ NEUTRAL = {
     'ui_img_shield_dark_20', 'ui_img_timer_14', 'ui_img_free_slot_40',
     # Phone 19: the Dock's red X, its amber mute bell, the dashed free slot
     # and the icons drawn dark on a chosen (gold) tile
-    'ui_img_dk_x', 'ui_img_dk_bellx', 'ui_img_dk_free_50',
+    'ui_img_dk_x', 'ui_img_dk_bellx', 'ui_img_dk_free_50', 'ui_img_dk_free_44',
     'ui_img_dk_moon_dark', 'ui_img_dk_power_dark', 'ui_img_dk_bellx_dark', 'ui_img_dk_m_dark',
     'ui_img_dk_count_dark',
     'ui_img_shield_clean', 'ui_img_shield_meta', 'ui_img_shield_loc', 'ui_img_shield_unknown',
@@ -1204,6 +1204,9 @@ def dock_images(font_dir):
         ('ui_img_dk_ring', dock_ring(50, False), 'Dock: a tile'),
         ('ui_img_dk_ring_sel', dock_ring(50, True), 'Dock: the chosen tile'),
         ('ui_img_dk_free_50', dashed_ring(50, 2, (0x34, 0x34, 0x3A)), 'Dock: a free slot'),
+        # Phone 40: the same two at the size of the settings lists
+        ('ui_img_dk_ring_44', dock_ring(44, False), 'Settings lists: a function'),
+        ('ui_img_dk_free_44', dashed_ring(44, 2, (0x34, 0x34, 0x3A)), 'Settings lists: a free slot'),
         ('ui_img_dk_onion', dock_icon(font_dir, 'dk_onion', L), 'Dock: New identity'),
         ('ui_img_dk_onion_dark', dock_icon(font_dir, 'dk_onion', DOCK_DARK, glow=False), 'Dock: New identity, chosen'),
     ]

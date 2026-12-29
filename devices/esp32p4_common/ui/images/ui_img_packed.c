@@ -292,6 +292,8 @@ extern const uint8_t ui_img_dk_count_dark_z[289];
 extern const uint8_t ui_img_dk_ring_z[2361];
 extern const uint8_t ui_img_dk_ring_sel_z[3214];
 extern const uint8_t ui_img_dk_free_50_z[583];
+extern const uint8_t ui_img_dk_ring_44_z[2112];
+extern const uint8_t ui_img_dk_free_44_z[546];
 extern const uint8_t ui_img_dk_onion_z[847];
 extern const uint8_t ui_img_dk_onion_dark_z[330];
 extern const uint8_t ui_img_fold_22_z[109];
@@ -682,6 +684,8 @@ const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N] = {
     { &ui_img_dk_ring, ui_img_dk_ring_z, 2361 },
     { &ui_img_dk_ring_sel, ui_img_dk_ring_sel_z, 3214 },
     { &ui_img_dk_free_50, ui_img_dk_free_50_z, 583 },
+    { &ui_img_dk_ring_44, ui_img_dk_ring_44_z, 2112 },
+    { &ui_img_dk_free_44, ui_img_dk_free_44_z, 546 },
     { &ui_img_dk_onion, ui_img_dk_onion_z, 847 },
     { &ui_img_dk_onion_dark, ui_img_dk_onion_dark_z, 330 },
     { &ui_img_fold_22, ui_img_fold_22_z, 109 },

@@ -378,6 +378,8 @@ extern lv_image_dsc_t ui_img_dk_count_dark;   /* 40x40, Dock: Count, chosen */
 extern lv_image_dsc_t ui_img_dk_ring;   /* 78x78, Dock: a tile (accent) */
 extern lv_image_dsc_t ui_img_dk_ring_sel;   /* 90x90, Dock: the chosen tile (accent) */
 extern lv_image_dsc_t ui_img_dk_free_50;   /* 50x50, Dock: a free slot */
+extern lv_image_dsc_t ui_img_dk_ring_44;   /* 72x72, Settings lists: a function (accent) */
+extern lv_image_dsc_t ui_img_dk_free_44;   /* 44x44, Settings lists: a free slot */
 extern lv_image_dsc_t ui_img_dk_onion;   /* 40x40, Dock: New identity (accent) */
 extern lv_image_dsc_t ui_img_dk_onion_dark;   /* 40x40, Dock: New identity, chosen (accent) */
 extern lv_image_dsc_t ui_img_fold_22;   /* 34x34, Header bar: the fold chevron (accent) */
@@ -482,7 +484,7 @@ typedef struct {
     const uint8_t *z;
     uint32_t z_size;
 } ui_img_packed_t;
-#define UI_IMG_PACKED_N 388
+#define UI_IMG_PACKED_N 390
 extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 
 /** Make every packed image and every accent image one that is unpacked
@@ -491,7 +493,7 @@ extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 void ui_images_unpack(void);
 
 /* the images drawn in gold, recoloured for the accent (ui_accent.c) */
-#define UI_IMG_ACCENT_N 284
+#define UI_IMG_ACCENT_N 285
 extern lv_image_dsc_t *const ui_img_accent[UI_IMG_ACCENT_N];
 
 #endif /* UI_IMAGES_H */
