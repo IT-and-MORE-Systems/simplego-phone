@@ -18,9 +18,13 @@ A fresh device has no lock: it opens by itself, and the setup does not ask about
 
 | Kind | Whose it is | What it is |
 |---|---|---|
-| none | | The profile opens at boot. Lock now, the double tap on GO and the Dock's lock functions make the screen dark; a touch opens it again without a question. |
-| PIN | the host (Settings > Privacy > Lock) | An ordinary PIN entry, 4 to 12 digits. It has nothing to do with the calculator. |
+| none | | The profile opens at boot. Lock now, the double tap on GO and the Dock's lock functions show the Standby screen; a tap or a pull upwards opens it again without a question. |
+| PIN | the host (Settings > Privacy > Lock) | The Standby screen, and behind it an ordinary PIN entry, 4 to 12 digits. It has nothing to do with the calculator. |
 | calculator | the App Incognito, which the user gets from the Store; it is installed only once a calculation is chosen | A working calculator; the user's own calculation opens the messenger. |
+
+### What the Standby screen shows (Phone 40)
+
+Where no calculator is installed, the lock is the Standby screen: the time (the last clock the Phone knows; `00 00` and "No time yet" without one), the date, and, while the profile is open (a Standby lock), how many messages wait. It never shows names, texts or whom they are from, nothing about a PIN's length before digits are typed, and nothing of another profile. The number can be switched off (Settings > Lock). A Deactivated lock and a boot show no number: the profile is closed. The calculator shows none of this. Clock weight, colour, this switch and GO's look are settings of the device in NVS, not sealed; they say nothing about a profile. The Dock's slots, GO's double tap and hold are records of the open profile.
 
 Which one it is stands in the key store's header and is asked for through one function, `sg_profile_lock_kind()`, so that it can later belong to one chat profile. Activating Incognito ends the PIN; while the calculator is on, no PIN can be set. The App is active exactly while the header says "calculator".
 
@@ -258,7 +262,7 @@ The open profile's primary entry is resealed under the new calculation (new entr
 - Test builds keep a copy of the PMK and of one record key in RTC memory so the RAM scan can look for them; release builds have no such copies.
 - While locked the core holds no profile: no Wi-Fi association, no DNS, no relay connection, no SNTP, no notification.
 - Unlock loads the profile (contacts, chats, history, vault) and then starts Wi-Fi and the relay connection; the chats are visible before the connection exists (Phone 15, section 1). The contacts and the chat summaries are read before the chat list is built (Phone 15c), so the list is complete on its first frame. The calculator pushes away to the left under the incoming chats.
-- Phone 37: with a PIN the same steps run behind the PIN entry. Without a PIN and without the calculator they run behind the dark screen; the profile stays closed until a touch, then its entry opens under the device-only KEK. Such a lock wipes the keys from RAM, but it asks nothing.
+- Phone 37: with a PIN the same steps run behind the Standby screen and its PIN page. Without a PIN and without the calculator they run behind the Standby screen; the profile stays closed until a tap or a pull upwards, then its entry opens under the device-only KEK. Such a lock wipes the keys from RAM, but it asks nothing.
 - Unlocking the calculator plays the opening animation, a PIN only gives way. Nothing moves on the way into a lock.
 
 ## 10. Boot

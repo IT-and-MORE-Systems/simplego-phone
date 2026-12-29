@@ -79,7 +79,8 @@ The Phone has its own touch interface in English and German, with an on-screen k
 - A fresh Phone simply opens; the setup asks nothing about a lock
 - Optional PIN (4 to 12 digits) under Settings > Lock. Wrong entries wait, from 30 seconds up to 5 minutes; nothing is ever erased. A short PIN does not protect against someone who reads the memory chip
 - Or the App Incognito: the Phone then opens as a working calculator. Your own calculation opens the messenger, any other one just shows its result
-- Without either, Lock now makes the screen dark and a touch opens it again
+- Where no calculator is installed, the lock is a Standby screen: the time large, the date and how many messages wait, never from whom. With a PIN a tap or a pull upwards leads to the PIN page; without one it opens. After 30 seconds without a touch the backlight goes off
+- What GO does (double tap, hold), how it looks (seven looks) and what the Dock's two sides hold can be set under Settings
 - Separate profiles, each opened by its own calculation
 - Automatic lock, standby and a deactivated state that stops Wi-Fi and wipes keys; the clipboard is wiped on lock
 - A lock does not wait for a deletion: it stops before the next file, and what is left stays encrypted and listed
