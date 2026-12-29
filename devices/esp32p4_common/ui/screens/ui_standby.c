@@ -422,7 +422,9 @@ static void place_rows(void)
             x = (int)lroundf(cx - (m->row.ink_l + m->row.ink_w / 2));
             y = (int)lroundf(base - m->row.base);
         }
-        if (lv_image_get_src(s_sb.row[i]) != &m->dsc) lv_image_set_src(s_sb.row[i], &m->dsc);
+        /* set every time: a new minute is drawn into the same descriptor, and
+         * the object takes its width from it only here */
+        lv_image_set_src(s_sb.row[i], &m->dsc);
         lv_obj_set_pos(s_sb.row[i], x, y);
         lv_obj_invalidate(s_sb.row[i]);
     }
