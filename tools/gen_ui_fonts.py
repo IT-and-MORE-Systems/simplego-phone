@@ -27,6 +27,10 @@
 #       Inter 4.1, extras/ttf (Phone 19j: italic in formatted messages)
 #   DejaVuSansMono.ttf
 #       DejaVu Sans Mono 2.37 (Phone 19j: code in formatted messages)
+#   GoogleSansFlex-Text500.ttf
+#       Google Sans Flex, weight 500, cut to the letters the Standby screen
+#       writes (Phone 40; .simplego/briefings/phone-40-assets/text_500.ttf,
+#       SIL OFL 1.1, its licence in ui/fonts/OFL-GoogleSansFlex.txt)
 #   Inter-LICENSE.txt, SpaceGrotesk-OFL.txt
 #       the licence texts of both archives (SIL Open Font License 1.1)
 #   DejaVu-LICENSE.txt
@@ -75,7 +79,13 @@ CALC_KEY_RANGES = '0x20,0x25,0x28,0x29,0x2B-0x2E,0x30-0x39,0x3D,0x43,0xD7,0xF7,0
 TOR_CLOCK_RANGES = '0x20,0x30-0x3A'
 TOR_HEAD_RANGES = '0x20-0x7E,0xB7,0xC4,0xD6,0xDC,0xDF,0xE4,0xF6,0xFC,0x2013,0x2026'
 
+# Phone 40, the Standby screen: the date, the line below, the PIN entry's
+# line (English and German letters) and its keys' digits
+STANDBY_RANGES = '0x20-0x7E,0xC4,0xD6,0xDC,0xDF,0xE4,0xF6,0xFC,0x2026'
+KEY_DIGIT_RANGES = '0x30-0x39'
+
 FAMILIES = {
+    'gsf_500': 'GoogleSansFlex-Text500.ttf',
     'inter_400': 'Inter-Regular.ttf',
     'inter_500': 'Inter-Medium.ttf',
     'inter_600': 'Inter-SemiBold.ttf',
@@ -88,6 +98,7 @@ FAMILIES = {
 
 # family: [(size, ranges)]
 SIZES = {
+    'gsf_500': [(18, STANDBY_RANGES), (24, STANDBY_RANGES), (38, KEY_DIGIT_RANGES)],
     'inter_400': [(11, TEXT_RANGES),                       # template release 1: the header's second line
                   (12, TEXT_RANGES), (13, TEXT_RANGES), (14, TEXT_RANGES), (15, TEXT_RANGES),
                   (16, TEXT_RANGES), (17, TEXT_RANGES), (18, TEXT_RANGES), (19, TEXT_RANGES),

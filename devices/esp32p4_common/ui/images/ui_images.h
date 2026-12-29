@@ -296,6 +296,26 @@ extern lv_image_dsc_t ui_img_go52_rest;   /* 108x108, GO in the field (52 px) (a
 extern lv_image_dsc_t ui_img_go52_lit;   /* 108x108, GO in the field, attachments open (accent) */
 extern lv_image_dsc_t ui_img_go52_gold;   /* 108x108, GO in the field, text typed (accent) */
 extern lv_image_dsc_t ui_img_go52_smiley;   /* 108x108, GO in the field, palette open (accent) */
+extern lv_image_dsc_t ui_img_go_gold_cap_l;   /* 33x66, GO, look "gold": left half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_gold_mid;   /* 1x66, GO, look "gold": centre column of the body (accent) */
+extern lv_image_dsc_t ui_img_go_gold_cap_r;   /* 33x66, GO, look "gold": right half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_quiet_cap_l;   /* 33x66, GO, look "quiet": left half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_quiet_mid;   /* 1x66, GO, look "quiet": centre column of the body (accent) */
+extern lv_image_dsc_t ui_img_go_quiet_cap_r;   /* 33x66, GO, look "quiet": right half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_double_cap_l;   /* 33x66, GO, look "double": left half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_double_mid;   /* 1x66, GO, look "double": centre column of the body (accent) */
+extern lv_image_dsc_t ui_img_go_double_cap_r;   /* 33x66, GO, look "double": right half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_light_cap_l;   /* 33x66, GO, look "light": left half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_light_mid;   /* 1x66, GO, look "light": centre column of the body (accent) */
+extern lv_image_dsc_t ui_img_go_light_cap_r;   /* 33x66, GO, look "light": right half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_logo_cap_l;   /* 33x66, GO, look "logo": left half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_logo_mid;   /* 1x66, GO, look "logo": centre column of the body (accent) */
+extern lv_image_dsc_t ui_img_go_logo_cap_r;   /* 33x66, GO, look "logo": right half of the body (accent) */
+extern lv_image_dsc_t ui_img_go_label_gold;   /* 80x64, GO, look "gold": label (accent) */
+extern lv_image_dsc_t ui_img_go_label_quiet;   /* 80x64, GO, look "quiet": label (accent) */
+extern lv_image_dsc_t ui_img_go_label_double;   /* 80x64, GO, look "double": label (accent) */
+extern lv_image_dsc_t ui_img_go_label_light;   /* 80x64, GO, look "light": label (accent) */
+extern lv_image_dsc_t ui_img_go_label_dots;   /* 80x64, GO, look "dots": label (accent) */
 extern lv_image_dsc_t ui_img_swatch_0_64;   /* 64x64, accent swatch 0, 64 px */
 extern lv_image_dsc_t ui_img_swatch_1_64;   /* 64x64, accent swatch 1, 64 px */
 extern lv_image_dsc_t ui_img_swatch_2_64;   /* 64x64, accent swatch 2, 64 px */
@@ -358,6 +378,8 @@ extern lv_image_dsc_t ui_img_dk_count_dark;   /* 40x40, Dock: Count, chosen */
 extern lv_image_dsc_t ui_img_dk_ring;   /* 78x78, Dock: a tile (accent) */
 extern lv_image_dsc_t ui_img_dk_ring_sel;   /* 90x90, Dock: the chosen tile (accent) */
 extern lv_image_dsc_t ui_img_dk_free_50;   /* 50x50, Dock: a free slot */
+extern lv_image_dsc_t ui_img_dk_onion;   /* 40x40, Dock: New identity (accent) */
+extern lv_image_dsc_t ui_img_dk_onion_dark;   /* 40x40, Dock: New identity, chosen (accent) */
 extern lv_image_dsc_t ui_img_fold_22;   /* 34x34, Header bar: the fold chevron (accent) */
 extern lv_image_dsc_t ui_img_ring50_back;   /* 78x78, Section row: a tile that steps back (accent) */
 extern lv_image_dsc_t ui_img_ring40_on;   /* 68x68, Level-2 cell: Leuchtring 40 (accent) */
@@ -460,7 +482,7 @@ typedef struct {
     const uint8_t *z;
     uint32_t z_size;
 } ui_img_packed_t;
-#define UI_IMG_PACKED_N 371
+#define UI_IMG_PACKED_N 388
 extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 
 /** Make every packed image and every accent image one that is unpacked
@@ -469,7 +491,7 @@ extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 void ui_images_unpack(void);
 
 /* the images drawn in gold, recoloured for the accent (ui_accent.c) */
-#define UI_IMG_ACCENT_N 262
+#define UI_IMG_ACCENT_N 284
 extern lv_image_dsc_t *const ui_img_accent[UI_IMG_ACCENT_N];
 
 #endif /* UI_IMAGES_H */

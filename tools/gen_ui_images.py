@@ -991,6 +991,57 @@ def go_cancel_label():
     return layer(MENU_DANGER, a)
 
 
+# Phone 40: "How GO looks" (Settings > GO, page.html): the looks beside
+# the classic one. The bodies are the 66 px disc; "Three dots" keeps the
+# classic body, "Logo" is the SimpleGo mark and has no label.
+def go_look_body(look):
+    img = Image.new('RGBA', (GO_PX, GO_PX), (0, 0, 0, 0))
+    disc = down(disc_mask(GO_PX, GO_R, GO_R, GO_R), GO_PX)
+    if look == 'gold':
+        img = over(img, gold_disc(GO_PX, GO_R, GO_R, GO_PX))
+        img = over(img, ring_layer(GO_PX, GO_R, GO_R, GO_R, 2.5, GOLD))
+    elif look == 'quiet':
+        img = over(img, layer((0x0F, 0x0F, 0x11), disc))
+        img = over(img, ring_layer(GO_PX, GO_R, GO_R, GO_R, 2.5, (0x6B, 0x54, 0x18)))
+    elif look == 'light':
+        img = over(img, layer((0x16, 0x16, 0x18), disc))
+        img = over(img, ring_layer(GO_PX, GO_R, GO_R, GO_R, 2.5, (0xF2, 0xF2, 0xF2)))
+    elif look == 'double':
+        img = over(img, leuchtring(GO_PX, 2.5, glow_blur=0, glow_opa=0, margin=0))
+        # inset 0 0 0 4px #0F0F11, inset 0 0 0 6px #8E7424 (inside the rim)
+        inner = GO_R - 2.5
+        img = over(img, ring_layer(GO_PX, GO_R, GO_R, inner - 4, 2, (0x8E, 0x74, 0x24)))
+        img = over(img, ring_layer(GO_PX, GO_R, GO_R, inner, 4, (0x0F, 0x0F, 0x11)))
+    else:                       # logo: the mark in place of GO
+        img = over(img, mark(GO_PX))
+    c = GO_PX // 2
+    return (img.crop((0, 0, c, GO_PX)), img.crop((c, 0, c + 1, GO_PX)), img.crop((c, 0, GO_PX, GO_PX)))
+
+
+def go_look_label(font_dir, look):
+    """80 x 64 as the other labels, its centre the button's."""
+    w, h = 80, 64
+    if look == 'dots':
+        img = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        # 34 x 8, three dots r 4 every 13 px
+        for k in range(3):
+            img = over(img, layer(GOLD_LIGHT, dot_mask(w, h, w / 2 - 13 + 13 * k, h / 2, 4)))
+        return img
+    if look == 'double':
+        m = text_mask(os.path.join(font_dir, 'SpaceGrotesk-Bold.ttf'), 17, 'GO', 3, 3, w, h)
+        img = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        img = over(img, layer(GOLD, scale_alpha(blur(m, 3), 0.45)))
+        return over(img, layer(GOLD_LIGHT, m))
+    rgb = {'gold': (0x1A, 0x16, 0x0C), 'quiet': GOLD, 'light': (0xF2, 0xF2, 0xF2)}[look]
+    return go_label_tone(font_dir, rgb)
+
+
+def dot_mask(w, h, cx, cy, r):
+    big = Image.new('L', (w * SS, h * SS), 0)
+    ImageDraw.Draw(big).ellipse([(cx - r) * SS, (cy - r) * SS, (cx + r) * SS, (cy + r) * SS], fill=255)
+    return big.resize((w, h), Image.BOX)
+
+
 GO52_M = 28                    # margin of the 52 px GO images: 0 6px 18px
 
 
@@ -1131,6 +1182,9 @@ def dock_ring(d, selected):
 
 
 def dock_images(font_dir):
+    # Phone 40: New identity (Tor)
+    DOCK_ICONS.setdefault('dk_onion', '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="5"/>'
+                                      '<circle cx="12" cy="12" r="1.5"/>')
     L = GOLD_LIGHT
     T = lambda t, px: ('text', t, px)
     return [
@@ -1150,6 +1204,8 @@ def dock_images(font_dir):
         ('ui_img_dk_ring', dock_ring(50, False), 'Dock: a tile'),
         ('ui_img_dk_ring_sel', dock_ring(50, True), 'Dock: the chosen tile'),
         ('ui_img_dk_free_50', dashed_ring(50, 2, (0x34, 0x34, 0x3A)), 'Dock: a free slot'),
+        ('ui_img_dk_onion', dock_icon(font_dir, 'dk_onion', L), 'Dock: New identity'),
+        ('ui_img_dk_onion_dark', dock_icon(font_dir, 'dk_onion', DOCK_DARK, glow=False), 'Dock: New identity, chosen'),
     ]
 
 
@@ -1922,6 +1978,14 @@ def main() -> int:
         ('ui_img_go52_lit', go52(font_dir, 'lit'), 'GO in the field, attachments open'),
         ('ui_img_go52_gold', go52(font_dir, 'gold'), 'GO in the field, text typed'),
         ('ui_img_go52_smiley', go52(font_dir, 'smiley'), 'GO in the field, palette open'),
+    ] + [
+        (f'ui_img_go_{look}_{part}', body, f'GO, look "{look}": {what} of the body')
+        for look in ('gold', 'quiet', 'double', 'light', 'logo')
+        for (part, what), body in zip((('cap_l', 'left half'), ('mid', 'centre column'), ('cap_r', 'right half')),
+                                      go_look_body(look))
+    ] + [
+        (f'ui_img_go_label_{look}', go_look_label(font_dir, look), f'GO, look "{look}": label')
+        for look in ('gold', 'quiet', 'double', 'light', 'dots')
     ] + [
         (f'ui_img_swatch_{i}_{px}', swatch(px, c), f'accent swatch {i}, {px} px')
         for px in (64, 56) for i, c in enumerate(ACCENTS)
