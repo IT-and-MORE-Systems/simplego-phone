@@ -17,6 +17,7 @@
 #include "p4_broker.h"
 #include "p4_tor.h"
 #include "ui_dock.h"
+#include "screens/ui_screens.h"
 #include "ui_main.h"
 #include "simplego_core.h"
 #include "sg_profile.h"
@@ -705,11 +706,20 @@ static sg_app_err_t qf_deactivate(void *ctx)
     return SG_APP_OK;
 }
 
+/* Phone 40: New identity (with the App Tor): asked first */
+static sg_app_err_t qf_new_identity(void *ctx)
+{
+    (void)ctx;
+    ui_security_new_identity();
+    return SG_APP_OK;
+}
+
 static const sg_quickfn_t HOST_QF[] = {
     { "lock", "S_DK_STANDBY", qf_lock, NULL, NULL },
     { "standby", "S_DK_STANDBY", qf_standby, NULL, NULL },
     { "deactivate", "S_DK_DEACT", qf_deactivate, NULL, NULL },
     { "mute", "S_DK_MUTE", qf_mute, qf_mute_on, NULL },
+    { "new_identity", "S_FN_NEWID", qf_new_identity, NULL, NULL },
 };
 
 /* ======================================================================

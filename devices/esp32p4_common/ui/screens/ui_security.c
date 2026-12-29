@@ -490,6 +490,20 @@ static void rebuild_confirmed(void *user)
     if (p && p->def == &ui_pg_security) centre_paint(p);
 }
 
+/* Phone 40: New identity from the Dock or a double tap, asked first, over
+ * the page on top */
+void ui_security_new_identity(void)
+{
+    ui_page_t *top = ui_nav_top();
+    if (!top) return;
+    if (!p4_tor_rebuild_possible()) {
+        if (p4_tor_rebuilding()) ui_toast(ui_str(S_SEC_REBUILDING));
+        return;
+    }
+    ui_sheet(top->root, &ui_img_lr_sec_refresh_56, ui_str(S_SEC_ID_TITLE), ui_str(S_SEC_ID_TEXT),
+             ui_str(S_SEC_REBUILD), false, rebuild_confirmed, NULL);
+}
+
 static void new_identity(lv_event_t *e)
 {
     ui_page_t *p = lv_event_get_user_data(e);

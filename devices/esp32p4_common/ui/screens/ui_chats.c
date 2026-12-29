@@ -78,6 +78,12 @@ void ui_go_gesture(ui_go_gesture_t gesture, int x, int y)
         return;
     }
     if (gesture == UI_GO_HOLD) {
+        /* Phone 40: what Settings > GO says the hold does */
+        ui_hold_t h = ui_dock_hold();
+        if (h != UI_HOLD_CENTRE && (top->def == &ui_pg_chats || top->def == &ui_pg_app)) {
+            ui_dfn_run(h == UI_HOLD_STANDBY ? UI_DFN_STANDBY : UI_DFN_DEACTIVATE);
+            return;
+        }
         /* Phone 19e: held on the chat list: the security centre */
         /* Apps 16: also on an App's page that does not claim the hold */
         if (top->def == &ui_pg_chats || top->def == &ui_pg_app) ui_nav_push(&ui_pg_security, 0, UI_TR_BOARD);

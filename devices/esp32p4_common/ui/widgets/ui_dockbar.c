@@ -3,7 +3,9 @@
  * Phone 19: the Dock's side handles (P19-Dock-prototype.html, variant B).
  *
  * Left and right of GO a half pill sits flush to the screen edge; its icon
- * is the function it runs when tapped (ui_dock.h). Pulled towards the
+ * is the function it runs when tapped (ui_dock.h; Phone 40: the function
+ * of its chosen slot, the tiles the four slots as they are stored). Pulled
+ * towards the
  * centre, the Dock slides open on that side: everything follows one offset
  * (apply(), the prototype's apply()): the finger 1:1 with a rubber band
  * past the end, on release a spring (stiffness 260, damping ratio 0.86)
@@ -65,7 +67,7 @@ typedef struct {
     lv_obj_t *h, *pill, *close, *ic, *x;
     lv_obj_t *panel;
     lv_obj_t *tile[4], *ring[4], *icon[4], *label[4];
-    int fn[4];                  /* the function of each tile, -1 a free slot */
+    int fn[4];                  /* the function of each tile (ui_dfn_t) */
 } side_t;
 
 typedef struct {
@@ -118,23 +120,6 @@ static lv_opa_t opa_of(float f)
  * what the handles and tiles show
  * ====================================================================*/
 
-static const lv_image_dsc_t *right_icon(int f, bool dark)
-{
-    if (f == UI_DOCK_R_DEACTIVATED) return dark ? &ui_img_dk_power_dark : &ui_img_dk_power;
-    return dark ? &ui_img_dk_moon_dark : &ui_img_dk_moon;
-}
-
-static const lv_image_dsc_t *left_icon(int f, bool dark, bool muted)
-{
-    switch (f) {
-    case UI_DOCK_L_MEMORY: return dark ? &ui_img_dk_m_dark : &ui_img_dk_m;
-    case UI_DOCK_L_COUNTHINT: return dark ? &ui_img_dk_count_dark : &ui_img_dk_count;
-    default:
-        if (dark) return &ui_img_dk_bellx_dark;
-        return muted ? &ui_img_dk_bellx : &ui_img_dk_bell;
-    }
-}
-
 /* the ring centred on its place in the tile (the images differ by glow) */
 #define RING_CY     ((TILE_H - RING - 7 - 16) / 2 + RING / 2)
 
@@ -157,39 +142,37 @@ void ui_go_handles_sync(void)
     bar_t *b = &s_b;
     if (!b->dock) return;
     bool muted = ui_dock_muted();
-    lv_image_set_src(b->s[R].ic, right_icon(ui_dock_right(), false));
-    int lf = ui_dock_left();
-    lv_image_set_src(b->s[L].ic, left_icon(lf, false, muted));
-    /* a hint that is switched off shows dimmed */
-    lv_obj_set_style_image_opa(b->s[L].ic, lf != UI_DOCK_L_MUTE && !ui_dock_left_on() ? 97 : 255, 0);
     for (int sd = 0; sd < 2; sd++) {
         side_t *s = &b->s[sd];
-        /* both handles follow the accent; a muted phone's left one is amber */
-        lv_color_t edge = sd == L && muted ? UI_COL(C_AMBER) : UI_COL(UI_C_ACC);
+        ui_dfn_t h = ui_dock_handle(sd);
+        const lv_image_dsc_t *src = ui_dfn_icon(h, false, muted);
+        lv_obj_set_hidden(s->ic, !src);
+        if (src) lv_image_set_src(s->ic, src);
+        /* a hint that is switched off shows dimmed */
+        bool dim = (h == UI_DFN_MEMORY || h == UI_DFN_COUNT_HINT) && !ui_dock_handle_on(sd);
+        lv_obj_set_style_image_opa(s->ic, dim ? 97 : 255, 0);
+        /* both handles follow the accent; a muted phone's mute handle is amber */
+        lv_color_t edge = muted && h == UI_DFN_MUTE ? UI_COL(C_AMBER) : UI_COL(UI_C_ACC);
         lv_obj_set_style_border_color(s->pill, edge, 0);
         lv_obj_set_style_shadow_color(s->pill, edge, 0);
         lv_obj_set_style_bg_color(s->pill, UI_COL(UI_C_ACC_SURFACE), 0);
         lv_obj_set_style_bg_grad_color(s->pill, pill_bottom(), 0);
-        int chosen = sd == R ? (int)ui_dock_right() : lf;
+        int chosen = ui_dock_chosen(sd);
         for (int i = 0; i < 4; i++) {
-            if (s->fn[i] < 0) continue;
-            /* Phone 37: the hints are the calculator's; without the App
-             * Incognito their places are free */
-            bool free = sd == L && s->fn[i] != UI_DOCK_L_MUTE && !ui_app_active(UI_APP_INCOGNITO);
-            static const ui_str_t NAME_L[3] = { S_DK_MUTE, S_DK_MEMORY, S_DK_COUNT };
-            if (sd == L) {
-                lv_label_set_text(s->label[i], ui_str(free ? S_DK_FREE : NAME_L[s->fn[i]]));
-                lv_obj_set_style_text_color(s->label[i], UI_COL(free ? C_FREE_TEXT : C_TILE_TEXT), 0);
-                lv_obj_set_hidden(s->icon[i], free);
-                lv_obj_set_clickable(s->tile[i], !free);
-            }
+            ui_dfn_t f = ui_dock_slot(sd, i);
+            s->fn[i] = f;
+            bool free = f == UI_DFN_FREE;
+            lv_label_set_text(s->label[i], ui_str(ui_dfn_name(f)));
+            lv_obj_set_style_text_color(s->label[i], UI_COL(free ? C_FREE_TEXT : C_TILE_TEXT), 0);
+            lv_obj_set_hidden(s->icon[i], free);
+            lv_obj_set_clickable(s->tile[i], !free);
             if (free) {
                 ring_set(s->ring[i], &ui_img_dk_free_50);
                 continue;
             }
-            bool sel = s->fn[i] == chosen;
+            bool sel = i == chosen;
             ring_set(s->ring[i], sel ? &ui_img_dk_ring_sel : &ui_img_dk_ring);
-            lv_image_set_src(s->icon[i], sd == R ? right_icon(s->fn[i], sel) : left_icon(s->fn[i], sel, true));
+            lv_image_set_src(s->icon[i], ui_dfn_icon(f, sel, true));
         }
     }
 }
@@ -332,15 +315,21 @@ typedef struct {
     ui_str_t title, text, how;
 } help_t;
 
-static const help_t HELP_R[2] = {
-    { UI_DOCK_R_STANDBY, S_HELP_STANDBY_T, S_HELP_STANDBY, S_HELP_STANDBY_HOW },
-    { UI_DOCK_R_DEACTIVATED, S_HELP_DEACT_T, S_HELP_DEACT, S_HELP_DEACT_HOW },
+static const help_t HELP[] = {
+    { UI_DFN_STANDBY, S_HELP_STANDBY_T, S_HELP_STANDBY, S_HELP_STANDBY_HOW },
+    { UI_DFN_DEACTIVATE, S_HELP_DEACT_T, S_HELP_DEACT, S_HELP_DEACT_HOW },
+    { UI_DFN_MUTE, S_HELP_MUTE_T, S_HELP_MUTE, S_HELP_MUTE_HOW },
+    { UI_DFN_MEMORY, S_HELP_MEM_T, S_HELP_MEM, S_HELP_MEM_HOW },
+    { UI_DFN_COUNT_HINT, S_HELP_COUNT_T, S_HELP_COUNT, S_HELP_COUNT_HOW },
 };
-static const help_t HELP_L[3] = {
-    { UI_DOCK_L_MUTE, S_HELP_MUTE_T, S_HELP_MUTE, S_HELP_MUTE_HOW },
-    { UI_DOCK_L_MEMORY, S_HELP_MEM_T, S_HELP_MEM, S_HELP_MEM_HOW },
-    { UI_DOCK_L_COUNTHINT, S_HELP_COUNT_T, S_HELP_COUNT, S_HELP_COUNT_HOW },
-};
+
+static const help_t *help_of(int fn)
+{
+    for (size_t i = 0; i < sizeof(HELP) / sizeof(HELP[0]); i++) {
+        if (HELP[i].fn == fn) return &HELP[i];
+    }
+    return NULL;
+}
 
 static void dots_paint(void)
 {
@@ -407,11 +396,14 @@ static void help_close_tapped(lv_event_t *e)
 static void help_open(int side, int fn)
 {
     bar_t *b = &s_b;
-    if (b->help) return;
-    const help_t *pages = side == R ? HELP_R : HELP_L;
-    int n = side == R ? 2 : 3, idx = 0;
-    for (int i = 0; i < n; i++) {
-        if (pages[i].fn == fn) idx = i;
+    if (b->help || !help_of(fn)) return;
+    help_t pages[4];
+    int n = 0, idx = 0;
+    for (int i = 0; i < 4; i++) {
+        const help_t *h = help_of(b->s[side].fn[i]);
+        if (!h) continue;
+        if (h->fn == fn) idx = n;
+        pages[n++] = *h;
     }
     ESP_LOGI(TAG, "help: %s side, page %d", side == R ? "right" : "left", idx);  // log-ok: fixed text
     lv_obj_t *h = ui_box(lv_screen_active());
@@ -469,7 +461,7 @@ static void help_open(int side, int fn)
         lv_obj_set_style_shadow_color(ring, UI_COL(UI_C_ACC), 0);
         lv_obj_set_style_shadow_opa(ring, 89, 0);
         lv_obj_t *ic = lv_image_create(ring);
-        lv_image_set_src(ic, side == R ? right_icon(pages[i].fn, false) : left_icon(pages[i].fn, false, true));
+        lv_image_set_src(ic, ui_dfn_icon((ui_dfn_t)pages[i].fn, false, true));
         lv_image_set_scale(ic, 435);
         lv_obj_center(ic);
         lv_obj_t *gap = ui_box(p);
@@ -499,9 +491,9 @@ static void help_open(int side, int fn)
         lv_obj_set_style_text_letter_space(hl, 2, 0);
         /* "or double tap GO" only on the page of the kind GO's double tap runs */
         ui_str_t hs = pages[i].how;
-        if (side == R) {
-            bool dt_here = (pages[i].fn == UI_DOCK_R_STANDBY) == (ui_dock_lock_kind() == UI_LOCK_STANDBY);
-            if (!dt_here) hs = pages[i].fn == UI_DOCK_R_STANDBY ? S_HELP_STANDBY_HOW_BTN : S_HELP_DEACT_HOW_BTN;
+        if (pages[i].fn == UI_DFN_STANDBY || pages[i].fn == UI_DFN_DEACTIVATE) {
+            if (ui_dock_double_tap_fn() != (ui_dfn_t)pages[i].fn)
+                hs = pages[i].fn == UI_DFN_STANDBY ? S_HELP_STANDBY_HOW_BTN : S_HELP_DEACT_HOW_BTN;
         }
         lv_obj_t *ht = ui_label(how, &ui_font_inter_400_15, UI_C_TEXT, 22, ui_str(hs));
         lv_obj_set_width(ht, lv_pct(100));
@@ -545,8 +537,8 @@ static void tile_hold_cb(lv_timer_t *t)
     if (!b->held) return;
     b->helped = true;
     int side = (int)(intptr_t)lv_obj_get_user_data(lv_obj_get_parent(b->held));
-    int fn = (int)(intptr_t)lv_obj_get_user_data(b->held);
-    help_open(side, fn);
+    int i = (int)(intptr_t)lv_obj_get_user_data(b->held);
+    help_open(side, b->s[side].fn[i]);
 }
 
 static void tile_event(lv_event_t *e)
@@ -575,10 +567,9 @@ static void tile_event(lv_event_t *e)
         return;
     }
     int side = (int)(intptr_t)lv_obj_get_user_data(lv_obj_get_parent(o));
-    int fn = (int)(intptr_t)lv_obj_get_user_data(o);
+    int i = (int)(intptr_t)lv_obj_get_user_data(o);
     /* a tile only chooses what the handle shows */
-    if (side == R) ui_dock_right_set((ui_dock_right_t)fn);
-    else ui_dock_left_set((ui_dock_left_t)fn);
+    ui_dock_choose(side == R ? UI_DOCK_RIGHT : UI_DOCK_LEFT, i);
     spring_to(0);
 }
 
@@ -638,10 +629,8 @@ static void handle_event(lv_event_t *e)
         /* open: the closing surface closes it; closed: the function runs */
         if (fabsf(b->o0) > 1) {
             spring_to(0);
-        } else if (side == R) {
-            ui_dock_tap_right();
         } else {
-            ui_dock_tap_left();
+            ui_dock_tap(side == R ? UI_DOCK_RIGHT : UI_DOCK_LEFT);
         }
         return;
     }
@@ -678,17 +667,11 @@ static void side_build(bar_t *b, int sd)
     lv_obj_set_user_data(panel, (void *)(intptr_t)sd);
     ui_overflow(panel, 24);
     s->panel = panel;
-    static const int FN_R[4] = { UI_DOCK_R_STANDBY, UI_DOCK_R_DEACTIVATED, -1, -1 };
-    static const int FN_L[4] = { UI_DOCK_L_MUTE, UI_DOCK_L_MEMORY, UI_DOCK_L_COUNTHINT, -1 };
-    static const ui_str_t NAME_R[2] = { S_DK_STANDBY, S_DK_DEACT };
-    static const ui_str_t NAME_L[3] = { S_DK_MUTE, S_DK_MEMORY, S_DK_COUNT };
     for (int i = 0; i < 4; i++) {
-        int fn = sd == R ? FN_R[i] : FN_L[i];
-        s->fn[i] = fn;
         lv_obj_t *t = ui_box(panel);
         lv_obj_set_size(t, TILE, TILE_H);
         lv_obj_set_pos(t, i * TILE, 0);
-        lv_obj_set_user_data(t, (void *)(intptr_t)fn);
+        lv_obj_set_user_data(t, (void *)(intptr_t)i);
         lv_obj_set_style_transform_pivot_x(t, TILE / 2, 0);
         lv_obj_set_style_transform_pivot_y(t, TILE_H / 2, 0);
         ui_overflow(t, 22);
@@ -703,20 +686,17 @@ static void side_build(bar_t *b, int sd)
         /* the ring (50 px) and the label 7 px below it, centred as one */
         int ring_y = (TILE_H - RING - 7 - 16) / 2;
         lv_obj_t *ring = lv_image_create(t);
-        ring_set(ring, fn < 0 ? &ui_img_dk_free_50 : &ui_img_dk_ring);
+        ring_set(ring, &ui_img_dk_free_50);
         s->ring[i] = ring;
-        if (fn >= 0) {
-            lv_obj_t *ic = lv_image_create(t);
-            lv_obj_set_align(ic, LV_ALIGN_TOP_MID);
-            lv_obj_set_pos(ic, 0, ring_y + RING / 2 - ICON_BOX / 2);
-            s->icon[i] = ic;
-            lv_obj_set_clickable(t, true);
-            lv_obj_add_event_cb(t, tile_event, LV_EVENT_PRESSED, NULL);
-            lv_obj_add_event_cb(t, tile_event, LV_EVENT_PRESS_LOST, NULL);
-            lv_obj_add_event_cb(t, tile_event, LV_EVENT_CLICKED, NULL);
-        }
-        ui_str_t nm = fn < 0 ? S_DK_FREE : sd == R ? NAME_R[fn] : NAME_L[fn];
-        lv_obj_t *l = ui_label(t, &ui_font_inter_600_13, fn < 0 ? C_FREE_TEXT : C_TILE_TEXT, 16, ui_str(nm));
+        lv_obj_t *ic = lv_image_create(t);
+        lv_obj_set_align(ic, LV_ALIGN_TOP_MID);
+        lv_obj_set_pos(ic, 0, ring_y + RING / 2 - ICON_BOX / 2);
+        lv_obj_set_hidden(ic, true);
+        s->icon[i] = ic;
+        lv_obj_add_event_cb(t, tile_event, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(t, tile_event, LV_EVENT_PRESS_LOST, NULL);
+        lv_obj_add_event_cb(t, tile_event, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *l = ui_label(t, &ui_font_inter_600_13, C_FREE_TEXT, 16, "");
         lv_obj_set_width(l, TILE);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_pos(l, 0, ring_y + RING + 7);

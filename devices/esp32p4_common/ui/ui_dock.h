@@ -1,15 +1,18 @@
 /**
  * SimpleGo - ui_dock.h
- * Phone 19: what the Dock's side handles do, and the lock settings that go
- * with them (Settings > GO).
+ * Phone 19: what the Dock and GO do, and the settings that go with them
+ * (Settings > GO, Settings > Dock).
  *
- * The right handle shows one of its functions (Standby, Deactivated), the
- * left one one of its own (Mute, the Memory hint, the Count hint). A tap
- * on a handle runs the function it shows; a tile in the opened Dock only
- * chooses it. The choice, the hint and the double tap's lock are a record
- * of the open profile (sealed, wiped with it). Mute is not stored: it is
- * the network switched off until the left handle switches it on again (or
- * a Deactivated lock, after which the phone connects again).
+ * Phone 40: the eight slots of the two sides and GO's double tap are the
+ * App host's keys (sg_apphost.h: dock.package, dock.right.1 to 4,
+ * dock.left.1 to 4, dock.double_tap, one sealed record). Each side's handle
+ * runs the function of its chosen slot; a tile in the opened Dock chooses
+ * it, held 2 s it explains it. The template "Security" is the ready
+ * assignment (its slots only change places), "Custom" leaves every slot
+ * free to choose. The chosen slots, GO's hold, the Memory or Count hint and
+ * the status bar are a record of the open profile (sealed, wiped with it).
+ * Mute is not stored: it is the network off until it is switched on again
+ * (or a Deactivated lock, after which the phone connects again).
  *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
@@ -18,19 +21,25 @@
 #define UI_DOCK_PREFS_H
 
 #include <stdbool.h>
+#include "lvgl.h"
+#include "ui_strings.h"
+#include "sg_app.h"
 
-typedef enum {
-    UI_DOCK_R_STANDBY = 0,
-    UI_DOCK_R_DEACTIVATED,
-    UI_DOCK_R_COUNT,
-} ui_dock_right_t;
+#define UI_DOCK_SLOTS   4
 
+enum { UI_DOCK_LEFT = 0, UI_DOCK_RIGHT = 1 };
+
+/** The functions a slot, the double tap or GO's hold can have */
 typedef enum {
-    UI_DOCK_L_MUTE = 0,
-    UI_DOCK_L_MEMORY,
-    UI_DOCK_L_COUNTHINT,
-    UI_DOCK_L_COUNT,
-} ui_dock_left_t;
+    UI_DFN_FREE = 0,
+    UI_DFN_STANDBY,         /* "host/standby" (and "host/lock") */
+    UI_DFN_DEACTIVATE,      /* "host/deactivate" */
+    UI_DFN_MUTE,            /* "host/mute" */
+    UI_DFN_MEMORY,          /* "simplego.incognito/memory_hint" */
+    UI_DFN_COUNT_HINT,      /* "simplego.incognito/count_hint" */
+    UI_DFN_NEW_ID,          /* "host/new_identity" */
+    UI_DFN_N,
+} ui_dfn_t;
 
 /** The hint the calculator shows on standby while messages wait */
 typedef enum {
@@ -39,26 +48,73 @@ typedef enum {
     UI_HINT_COUNT,      /* "( 3" */
 } ui_hint_t;
 
-/** What a lock without a named kind does (GO's double tap, auto-lock,
- *  Lock now): Settings > GO > Double tap */
+/** What a lock without a named kind does (auto-lock, Lock now): as GO's
+ *  double tap, as long as that is Standby or Deactivated */
 typedef enum {
     UI_LOCK_STANDBY = 0,
     UI_LOCK_DEACTIVATED,
 } ui_lock_kind_t;
 
+/** GO's hold on the chat list */
+typedef enum {
+    UI_HOLD_CENTRE = 0,     /* the security centre */
+    UI_HOLD_STANDBY,
+    UI_HOLD_DEACTIVATE,
+    UI_HOLD_N,
+} ui_hold_t;
+
 /** The open profile's record (after the profile opened; defaults before) */
 void ui_dock_load(void);
 
-ui_dock_right_t ui_dock_right(void);
-ui_dock_left_t ui_dock_left(void);
-void ui_dock_right_set(ui_dock_right_t f);
-void ui_dock_left_set(ui_dock_left_t f);
+/* ---- the functions ---- */
+
+/** Offered now (its App installed and active) */
+bool ui_dfn_offered(ui_dfn_t f);
+ui_str_t ui_dfn_name(ui_dfn_t f);
+ui_str_t ui_dfn_sub(ui_dfn_t f);
+/** The Dock's icon of a function; dark: on a chosen tile; on: switched on
+ *  (mute); NULL for a free slot */
+const lv_image_dsc_t *ui_dfn_icon(ui_dfn_t f, bool dark, bool on);
+void ui_dfn_run(ui_dfn_t f);
+
+/* ---- the Dock ---- */
+
+ui_dfn_t ui_dock_slot(int side, int i);
+/** Put f into the slot (Custom); false: not allowed */
+bool ui_dock_slot_set(int side, int i, ui_dfn_t f);
+/** Change places with the next slot of the side (Security) */
+void ui_dock_slot_next(int side, int i);
+/** The slot the side's handle shows, -1: every slot is free */
+int ui_dock_chosen(int side);
+void ui_dock_choose(int side, int i);
+ui_dfn_t ui_dock_handle(int side);
+/** A tap on a handle: its function runs */
+void ui_dock_tap(int side);
+/** The handle's function is switched on (mute on, or its hint chosen) */
+bool ui_dock_handle_on(int side);
+
+bool ui_dock_custom(void);
+/** "Security": the ready assignment again; "Custom": the slots as they are */
+void ui_dock_template_set(bool custom);
+
+/* ---- GO ---- */
+
+ui_dfn_t ui_dock_double_tap_fn(void);
+void ui_dock_double_tap_set(ui_dfn_t f);
+ui_hold_t ui_dock_hold(void);
+void ui_dock_hold_set(ui_hold_t h);
+ui_str_t ui_dock_hold_name(ui_hold_t h);
+
+/* ---- an App's usual places (asked after "Get", sg_pkg_proposal_t) ---- */
+
+/** Take them: its double tap, and on each side it names its own functions
+ *  added after what the side holds (four at most) */
+void ui_dock_places(const char *app_id, const sg_pkg_proposal_t *p);
 
 ui_hint_t ui_dock_hint(void);
 void ui_dock_hint_set(ui_hint_t h);
 
 ui_lock_kind_t ui_dock_lock_kind(void);
-void ui_dock_lock_kind_set(ui_lock_kind_t k);
 
 /** Settings > GO > Connection status: the status bar above the Dock */
 bool ui_dock_status_bar(void);
@@ -70,31 +126,16 @@ bool ui_dock_muted(void);
 void ui_dock_mute_set(bool on);
 /** After a Deactivated lock the phone connects again: mute is off */
 void ui_dock_mute_forget(void);
-
-/** A tap on a handle: the function it shows runs (right) or switches
- *  (left: mute on or off, the hint on or off) */
-void ui_dock_tap_right(void);
-void ui_dock_tap_left(void);
-
-/** The left handle's function is switched on (mute on, or its hint chosen) */
-bool ui_dock_left_on(void);
 /** Apps 16: a signal holds the Wi-Fi off (mute stays as the user set it) */
 void ui_dock_wifi_hold(bool on);
 
-/* ---- Phone 26: the Dock's keys (App host design 5.3) ----
- * dock.package, dock.right.1 to 4, dock.left.1 to 4 and dock.double_tap,
- * tokens "<appId>/<fn>", "host/<fn>" or "free", stored with the profile
- * (sg_apphost.h). Made once from today's Dock: right Standby, Deactivated
- * (Incognito's), left Mute (the host's), the Memory and the Count hint
- * (Incognito's), the double tap as Settings > GO says. When an App is
- * deactivated or removed its slots become free and the double tap falls
- * back to host/lock. The visible Dock is today's (its settings pages come
- * in build step 3); GO's double tap runs dock.double_tap. */
-
-/** After the Apps resumed (p4_apps_open) */
+/** After the Apps resumed (p4_apps_open): the keys loaded (made from the
+ *  defaults at the first start), an older record carried over */
 void ui_dock_keys_load(void);
-/** GO's double tap: the function dock.double_tap names (host/lock: the lock
- *  of Settings > GO); nothing without the calculator, as before */
+/** Tests: the record as an older image left it, carried over at the next
+ *  start */
+void ui_dock_test_uncarried(void);
+/** GO's double tap: the function dock.double_tap names */
 void ui_dock_double_tap(void);
 /** The quick functions behind the tokens (LVGL task) */
 void ui_dock_quick_lock(void);

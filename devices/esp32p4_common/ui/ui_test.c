@@ -33,6 +33,10 @@
  *   kbclear                  empty the keyboard's text
  *   kbtune [NAME VALUE]      a gesture threshold (no NAME: all of them)
  *   kbkeys                   where the keyboard's keys are (row, place, centre)
+ *   sb, sb pin, sb clock, sb dark
+ *                            the Standby screen: its state, the PIN page,
+ *                            the clock, dark as after 30 s (Phone 40);
+ *   sb dockold               the Dock's record as an older image left it
  *   shot                     a screenshot (tools/p4_screenshot.py)
  *   lang en|de               the language
  *   page                     the name of the top page
@@ -89,6 +93,7 @@
 #include "screens/ui_screens.h"
 #include "screens/ui_chat_menu.h"
 #include "screens/ui_msg_menu.h"
+#include "screens/ui_standby.h"
 #include "widgets/ui_keyboard.h"
 #include "widgets/ui_emoji.h"
 #include "widgets/ui_calc_pad.h"
@@ -157,6 +162,7 @@ static const char *TAG = "UI_TEST";
 /* ---- template release 1: a level-2 page with demo cells ---- */
 #include "screens/ui_level2.h"
 #include "ui_apps.h"
+#include "ui_dock.h"
 #include "p4_apps.h"
 #include "screens/ui_home.h"
 static int s_l2demo_n;
@@ -1549,7 +1555,9 @@ static bool do_fx(const char *s)
  * OK); never logged */
 static bool do_pin(const char *s)
 {
-    return ui_pin_pad_test(s);
+    if (ui_pin_pad_test(s)) return true;
+    /* Phone 40: from the Standby screen's clock, its PIN page first */
+    return ui_standby_page(true) && ui_pin_pad_test(s);
 }
 
 static bool do_calc(const char *s)
@@ -1580,6 +1588,11 @@ static bool do_open(const char *s)
         { "relays", &ui_pg_set_relays, 0 },
         { "lock", &ui_pg_set_lock, 0 },
         { "go", &ui_pg_set_go, 0 },             /* Phone 19 */
+        { "dock", &ui_pg_set_dock, 0 },         /* Phone 40 */
+        { "dockcfg", &ui_pg_dock_cfg, 0 },
+        { "pickdt", &ui_pg_pick_fn, 0 },
+        { "pickhold", &ui_pg_pick_fn, 1 },
+        { "pickslot", &ui_pg_pick_fn, 11 },
         { "vault0", &ui_pg_vault_area, 0 },     /* Phone 24: the vault's areas (first frame, fps) */
         { "vault1", &ui_pg_vault_area, 1 },
         { "vault2", &ui_pg_vault_area, 2 },
@@ -1732,6 +1745,16 @@ static bool do_calm(const char *s)
     else if (strcmp(s, "vaultmeasure") == 0) ui_vault_measure();          /* addendum 5 */
     else if (strcmp(s, "secmeasure") == 0) ui_security_measure();         /* Phone 19e */
     else if (strcmp(s, "pagemeasure") == 0) page_measure();               /* Phone 18f */
+    /* Phone 40: the Standby screen */
+    else if (strcmp(s, "sb") == 0) {
+        char t[128];
+        ui_standby_state(t, sizeof(t));
+        ESP_LOGI(TAG, "%s", t);  // log-ok: fixed words and numbers
+    }
+    else if (strcmp(s, "sb pin") == 0) return ui_standby_page(true);
+    else if (strcmp(s, "sb clock") == 0) return ui_standby_page(false);
+    else if (strcmp(s, "sb dark") == 0) return ui_standby_darken();
+    else if (strcmp(s, "sb dockold") == 0) ui_dock_test_uncarried();    /* then "restart" */
     else if (strcmp(s, "clip set") == 0) {                                 /* Phone 18f: a test text, as Copy does */
         ESP_LOGI(TAG, "clip: set %s", ui_clip_set("https://example.org/clip-test") ? "" : "failed");
     }
@@ -2760,7 +2783,8 @@ bool ui_test_line(const char *line)
                strcmp(line, "secmeasure") == 0 || strcmp(line, "pagemeasure") == 0 || strcmp(line, "clip") == 0 ||
                strcmp(line, "clip set") == 0 ||
                strncmp(line, "rmrow ", 6) == 0 || strncmp(line, "strips ", 7) == 0 ||
-               strncmp(line, "bcache ", 7) == 0 || strncmp(line, "bgcheck ", 8) == 0 || strcmp(line, "bgcost") == 0) {
+               strncmp(line, "bcache ", 7) == 0 || strncmp(line, "bgcheck ", 8) == 0 || strcmp(line, "bgcost") == 0 ||
+               strcmp(line, "sb") == 0 || strncmp(line, "sb ", 3) == 0) {
         ok = locked(do_calm, line);
         if (!ok) ESP_LOGI(TAG, "calm: not valid");
     } else if (strncmp(line, "bg ", 3) == 0) {

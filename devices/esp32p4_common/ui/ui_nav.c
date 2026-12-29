@@ -102,6 +102,11 @@ static struct {
     lv_draw_buf_t *buf_under, *buf_over;
     bool wipe;                  /* the lock and unlock: buffers zeroed when freed */
     void (*done)(void);         /* the unlock push: after the end */
+    bool drag;                  /* Phone 40: the unlock slide under the finger */
+    void (*cancelled)(void);    /* its way back ended */
+    void (*move_compose)(void *ctx);    /* UI_TR_MOVE: the caller's frames */
+    void (*move_aborted)(void *ctx);
+    void *move_ctx;
     lv_obj_t *layer;
     el_t el[UI_RISE_MAX];
     int n_el;
@@ -545,6 +550,15 @@ static void render_cb(lv_event_t *e)
  * before. The setup's own changes (the layer, the page's opacity, the
  * dock to the front, the grounds) invalidate nothing: the first frame
  * draws only the layer. */
+/* Phone 40: the screen the composer covers. At a locked start (no profile
+ * open) there is no navigation yet: the screen that shows then */
+static lv_obj_t *s_early_screen;
+
+static lv_obj_t *comp_screen(void)
+{
+    return s_screen ? s_screen : s_early_screen;
+}
+
 static void render_full(bool on)
 {
     /* a whole frame of the composer: a piece over the old screen ends */
@@ -556,7 +570,7 @@ static void render_full(bool on)
     if (still) {
         /* the grounds off without a redraw of the whole screen */
         lv_display_enable_invalidation(d, false);
-        lv_obj_set_style_bg_opa(s_screen, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(comp_screen(), LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(d), LV_OPA_TRANSP, 0);
         lv_display_enable_invalidation(d, true);
         lv_obj_invalidate(s_tr.layer);
@@ -564,7 +578,7 @@ static void render_full(bool on)
     }
     /* the transition's canvas covers the screen: its ground would be a
      * full-screen fill per frame for nothing */
-    lv_obj_set_style_bg_opa(s_screen, on ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(comp_screen(), on ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
     /* without a screen ground LVGL draws the display's bottom layer, white
      * and opaque on an RGB888 display, for every tile of the frame: the
      * lower tile's fill came after the frame was composed and showed white
@@ -572,7 +586,7 @@ static void render_full(bool on)
     lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(d), on ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
     /* back in direct mode the other buffer is a frame behind: the first
      * frame is drawn whole, so both buffers agree again */
-    lv_obj_invalidate(s_screen);
+    lv_obj_invalidate(comp_screen());
 }
 
 /* ---- helpers ---- */
@@ -1561,7 +1575,8 @@ static void cover_apply(int32_t v)
 
 static void unlock_apply(int32_t v)
 {
-    int32_t y = UI_H - UI_H * UNLOCK_E(prog(v, 0, UNLOCK_MS)) / 1024;
+    /* under the finger (Phone 40) v is how far up the lock is */
+    int32_t y = s_tr.drag ? UI_H - v : UI_H - UI_H * UNLOCK_E(prog(v, 0, UNLOCK_MS)) / 1024;
     y = LV_CLAMP(0, y, UI_H);
     s_q_on = s_tr.push_q;
     if (y > 0) ppa_page(s_tr.buf_under, 0, 0, 0, UI_H - y, UI_W, y, 0);
@@ -2987,6 +3002,13 @@ static void tr_exec(lv_anim_t *a, int32_t v)
 static void tr_compose(int32_t v)
 {
     switch (s_tr.tr) {
+    case UI_TR_MOVE:
+        /* queued, so the caller's CPU work runs beside the blends */
+        s_q_on = q_ready();
+        if (s_tr.move_compose) s_tr.move_compose(s_tr.move_ctx);
+        if (s_q_on) q_wait();
+        s_q_on = false;
+        break;
     case UI_TR_PUSH:
         push_apply(v);
         break;
@@ -3069,7 +3091,8 @@ static void tr_done(lv_anim_t *a)
     uint32_t ms = (uint32_t)((esp_timer_get_time() - s_tr.t0) / 1000);
     s_last_frames = ui_fps_frames() - s_tr.frames0;
     s_last_ms = ms;
-    static const char *const name[] = { "none", "push", "stage", "reveal", "rows", "fade", "slide", "cover", "board", "unlock" };
+    static const char *const name[] = { "none", "push", "stage", "reveal", "rows", "fade", "slide", "cover", "board", "unlock",
+                                        "push left", "move" };
     ESP_LOGI(TAG, "transition %s%s: %lu frames in %lu ms (%lu fps)", name[s_tr.tr], s_tr.reverse ? " back" : "",  // log-ok: fixed transition name, no user data
              (unsigned long)s_last_frames, (unsigned long)ms,
              (unsigned long)(ms ? s_last_frames * 1000 / ms : 0));
@@ -3265,7 +3288,8 @@ static bool fade_setup(void)
  * under it, transparent: a press ends it at once.
  * ====================================================================*/
 
-static bool s_ul_hooked, s_ul_clickable;
+/* s_ul_set: the page under is transparent (and clickable) until released */
+static bool s_ul_hooked, s_ul_clickable, s_ul_set;
 
 static void unlock_press(lv_event_t *e)
 {
@@ -3287,7 +3311,8 @@ static void unlock_hook(bool on)
 
 static void unlock_release(void)
 {
-    if (!s_ul_hooked) return;           /* it did not start */
+    if (!s_ul_set) return;              /* it did not start */
+    s_ul_set = false;
     unlock_hook(false);
     if (s_tr.show) {
         lv_obj_remove_local_style_prop(s_tr.show->root, LV_STYLE_OPA, 0);
@@ -3306,7 +3331,8 @@ static bool unlock_setup(void)
     /* a press beside everything counts too */
     s_ul_clickable = lv_obj_is_clickable(s_tr.show->root);
     lv_obj_set_clickable(s_tr.show->root, true);
-    unlock_hook(true);
+    s_ul_set = true;
+    if (!s_tr.drag) unlock_hook(true);
     return true;
 }
 
@@ -4534,6 +4560,12 @@ static bool tr_go(ui_page_t *under, ui_page_t *over, ui_page_t *show, int32_t ox
     }
     render_full(true);
     tr_exec(NULL, 0);
+    if (s_tr.drag) {
+        /* the finger moves it (ui_nav_unlock_drag_set) */
+        s_tr.frames0 = ui_fps_frames();
+        s_tr.t0 = esp_timer_get_time();
+        return true;
+    }
 
     lv_anim_t a;
     lv_anim_init(&a);
@@ -4970,6 +5002,13 @@ static void tr_abort(void)
     }
     rows_free();
     if (!s_tr.on) return;
+    if (s_tr.tr == UI_TR_MOVE) {
+        void (*aborted)(void *) = s_tr.move_aborted;
+        void *ctx = s_tr.move_ctx;
+        ui_nav_move_stop();
+        if (aborted) aborted(ctx);
+        return;
+    }
     lv_anim_delete(&s_tr, NULL);
     ui_page_t *show = s_tr.show;
     void (*done)(void) = s_tr.done;
@@ -4987,9 +5026,191 @@ void ui_nav_snap_free(lv_draw_buf_t **b)
     drop_buf(b);
 }
 
+static bool unlock_start(lv_draw_buf_t *lock, void (*done)(void), void (*cancelled)(void), bool drag);
+
 /* Unlock: the slide between the lock's image, which is not a page, and the
  * page behind it, whole (its rows come with it) */
 bool ui_nav_unlock(lv_draw_buf_t *lock, void (*done)(void))
+{
+    return unlock_start(lock, done, NULL, false);
+}
+
+bool ui_nav_unlock_drag(lv_draw_buf_t *lock, void (*done)(void), void (*cancelled)(void))
+{
+    return unlock_start(lock, done, cancelled, true);
+}
+
+void ui_nav_unlock_drag_set(int32_t y)
+{
+    if (!s_tr.on || s_tr.tr != UI_TR_UNLOCK || !s_tr.drag) return;
+    y = LV_CLAMP(0, y, UI_H);
+    if (y != s_tr.v) tr_exec(NULL, y);
+}
+
+/* released too early: the lock is down again */
+static void unlock_back_done(lv_anim_t *a)
+{
+    (void)a;
+    void (*cancelled)(void) = s_tr.cancelled;
+    tr_free();                          /* the page under as it was */
+    s_tr.on = false;
+    render_full(false);
+    for (int i = 0; i < s_depth; i++) lv_obj_set_hidden(s_stack[i]->root, true);
+    ui_go_set_mode(UI_GO_OFF);
+    if (cancelled) cancelled();
+}
+
+static int32_t path_slide_off(const lv_anim_t *a)
+{
+    /* cubic-bezier(.2,.65,.3,1): the finger's movement goes on */
+    int32_t t = a->duration ? (int32_t)((int64_t)a->act_time * 1024 / a->duration) : 1024;
+    int32_t p = ui_bezier(LV_CLAMP(0, t, 1024), 0.2f, 0.65f, 0.3f, 1.0f);
+    return a->start_value + (int32_t)(((int64_t)(a->end_value - a->start_value) * p) >> 10);
+}
+
+void ui_nav_unlock_drag_release(bool open)
+{
+    if (!s_tr.on || s_tr.tr != UI_TR_UNLOCK || !s_tr.drag) return;
+    int32_t from = s_tr.v;
+    uint32_t ms = open ? LV_MAX(260u, (uint32_t)(UNLOCK_MS * (UI_H - from) / UI_H)) : 420u;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &s_tr);
+    lv_anim_set_values(&a, from, open ? UI_H : 0);
+    lv_anim_set_duration(&a, ui_ms(ms));
+    lv_anim_set_custom_exec_cb(&a, tr_exec);
+    lv_anim_set_path_cb(&a, path_slide_off);
+    lv_anim_set_completed_cb(&a, open ? tr_done : unlock_back_done);
+    lv_anim_start(&a);
+}
+
+/* ---- Phone 40: composed by a caller ---- */
+
+bool ui_nav_move_start(void (*compose)(void *ctx), void (*aborted)(void *ctx), void *ctx)
+{
+    if (s_tr.on || !compose || !ppa_ready()) return false;
+    ui_nav_piece_stop(NULL);
+    memset(&s_tr, 0, sizeof(s_tr));
+    s_tr.tr = UI_TR_MOVE;
+    s_tr.move_compose = compose;
+    s_tr.move_aborted = aborted;
+    s_tr.move_ctx = ctx;
+    if (!s_screen) {
+        /* no navigation yet: its render events for this movement only */
+        s_early_screen = lv_screen_active();
+        lv_display_add_event_cb(lv_display_get_default(), render_cb, LV_EVENT_RENDER_START, NULL);
+        lv_display_add_event_cb(lv_display_get_default(), render_cb, LV_EVENT_RENDER_READY, NULL);
+        lv_display_add_event_cb(lv_display_get_default(), frame_cb, LV_EVENT_REFR_READY, NULL);
+    }
+    s_tr.layer = ui_box(comp_screen());
+    lv_obj_set_size(s_tr.layer, UI_W, UI_H);
+    lv_obj_set_clickable(s_tr.layer, false);
+    canvas_setup();
+    s_tr.on = true;
+    s_tr.frames0 = ui_fps_frames();
+    s_tr.t0 = esp_timer_get_time();
+    ui_go_set_mode(UI_GO_OFF);
+    render_full(true);
+    tr_exec(NULL, 0);
+    return true;
+}
+
+void ui_nav_move_frame(void)
+{
+    if (s_tr.on && s_tr.tr == UI_TR_MOVE) tr_exec(NULL, s_tr.v + 1);
+}
+
+void ui_nav_move_stop(void)
+{
+    if (!s_tr.on || s_tr.tr != UI_TR_MOVE) return;
+    uint32_t ms = (uint32_t)((esp_timer_get_time() - s_tr.t0) / 1000);
+    uint32_t f = ui_fps_frames() - s_tr.frames0;
+    ESP_LOGI(TAG, "move: %lu frames in %lu ms (%lu fps), composing %lu us per frame (max %lu), longest gap %lu us, "
+             "%lu later than 20 ms", (unsigned long)f, (unsigned long)ms, (unsigned long)(ms ? f * 1000 / ms : 0),
+             (unsigned long)(s_tr.comp_n ? s_tr.comp_us / s_tr.comp_n : 0), (unsigned long)s_tr.comp_max,
+             (unsigned long)s_tr.gap_max, (unsigned long)s_tr.late);
+    tr_free();
+    q_free();
+    s_tr.on = false;
+    render_full(false);
+    s_scroll_indev = NULL;
+    if (s_early_screen) {
+        lv_display_remove_event_cb_with_user_data(lv_display_get_default(), render_cb, NULL);
+        lv_display_remove_event_cb_with_user_data(lv_display_get_default(), frame_cb, NULL);
+        s_early_screen = NULL;
+    }
+}
+
+void ui_nav_move_follow(lv_indev_t *finger)
+{
+    s_scroll_indev = finger;
+    s_scroll_obj = NULL;
+}
+
+bool ui_nav_move_on(void)
+{
+    return s_tr.on && s_tr.tr == UI_TR_MOVE;
+}
+
+void ui_nav_move_fill(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb)
+{
+    int32_t sx = 0, sy = 0;
+    if (!ppa_clip(&x, &y, &sx, &sy, &w, &h)) return;
+    lv_color_t c = lv_color_hex(rgb);
+    ppa_blend_oper_config_t o = {
+        .in_bg = ppa_dst_in(x, y, w, h),
+        .bg_alpha_update_mode = PPA_ALPHA_FIX_VALUE,
+        .bg_alpha_fix_val = 255,
+        .in_fg = ppa_dummy_a8(x, y, w, h),
+        .fg_fix_rgb_val = { .r = c.red, .g = c.green, .b = c.blue },
+        .fg_alpha_update_mode = PPA_ALPHA_FIX_VALUE,
+        .fg_alpha_fix_val = 255,
+        .out = ppa_out(x, y),
+    };
+    blend_go(&o);
+}
+
+void ui_nav_move_rows(const lv_draw_buf_t *img, int32_t y, uint32_t opa, uint32_t ground)
+{
+    if (img) ppa_page_c(img, 0, y, 0, 0, UI_W, (int32_t)img->header.h, 255 - LV_MIN(opa, 255u), ground);
+}
+
+void ui_nav_move_argb(const lv_draw_buf_t *img, int32_t x, int32_t y, uint32_t opa)
+{
+    ppa_argb(img, x, y, opa);
+}
+
+void ui_nav_move_a8(const uint8_t *a8, int32_t stride, int32_t pic_h, int32_t w, int32_t h, int32_t x, int32_t y,
+                    uint32_t rgb, uint32_t opa)
+{
+    if (!a8 || opa == 0 || w <= 0 || h <= 0) return;
+    int32_t sx = 0, sy = 0;
+    if (!ppa_clip(&x, &y, &sx, &sy, &w, &h)) return;
+    esp_cache_msync((void *)a8, (size_t)stride * pic_h, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    lv_color_t c = lv_color_hex(rgb);
+    ppa_blend_oper_config_t o = {
+        .in_bg = ppa_dst_in(x, y, w, h),
+        .bg_alpha_update_mode = PPA_ALPHA_FIX_VALUE,
+        .bg_alpha_fix_val = 255,
+        .in_fg = {
+            .buffer = a8,
+            .pic_w = (uint32_t)stride,
+            .pic_h = (uint32_t)pic_h,
+            .block_w = (uint32_t)w,
+            .block_h = (uint32_t)h,
+            .block_offset_x = (uint32_t)sx,
+            .block_offset_y = (uint32_t)sy,
+            .blend_cm = PPA_BLEND_COLOR_MODE_A8,
+        },
+        .fg_fix_rgb_val = { .r = c.red, .g = c.green, .b = c.blue },
+        .fg_alpha_update_mode = opa >= 255 ? PPA_ALPHA_NO_CHANGE : PPA_ALPHA_SCALE,
+        .fg_alpha_scale_ratio = (float)opa / 256.0f,
+        .out = ppa_out(x, y),
+    };
+    blend_go(&o);
+}
+
+static bool unlock_start(lv_draw_buf_t *lock, void (*done)(void), void (*cancelled)(void), bool drag)
 {
     ui_page_t *top = s_wait.page ? s_wait.old : ui_nav_top();
     bool ok = false;
@@ -5006,6 +5227,8 @@ bool ui_nav_unlock(lv_draw_buf_t *lock, void (*done)(void))
         s_tr.wipe = true;
         s_tr.buf_under = lock;
         s_tr.done = done;
+        s_tr.drag = drag;
+        s_tr.cancelled = cancelled;
         s_tr.buf_over = over;
         for (int i = 0; i < s_depth; i++) lv_obj_set_hidden(s_stack[i]->root, true);
         if (!over) {

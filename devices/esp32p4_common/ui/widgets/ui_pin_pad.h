@@ -20,6 +20,16 @@ typedef void (*ui_pin_cb_t)(const char *pin, void *user);
 /** Build it into parent (480 x 800). head: the lock, the name; without it
  *  the place above the dots is the caller's (a page with a top bar). */
 lv_obj_t *ui_pin_pad(lv_obj_t *parent, bool head, ui_pin_cb_t cb, void *user);
+/** Phone 40: the locked device's pad (the Standby screen's PIN page), the
+ *  pad's top at y 136 of the screen: the line, the dots and 3 x 4 keys of
+ *  104 px with the way back and Delete. OK is ui_pin_pad_ok (GO); changed:
+ *  the number of digits changed; back: the way back was tapped. */
+typedef void (*ui_pin_note_cb_t)(void *user);
+lv_obj_t *ui_pin_pad_lock(lv_obj_t *parent, ui_pin_cb_t cb, ui_pin_note_cb_t back, ui_pin_note_cb_t changed,
+                          void *user);
+void ui_pin_pad_ok(lv_obj_t *pad);
+/** The digits typed; 0 while the pad takes none */
+int ui_pin_pad_count(lv_obj_t *pad);
 /** The line above the dots; warn: in the warning colour */
 void ui_pin_pad_text(lv_obj_t *pad, const char *text, bool warn);
 /** The digits go (and are wiped) */

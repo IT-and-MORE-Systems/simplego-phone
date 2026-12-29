@@ -533,8 +533,8 @@ typedef enum {
     S_HELP_MUTE_T, S_HELP_MUTE, S_HELP_MUTE_HOW,
     S_HELP_MEM_T, S_HELP_MEM, S_HELP_MEM_HOW,
     S_HELP_COUNT_T, S_HELP_COUNT, S_HELP_COUNT_HOW,
-    S_SET_GO, S_SET_GO_SUB_STANDBY, S_SET_GO_SUB_DEACT, S_AP_GO_SUB,
-    S_CAP_DOUBLE_TAP, S_CAP_GO_POS, S_GO_DT_NOTE,
+    S_SET_GO, S_AP_GO_SUB,
+    S_CAP_GO_POS, 
     S_CONN_STATUS, S_CONN_STATUS_SUB, S_CONN_STATUS_NOTE,
     /* Phone 19d: the Tor start screen (Tor-Overture-01.html): a heading
      * and one line per phase of simplego_tor_status.h */
@@ -739,6 +739,18 @@ typedef enum {
     S_TC_LINE, S_TC_ABOUT, S_TC_D1, S_TC_D2, S_TC_D3, S_TC_D4, S_TC_D5, S_TC_D6, S_TC_N1, S_TC_STORED,
     S_TC_LEAVES, S_TC_U1, S_TC_K1, S_TC_K2, S_TC_K3, S_TC_K4, S_TC_LOST, S_AP_C_SAFETY, S_AP_C_REFERENCE,
     S_APP_NO_PAGE,
+    /* Phone 40: the Standby screen, GO, the Dock */
+    S_SB_NEW_1, S_SB_NEW_N, S_SB_NO_TIME, S_SB_COMES, S_CAP_CLOCK, S_CLK_FINE, S_CLK_MEDIUM,
+    S_CLK_BOLD, S_CLK_GOLD, S_CLK_IVORY, S_CLK_WHITE, S_WAIT_MSG, S_WAIT_MSG_SUB, S_LOCK_CALC_SUB,
+    S_GO_WHAT, S_GO_LOOKS, S_GO_TAP, S_GO_TAP_SUB, S_GO_DOUBLE, S_GO_HOLD, S_GO_CENTRE,
+    S_GO_CENTRE_SUB, S_LOOK_CLASSIC, S_LOOK_GOLD, S_LOOK_QUIET, S_LOOK_DOUBLE, S_LOOK_LIGHT,
+    S_LOOK_DOTS, S_LOOK_LOGO, S_FN_STANDBY_SUB, S_FN_CALC_SUB, S_FN_DEACT_SUB, S_FN_MUTE_SUB,
+    S_FN_MEMORY, S_FN_MEMORY_SUB, S_FN_COUNT, S_FN_COUNT_SUB, S_FN_NEWID, S_FN_NEWID_SUB,
+    S_FN_FREE_SUB, S_SET_DOCK, S_DOCK_SUB, S_CAP_TEMPLATE, S_CAP_THIS_TPL, S_TPL_SEC, S_TPL_SEC_SUB,
+    S_TPL_CUSTOM, S_TPL_CUSTOM_SUB, S_TPL_SETUP, S_TPL_SETUP_SEC, S_TPL_SETUP_CUSTOM, S_LEFT_SIDE,
+    S_RIGHT_SIDE, S_TAP_ORDER, S_TAP_CHOOSE, S_SLOT_LEFT, S_SLOT_RIGHT, S_HINTS_NOTE, S_AI_PL_T,
+    S_AI_PL_TEXT, S_AI_PL_DT, S_AI_PL_DT_SUB, S_AI_PL_LEFT, S_AI_PL_LEFT_SUB, S_AI_PL_YES,
+    S_AI_PL_KEEP, S_AI_PL_NOTE, S_GO_ROW_SUB, S_AI_PL_DONE, S_AI_PL_KEPT,
     S_COUNT
 } ui_str_t;
 
@@ -778,6 +790,9 @@ void ui_lang_load(void);
 
 /** Short weekday (0 = Sunday) and month (0 = January) names */
 const char *ui_weekday_short(int wday);
+/** The full names (the Standby screen's date) */
+const char *ui_weekday_long(int wday);
+const char *ui_month_long(int mon);
 const char *ui_month_short(int mon);
 
 #endif /* UI_STRINGS_H */

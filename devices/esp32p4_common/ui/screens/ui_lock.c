@@ -2,10 +2,11 @@
  * SimpleGo - ui_lock.c
  * The lock. It belongs to the host (Phone 37); what stands in front of the
  * device is one of three (sg_profile_lock_kind):
- *  - the PIN entry (widgets/ui_pin_pad.h), the host's own optional lock;
+ *  - with a PIN, the host's own optional lock, the Standby screen
+ *    (ui_standby.h, Phone 40) with its PIN page;
  *  - the calculator, while the App Incognito is active;
- *  - neither: Lock now, the double tap and the Dock's functions make the
- *    screen dark, and a touch opens it again without a question.
+ *  - neither: the Standby screen, and a tap or a pull upwards opens it
+ *    again without a question.
  * Standby and Deactivated (below) mean the same for all three. A boot
  * without a PIN and without the calculator opens the profile at once.
  *
@@ -47,6 +48,7 @@
  */
 #include "ui_app_page.h"
 #include "ui_screens.h"
+#include "ui_standby.h"
 #include "widgets/ui_calc_pad.h"
 #include "widgets/ui_pin_pad.h"
 #include "widgets/ui_go.h"
@@ -118,9 +120,9 @@ typedef enum {
 
 static calc_t s_calc;
 static lv_obj_t *s_root;                /* the calculator, on the top layer */
-static lv_obj_t *s_pin, *s_dark;        /* Phone 37: the PIN entry, the dark screen */
-static lv_timer_t *s_pin_t;             /* the PIN entry's wait */
-static bool s_woken;                    /* the dark screen was touched */
+static lv_timer_t *s_pin_t;             /* the PIN page's wait */
+static bool s_woken;                    /* the Standby screen asked to open */
+static bool s_surface_deact;            /* what is built has no profile behind it */
 static sg_lock_kind_t s_kind;           /* what the present lock shows */
 static lv_obj_t *s_expr, *s_result;
 static lv_obj_t *s_ind, *s_mode, *s_sci;   /* Phone 19 */
@@ -341,47 +343,44 @@ static void key_cb(calc_key_t k, void *user)
     sodium_memzero(c, sizeof(c));
 }
 
-/* ---- the PIN entry ---- */
-
-static lv_obj_t *pin_pad(void)
-{
-    return s_pin ? lv_obj_get_child(s_pin, 0) : NULL;
-}
+/* ---- the PIN page of the Standby screen ---- */
 
 /* the line above the dots: what to do, or how long the next try waits */
 static void pin_tick(lv_timer_t *t)
 {
     (void)t;
+    lv_obj_t *pad = ui_standby_pad();
     /* while the core starts again after a lock its count is not to be read */
-    if (!s_pin || (s_state != LK_LOCKED && s_state != LK_STANDBY)) return;
+    if (!pad || (s_state != LK_LOCKED && s_state != LK_STANDBY)) return;
     uint32_t ms = sg_profile_pin_wait_ms();
     if (ms > 0) {
         char x[64];
         unsigned secs = (unsigned)((ms + 999) / 1000);
         snprintf(x, sizeof(x), ui_str(S_PIN_WAIT), secs / 60, secs % 60);
-        ui_pin_pad_text(pin_pad(), x, true);
-        ui_pin_pad_enable(pin_pad(), false);
+        ui_pin_pad_text(pad, x, true);
+        ui_pin_pad_enable(pad, false);
         lv_timer_set_user_data(s_pin_t, (void *)1);
     } else if (lv_timer_get_user_data(s_pin_t)) {
         lv_timer_set_user_data(s_pin_t, NULL);
-        ui_pin_pad_text(pin_pad(), ui_str(S_PIN_ENTER), false);
-        ui_pin_pad_enable(pin_pad(), true);
+        ui_pin_pad_text(pad, ui_str(S_PIN_ENTER), false);
+        ui_pin_pad_enable(pad, true);
     }
 }
 
 static void pin_result_async(void *arg)
 {
     int rc = (int)(intptr_t)arg;
-    if (!s_pin) return;
+    lv_obj_t *pad = ui_standby_pad();
+    if (!pad) return;
     if (rc == 0) {
         ESP_LOGI(TAG, "PIN: wrong");
-        ui_pin_pad_text(pin_pad(), ui_str(S_PIN_WRONG), true);
-        ui_pin_pad_wrong(pin_pad());
+        ui_pin_pad_text(pad, ui_str(S_PIN_WRONG), true);
+        ui_pin_pad_wrong(pad);
     } else {
-        ui_pin_pad_clear(pin_pad());
-        if (rc != SG_PROFILE_WAIT) ui_pin_pad_text(pin_pad(), ui_str(S_CC_FAILED), true);
+        ui_pin_pad_clear(pad);
+        if (rc != SG_PROFILE_WAIT) ui_pin_pad_text(pad, ui_str(S_CC_FAILED), true);
     }
-    ui_pin_pad_enable(pin_pad(), true);
+    ui_pin_pad_enable(pad, true);
     pin_tick(NULL);
 }
 
@@ -389,7 +388,7 @@ static void pin_ok(const char *pin, void *user)
 {
     (void)user;
     if (s_state != LK_LOCKED && s_state != LK_CLOSED && s_state != LK_STANDBY) return;
-    ui_pin_pad_enable(pin_pad(), false);        /* until the check says something */
+    ui_pin_pad_enable(ui_standby_pad(), false);        /* until the check says something */
     portENTER_CRITICAL(&s_mux);
     memcpy(s_cand, pin, strlen(pin) + 1);
     TaskHandle_t t = s_task;
@@ -397,56 +396,96 @@ static void pin_ok(const char *pin, void *user)
     if (t) xTaskNotifyGive(t);
 }
 
-static void pin_drop(void)
-{
-    if (s_pin_t) lv_timer_delete(s_pin_t);
-    if (s_pin) lv_obj_delete(s_pin);
-    s_pin_t = NULL;
-    s_pin = NULL;
-}
+/* ---- without a PIN: the Standby screen opens ---- */
 
-static void pin_build(void)
-{
-    pin_drop();
-    s_pin = ui_box(lv_layer_top());
-    lv_obj_set_size(s_pin, UI_W, UI_H);
-    lv_obj_set_style_bg_color(s_pin, UI_COL(UI_C_BACKGROUND), 0);
-    lv_obj_set_style_bg_opa(s_pin, LV_OPA_COVER, 0);
-    lv_obj_set_clickable(s_pin, true);      /* no touch goes through */
-    ui_pin_pad(s_pin, true, pin_ok, NULL);
-    ui_pin_pad_text(pin_pad(), ui_str(S_PIN_ENTER), false);
-    s_pin_t = lv_timer_create(pin_tick, 250, NULL);
-}
+static void standby_opened(void);
+static void standby_open_async(void *arg);
+static void surface_drop(void);
 
-/* ---- the dark screen ---- */
-
-static void dark_touched(lv_event_t *e)
+static void plain_open(void)
 {
-    (void)e;
     if (s_woken) return;
-    s_woken = true;
     s_t0 = esp_timer_get_time();
-    ESP_LOGI(TAG, "dark screen: touched");
+    ESP_LOGI(TAG, "standby screen: open");
     if (s_state == LK_STANDBY) {
+        s_woken = true;
         s_state = LK_OPENING;
         lv_async_call(standby_open_async, NULL);
     } else if (s_state == LK_LOCKED) {
+        s_woken = true;
         s_state = LK_OPENING;
         xSemaphoreGive(s_unlocked);
+    } else if (s_state == LK_CLOSING || s_state == LK_CLOSED) {
+        s_woken = true;                 /* still closing: ui_lock_rearm sees it */
     }
-    /* still closing: ui_lock_rearm sees it */
 }
 
-static void dark_build(void)
+/* the open slide under the finger: the profile is open behind the screen */
+static void drag_opened(void)
 {
-    if (s_dark) lv_obj_delete(s_dark);
+    surface_drop();
+    s_unread = 0;
+    standby_opened();
+}
+
+static void drag_cancelled(void)
+{
+    ui_bcache_pause(true);
+    ui_nav_hold(true);
+    ui_standby_restored();
+    ESP_LOGI(TAG, "standby screen: not pulled far enough");
+}
+
+static bool drag_begin(void)
+{
+    if (s_state != LK_STANDBY || !ui_standby_obj()) return false;
+    lv_draw_buf_t *img = ui_nav_snap_obj(ui_standby_obj());
+    if (!img) return false;
+    ui_nav_hold(false);
+    ui_bcache_pause(false);
+    if (!ui_nav_unlock_drag(img, drag_opened, drag_cancelled)) {
+        ui_bcache_pause(true);
+        ui_nav_hold(true);
+        ui_nav_lock_cut();
+        return false;
+    }
+    s_t0 = esp_timer_get_time();
+    lv_obj_set_style_opa(ui_standby_obj(), LV_OPA_TRANSP, 0);
+    return true;
+}
+
+static void drag_release(bool open)
+{
+    if (open) {
+        s_state = LK_OPENING;
+        ESP_LOGI(TAG, "standby screen: pulled open");
+    }
+    ui_nav_unlock_drag_release(open);
+}
+
+static void standby_build(void)
+{
+    ui_sb_cfg_t c = {
+        .pin = s_kind == SG_LOCK_KIND_PIN,
+        .deactivated = s_surface_deact,
+        .unread = s_surface_deact ? 0 : s_unread,
+        .pin_ok = pin_ok,
+        .open = plain_open,
+    };
+    if (!c.pin && !c.deactivated) {
+        c.drag_begin = drag_begin;
+        c.drag_release = drag_release;
+    }
     s_woken = false;
-    s_dark = ui_box(lv_layer_top());
-    lv_obj_set_size(s_dark, UI_W, UI_H);
-    lv_obj_set_style_bg_color(s_dark, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_dark, LV_OPA_COVER, 0);
-    lv_obj_set_clickable(s_dark, true);
-    lv_obj_add_event_cb(s_dark, dark_touched, LV_EVENT_CLICKED, NULL);
+    ui_standby_init();
+    ui_standby_show(&c);
+    if (c.pin) s_pin_t = lv_timer_create(pin_tick, 250, NULL);
+}
+
+static void pin_drop(void)
+{
+    if (s_pin_t) lv_timer_delete(s_pin_t);
+    s_pin_t = NULL;
 }
 
 static void screen_delete_cb(lv_event_t *e)
@@ -522,10 +561,9 @@ static void surface_build(void)
         calc_rest();
         lv_obj_set_hidden(s_root, false);
         lv_obj_move_foreground(s_root);
-    } else if (s_kind == SG_LOCK_KIND_PIN) {
-        pin_build();
     } else {
-        dark_build();
+        pin_drop();
+        standby_build();
     }
 }
 
@@ -537,16 +575,12 @@ static void surface_drop(void)
         calc_rest();
     }
     pin_drop();
-    if (s_dark) {
-        lv_obj_delete(s_dark);
-        s_dark = NULL;
-        p4_backlight_set(ui_brightness());
-    }
+    ui_standby_drop();
 }
 
 static lv_obj_t *surface(void)
 {
-    return s_kind == SG_LOCK_KIND_CALC ? s_root : s_kind == SG_LOCK_KIND_PIN ? s_pin : NULL;
+    return s_kind == SG_LOCK_KIND_CALC ? s_root : ui_standby_obj();
 }
 
 /* the lock gives way: its picture moves up and out, the messenger comes up
@@ -592,13 +626,15 @@ void ui_lock_show(void)
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(scr, false);
     s_kind = sg_profile_lock_kind();
+    s_surface_deact = true;
+    s_state = LK_LOCKED;
     surface_build();
     /* the lock is the first thing the panel shows */
     p4_board_reveal();
     lvgl_port_unlock();
     s_state = LK_LOCKED;
     task_start();
-    ESP_LOGI(TAG, "%s shown", s_kind == SG_LOCK_KIND_CALC ? "calculator" : "PIN entry");
+    ESP_LOGI(TAG, "%s shown", s_kind == SG_LOCK_KIND_CALC ? "calculator" : "Standby screen");
 }
 
 void ui_lock_wait(void)
@@ -670,7 +706,7 @@ void ui_lock_wait_closed(void)
 
 /* Phone 15c: the calculator at once, without any motion. Whatever runs
  * (a page push, the menu's stage, rows) ends where it is, the pages hide,
- * and the calculator (or the PIN entry, or the dark screen) is drawn now
+ * and the calculator (or the Standby screen) is drawn now
  * instead of at the next refresh. */
 static void show_now(void)
 {
@@ -687,8 +723,7 @@ static void show_now(void)
             lv_refr_now(NULL);
         }
     }
-    if (s_kind == SG_LOCK_KIND_NONE) p4_backlight_set(0);
-    else if (s_app_gone == UI_APP_LOCK_LAMP) p4_backlight_set(ui_brightness());
+    if (s_app_gone == UI_APP_LOCK_LAMP) p4_backlight_set(ui_brightness());
     s_app_gone = UI_APP_LOCK_NONE;
 }
 
@@ -718,6 +753,7 @@ void ui_lock_deactivate(void)
     s_app_gone = ui_app_page_lock();        /* Apps 16: the App hears it first */
     ui_accent_gold();
     ui_go_accent();
+    s_surface_deact = true;
     show_now();
     ESP_LOGI(TAG, "lock: handed to the panel %lld us after the lock",
              (long long)(esp_timer_get_time() - s_t0));
@@ -753,10 +789,11 @@ void ui_lock_standby(void)
     ui_nav_hold(true);
     s_app_gone = ui_app_page_lock();        /* Apps 16: the App hears it first */
     ui_bcache_pause(true);          /* Phone 24a: the bubble pictures (plaintext) zeroed, none made meanwhile */
+    s_unread = unread_total();
+    s_surface_deact = false;
     show_now();
     /* after every lock the vault opens at its home (Sascha 2026-12-11) */
     ui_nav_drop_from(vault_page);
-    s_unread = unread_total();
     s_state = LK_STANDBY;
     s_close_switch = false;
     /* Phone 26: the running services hear it (reverse order of activation) */
@@ -797,6 +834,7 @@ void ui_lock_event(const sg_event_t *e)
     if (n == s_unread) return;
     s_unread = n;
     marks_paint();
+    ui_standby_unread(n);
 }
 
 static void standby_opened(void)
@@ -960,6 +998,7 @@ static void autolock_tick(lv_timer_t *t)
 void ui_autolock_start(void)
 {
     static lv_timer_t *t;
+    ui_standby_init();          /* Phone 40: the clock ready before a lock needs it */
     /* the wait starts now: a slow unlock does not eat into it */
     lv_display_trigger_activity(NULL);
     if (!t) t = lv_timer_create(autolock_tick, 1000, NULL);

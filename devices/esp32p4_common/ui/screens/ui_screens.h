@@ -208,6 +208,11 @@ typedef enum {
 } ui_pin_mode_t;
 /** The Settings row "Lock": its subtitle */
 void ui_lock_summary(char *out, size_t cap);
+/** Phone 40: Settings > GO, "What GO does" and "How GO looks" */
+void ui_set_go_sections(lv_obj_t *col);
+extern const ui_page_def_t ui_pg_set_dock, ui_pg_dock_cfg, ui_pg_pick_fn;
+/** Phone 40: New identity (Tor), asked over the page on top */
+void ui_security_new_identity(void);
 
 typedef enum {
     UI_CODE_ON = 0,         /* activate Incognito: choose, confirm */

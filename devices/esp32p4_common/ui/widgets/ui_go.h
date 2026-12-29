@@ -75,6 +75,37 @@ typedef enum {
     UI_GO_LOOK_CANCEL,  /* Phone 24b: a menu is open: a red X (a tap closes it) */
 } ui_go_look_t;
 
+/** Phone 40: how GO looks (Settings > GO), kept for the device: it counts
+ *  wherever GO is drawn as GO; while a field's text, the palette, the
+ *  attachments or a menu make it something else, and while it is offline or
+ *  connecting, it looks as before */
+typedef enum {
+    UI_GO_D_CLASSIC = 0,
+    UI_GO_D_GOLD,
+    UI_GO_D_QUIET,
+    UI_GO_D_DOUBLE,
+    UI_GO_D_LIGHT,
+    UI_GO_D_DOTS,
+    UI_GO_D_LOGO,       /* the SimpleGo mark */
+    UI_GO_D_COUNT,
+} ui_go_design_t;
+
+/** A GO drawn on its own (the Standby screen, the settings) */
+typedef enum {
+    UI_GO_FACE_GO = 0,
+    UI_GO_FACE_MUTED,   /* grey (Deactivated) */
+    UI_GO_FACE_OK_LOW,  /* "OK", not yet enough digits */
+    UI_GO_FACE_OK,      /* "OK", gold */
+} ui_go_face_t;
+
+ui_go_design_t ui_go_design(void);
+/** Read the stored look (at boot; ui_go_init does it too) */
+void ui_go_design_load(void);
+void ui_go_design_set(ui_go_design_t d);    /* stored; GO follows at once */
+/** A size x size object at the parent's (0, 0), 66 as GO with its glow
+ *  beyond it, or smaller (a conversation's 52, without); not clickable */
+lv_obj_t *ui_go_face(lv_obj_t *parent, ui_go_design_t d, ui_go_face_t f, int size);
+
 /** A gesture; x, y: where its wave and circle start (screen) */
 typedef void (*ui_go_cb_t)(ui_go_gesture_t g, int x, int y);
 

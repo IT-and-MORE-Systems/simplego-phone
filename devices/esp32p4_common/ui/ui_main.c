@@ -672,6 +672,11 @@ static void local_tm(int64_t ts, struct tm *out)
     localtime_r(&t, out);
 }
 
+void ui_time_local(int64_t ts, struct tm *out)
+{
+    local_tm(ts, out);
+}
+
 int32_t ui_day_of(int64_t ts)
 {
     struct tm tm;

@@ -59,6 +59,7 @@ typedef enum {
                                  * page comes up edge to edge below it (ui_nav_unlock) */
     UI_TR_PUSH_LEFT,            /* UI_TR_PUSH mirrored: the new page comes in from the left
                                  * (a tile of the left column), back leaves to the left */
+    UI_TR_MOVE,                 /* internal, Phone 40: frames composed by a caller (ui_nav_move) */
 } ui_tr_t;
 
 typedef struct ui_page ui_page_t;
@@ -450,6 +451,39 @@ void ui_nav_drop_from(bool (*match)(const ui_page_def_t *def));
  *  done runs when the page stands. False, and done never runs: it could not
  *  start, the picture is gone and the page shows as it is. */
 bool ui_nav_unlock(lv_draw_buf_t *lock, void (*done)(void));
+
+/* Phone 40: the unlock slide under the finger. lock is the lock's picture
+ * (ui_nav_snap_obj), which this takes over; y: how far it is up (0: at
+ * rest, 800: gone). _set follows the finger; _release goes on to the page
+ * (open, done runs as for ui_nav_unlock) or back down (cancelled runs when
+ * the lock is to stand again). false: it could not start. */
+bool ui_nav_unlock_drag(lv_draw_buf_t *lock, void (*done)(void), void (*cancelled)(void));
+void ui_nav_unlock_drag_set(int32_t y);
+void ui_nav_unlock_drag_release(bool open);
+
+/* Phone 40: frames composed by the caller, whole, over everything below the
+ * top layer. compose runs in LVGL's drawing and draws with the calls below;
+ * aborted: the movement ended from outside (a lock, memory needed). One at
+ * a time; false: no PPA, or one runs. */
+bool ui_nav_move_start(void (*compose)(void *ctx), void (*aborted)(void *ctx), void *ctx);
+void ui_nav_move_frame(void);           /* a new frame is due */
+void ui_nav_move_stop(void);
+bool ui_nav_move_on(void);
+/* the finger that drives a movement (or the unlock drag): read right after
+ * each frame; NULL: as usual again */
+void ui_nav_move_follow(lv_indev_t *finger);
+/* in compose only: the blends are queued (an A8 or ARGB image must stay as
+ * it is until the frame is done); a rectangle of one colour; an ARGB8888 image at (x, y)
+ * with opacity opa; an A8 image (stride bytes per row, pic_h rows) of w x h
+ * from its top left at (x, y) in colour rgb with opacity opa. The A8 data
+ * is written back to memory by the call. */
+void ui_nav_move_fill(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb);
+void ui_nav_move_argb(const lv_draw_buf_t *img, int32_t x, int32_t y, uint32_t opa);
+/* an opaque RGB888 image as wide as the screen at row y, mixed towards
+ * ground by 255 - opa: one pass, nothing below it needs drawing */
+void ui_nav_move_rows(const lv_draw_buf_t *img, int32_t y, uint32_t opa, uint32_t ground);
+void ui_nav_move_a8(const uint8_t *a8, int32_t stride, int32_t pic_h, int32_t w, int32_t h, int32_t x, int32_t y,
+                    uint32_t rgb, uint32_t opa);
 
 /** After a lock: every page destroyed and freed, a running transition
  *  ended, the dock off, the buffers kept between transitions zeroed. */

@@ -15,6 +15,7 @@
 #include "widgets/ui_pin_pad.h"
 #include "sg_profile.h"
 #include "ui_apps.h"
+#include "ui_standby.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -263,6 +264,91 @@ static void lock_now(lv_event_t *e)
     ui_lock_now();
 }
 
+/* ---- Phone 40: the Standby screen's clock ---- */
+
+#define CLK_W   138         /* three cards, 8 px between */
+#define CLK_H   148
+
+static void clock_tapped(lv_event_t *e);
+static void cards_fill(lv_obj_t *cards);
+
+static void cards_async(void *cards)
+{
+    cards_fill(cards);
+}
+
+static void clock_frame(lv_obj_t *card, bool on)
+{
+    lv_obj_set_style_border_color(card, UI_COL(on ? UI_C_ACC : 0x161618), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(card, -1), UI_COL(on ? 0xFFF3C4 : 0xC9C9CE), 0);
+}
+
+static void cards_fill(lv_obj_t *cards)
+{
+    static const ui_str_t name[UI_CLK_WEIGHTS] = { S_CLK_FINE, S_CLK_MEDIUM, S_CLK_BOLD };
+    lv_obj_clean(cards);
+    for (int i = 0; i < UI_CLK_WEIGHTS; i++) {
+        lv_obj_t *c = ui_box(cards);
+        lv_obj_set_size(c, CLK_W, CLK_H);
+        lv_obj_set_style_radius(c, 18, 0);
+        lv_obj_set_style_bg_color(c, lv_color_hex(0x161618), 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(c, 2, 0);
+        lv_obj_set_clickable(c, true);
+        lv_obj_add_event_cb(c, clock_tapped, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *m = ui_standby_mini(c, (ui_clk_weight_t)i, ui_standby_colour());
+        lv_obj_set_pos(m, (CLK_W - 4 - 100) / 2, 18);
+        lv_obj_t *l = ui_label(c, &ui_font_inter_500_15, 0xC9C9CE, 18, ui_str(name[i]));
+        lv_obj_set_width(l, CLK_W - 4);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(l, 0, CLK_H - 4 - 30);
+        clock_frame(c, (ui_clk_weight_t)i == ui_standby_weight());
+    }
+}
+
+static void clock_tapped(lv_event_t *e)
+{
+    int w = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_standby_weight_set((ui_clk_weight_t)w);
+    lv_obj_t *cards = lv_obj_get_parent(lv_event_get_current_target(e));
+    for (int i = 0; i < UI_CLK_WEIGHTS; i++) clock_frame(lv_obj_get_child(cards, i), i == w);
+}
+
+static void colour_picked(lv_event_t *e)
+{
+    ui_standby_colour_set((ui_clk_colour_t)ui_segment_get(lv_event_get_current_target(e)));
+    lv_obj_t *cards = lv_event_get_user_data(e);
+    lv_async_call(cards_async, cards);
+}
+
+static void waiting_tapped(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_user_data(e);
+    bool on = !ui_standby_waiting();
+    ui_standby_waiting_set(on);
+    ui_switch_set(sw, on);
+}
+
+static void clock_section(lv_obj_t *col)
+{
+    lv_obj_t *cap = ui_cap(col, ui_str(S_CAP_CLOCK));
+    lv_obj_set_style_margin_top(cap, 6, 0);
+    lv_obj_t *cards = ui_box(col);
+    lv_obj_set_size(cards, lv_pct(100), CLK_H);
+    lv_obj_set_flex_flow(cards, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(cards, 8, 0);
+    cards_fill(cards);
+    const char *c[UI_CLK_COLOURS] = { ui_str(S_CLK_GOLD), ui_str(S_CLK_IVORY), ui_str(S_CLK_WHITE) };
+    lv_obj_t *seg = ui_segment(col, c, UI_CLK_COLOURS, ui_standby_colour(), colour_picked, cards);
+    lv_obj_set_width(seg, lv_pct(100));
+    lv_obj_t *card = ui_card(col);
+    lv_obj_t *r = ui_card_row(card, &ui_img_lr_unread_44, ui_str(S_WAIT_MSG), ui_str(S_WAIT_MSG_SUB), false, NULL);
+    lv_obj_t *sw = ui_switch(r, ui_standby_waiting());
+    ui_style_pressable(r, UI_C_LINE);
+    lv_obj_set_clickable(r, true);
+    lv_obj_add_event_cb(r, waiting_tapped, LV_EVENT_CLICKED, sw);
+}
+
 static void lock_build(ui_page_t *p)
 {
     sg_lock_kind_t kind = sg_profile_lock_kind();
@@ -275,6 +361,7 @@ static void lock_build(ui_page_t *p)
     lv_obj_set_style_pad_bottom(col, 24, 0);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(col, 10, 0);
+    ui_scroll_ver(col);
     lv_obj_move_background(col);
     ui_nav_rows(p, col);
 
@@ -282,7 +369,7 @@ static void lock_build(ui_page_t *p)
     lv_obj_t *r;
     if (kind == SG_LOCK_KIND_CALC) {
         /* the calculator is the lock: its settings are the App's */
-        r = ui_card_row(card, &ui_img_lr_lock_44, ui_str(S_PIN), ui_str(S_PIN_SUB_CALC), true, &sub);
+        r = ui_card_row(card, &ui_img_lr_lock_44, ui_str(S_APP_INCOGNITO), ui_str(S_LOCK_CALC_SUB), true, &sub);
         lv_obj_add_event_cb(r, open_incognito, LV_EVENT_CLICKED, NULL);
     } else {
         r = ui_card_row(card, &ui_img_lr_lock_44, ui_str(S_PIN), ui_str(S_PIN_SUB), false, &sub);
@@ -298,6 +385,7 @@ static void lock_build(ui_page_t *p)
         ui_style_pressable(r, UI_C_LINE);
         lv_obj_add_event_cb(r, open_pin, LV_EVENT_CLICKED, (void *)(intptr_t)UI_PIN_CHANGE);
     }
+    clock_section(col);
     if (kind != SG_LOCK_KIND_NONE) {
         lv_obj_t *cap = ui_cap(col, ui_str(S_CAP_AUTOLOCK));
         lv_obj_set_style_margin_top(cap, 6, 0);
@@ -309,8 +397,10 @@ static void lock_build(ui_page_t *p)
                                      ui_str(kind == SG_LOCK_KIND_NONE ? S_LOCK_DARK_NOTE : S_LOCK_KEYS_NOTE));
     lv_obj_set_style_margin_top(note, 2, 0);
 
-    lv_obj_t *plate = ui_plate_outline(p->root, ui_str(S_LOCK_NOW), lock_now, NULL);
-    lv_obj_align(plate, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_t *plate = ui_plate_outline(col, ui_str(S_LOCK_NOW), lock_now, NULL);
+    lv_obj_set_ignore_layout(plate, false);
+    lv_obj_set_size(plate, lv_pct(100), 58);
+    lv_obj_set_style_margin_top(plate, 8, 0);
     lv_obj_t *row = lv_obj_get_child(plate, 0);
     lv_obj_t *ic = lv_image_create(row);
     lv_image_set_src(ic, &ui_img_lock_gold);

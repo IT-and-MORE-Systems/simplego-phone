@@ -63,6 +63,21 @@ static const sg_quickfn_t QUICK[] = {
     { "count_hint", "S_DK_COUNT", qf_hint, qf_hint_on, (void *)(intptr_t)UI_HINT_COUNT },
 };
 
+/* Phone 40: asked after "Get": the double tap opens the calculator, the
+ * two hints on the left side of the Dock */
+static const sg_pkg_proposal_t PLACES[] = {
+    {
+        .id = "usual",
+        .name_key = "S_APP_INCOGNITO",
+        .left = { "host/mute", P4_APP_INCOGNITO_ID "/memory_hint", P4_APP_INCOGNITO_ID "/count_hint", NULL },
+        .double_tap = "host/standby",
+        .title_key = "S_AI_PL_T",
+        .text_key = "S_AI_PL_TEXT",
+        .double_tap_line_key = "S_AI_PL_DT_SUB",
+        .left_line_key = "S_AI_PL_LEFT_SUB",
+    },
+};
+
 static const sg_hook_settings_ops_t SETTINGS = { inc_settings };
 static const sg_hook_wipe_ops_t WIPE = { inc_wipe };
 
@@ -105,6 +120,8 @@ const sg_app_desc_t p4_app_incognito = {
     .n_hooks = SG_APP_COUNT_OF(HOOKS),
     .quick = QUICK,
     .n_quick = SG_APP_COUNT_OF(QUICK),
+    .packages = PLACES,
+    .n_packages = SG_APP_COUNT_OF(PLACES),
     .remove_warning_key = "S_APP_LOST_INCOGNITO",
     .info = &INFO,
 };

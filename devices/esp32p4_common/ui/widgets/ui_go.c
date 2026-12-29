@@ -37,6 +37,7 @@
 #include "esp_timer.h"
 #include "core/lv_obj_draw_private.h"           /* lv_obj_get_ext_draw_size */
 #include "misc/cache/instance/lv_image_cache.h"    /* lv_image_cache_drop */
+#include "nvs.h"
 
 static const char *TAG = "UI_GO";
 
@@ -125,6 +126,48 @@ typedef struct {
 
 static go_t s_go;
 
+/* Phone 40: the chosen look */
+static ui_go_design_t s_design;
+static bool s_design_loaded;
+
+static const struct {
+    const lv_image_dsc_t *cap_l, *mid, *cap_r, *label;  /* cap_l NULL: the classic body */
+} s_designs[UI_GO_D_COUNT] = {
+    [UI_GO_D_GOLD] = { &ui_img_go_gold_cap_l, &ui_img_go_gold_mid, &ui_img_go_gold_cap_r, &ui_img_go_label_gold },
+    [UI_GO_D_QUIET] = { &ui_img_go_quiet_cap_l, &ui_img_go_quiet_mid, &ui_img_go_quiet_cap_r,
+                        &ui_img_go_label_quiet },
+    [UI_GO_D_DOUBLE] = { &ui_img_go_double_cap_l, &ui_img_go_double_mid, &ui_img_go_double_cap_r,
+                         &ui_img_go_label_double },
+    [UI_GO_D_LIGHT] = { &ui_img_go_light_cap_l, &ui_img_go_light_mid, &ui_img_go_light_cap_r,
+                        &ui_img_go_label_light },
+    [UI_GO_D_DOTS] = { NULL, NULL, NULL, &ui_img_go_label_dots },
+    [UI_GO_D_LOGO] = { &ui_img_go_logo_cap_l, &ui_img_go_logo_mid, &ui_img_go_logo_cap_r, NULL },
+};
+
+/* a design's glow: its strength (0: none) and whether it is white */
+static lv_opa_t design_glow(ui_go_design_t d, bool *white)
+{
+    *white = d == UI_GO_D_LIGHT;
+    if (d == UI_GO_D_QUIET) return 0;
+    if (d == UI_GO_D_LIGHT) return 150;
+    if (d == UI_GO_D_DOUBLE) return 187;
+    return LV_OPA_COVER;
+}
+
+static void glow_design(lv_obj_t *o, ui_go_design_t d)
+{
+    bool white;
+    lv_opa_t opa = design_glow(d, &white);
+    lv_obj_set_style_image_recolor(o, white ? lv_color_white() : UI_COL(UI_C_ACC), 0);
+    lv_obj_set_style_image_opa(o, opa, 0);
+}
+
+/* the look drawn now: the chosen one, unless GO is something else */
+static ui_go_design_t design_now(void)
+{
+    return s_go.look == UI_GO_LOOK_REST && s_go.st == UI_GO_ST_ONLINE ? s_design : UI_GO_D_CLASSIC;
+}
+
 static inline int32_t clamp1024(int32_t v)
 {
     return v < 0 ? 0 : v > 1024 ? 1024 : v;
@@ -152,7 +195,12 @@ static const lv_image_dsc_t *const s_glow[GLOW_STEPS][3] = {
 static void glow_show(ui_go_mode_t m)
 {
     go_t *g = &s_go;
-    bool off = m == UI_GO_CHAT || st_shows(UI_GO_ST_OFFLINE);
+    bool off = m == UI_GO_CHAT || st_shows(UI_GO_ST_OFFLINE) || design_now() == UI_GO_D_QUIET;
+    if (g->glow_mid) {
+        glow_design(g->glow_l, design_now());
+        glow_design(g->glow_r, design_now());
+        glow_design(g->glow_mid, design_now());
+    }
     if (!g->glow_mid || g->glow_off == off) return;
     g->glow_off = off;
     lv_obj_set_hidden(g->glow_l, off);
@@ -225,6 +273,10 @@ static void body_paint(void)
         l = &ui_img_go_fill_cap_l;
         m = &ui_img_go_fill_mid;
         r = &ui_img_go_fill_cap_r;
+    } else if (s_designs[design_now()].cap_l) {
+        l = s_designs[design_now()].cap_l;
+        m = s_designs[design_now()].mid;
+        r = s_designs[design_now()].cap_r;
     }
     lv_image_set_src(g->cap_l, l);
     lv_image_set_src(g->mid, m);
@@ -291,7 +343,7 @@ static const lv_image_dsc_t *const s_label_img[4] = {
  * nothing is set, drawn or pictured again */
 typedef struct {
     const void *lsrc;
-    int32_t look, st, conn_on, line_opa, lab_scale, lab_opa, globe_ind, tor, glow_off, pad, ext, fx;
+    int32_t look, st, conn_on, line_opa, lab_scale, lab_opa, globe_ind, tor, glow_off, pad, ext, fx, design;
 } apply_key_t;
 static apply_key_t s_akey;
 static bool s_akey_ok;
@@ -307,7 +359,7 @@ static void go_apply(void)
                   : st_shows(UI_GO_ST_OFFLINE) ? (const void *)&ui_img_go_label_off : (const void *)s_label_img[blur0],
             .look = g->look, .st = g->st, .conn_on = g->conn_on, .line_opa = g->line_opa,
             .lab_scale = g->lab_scale, .lab_opa = g->lab_opa, .globe_ind = g->globe_ind, .tor = g->tor,
-            .glow_off = g->glow_off, .pad = body_pad(), .ext = g->ext,
+            .glow_off = g->glow_off, .pad = body_pad(), .ext = g->ext, .design = design_now(),
             /* Phone 23: the spring back after a sideways drag changes
              * nothing either (no "GO" offset to take back), so GO is not
              * pictured again in its frames */
@@ -351,6 +403,8 @@ static void go_apply(void)
     };
     const lv_image_dsc_t *lsrc = g->look != UI_GO_LOOK_REST ? look_label[g->look]
                                : st_shows(UI_GO_ST_OFFLINE) ? &ui_img_go_label_off : s_label_img[blur];
+    ui_go_design_t d = design_now();
+    if (d != UI_GO_D_CLASSIC && s_designs[d].label) lsrc = s_designs[d].label;
     lv_image_set_src(g->label, lsrc);
     lv_obj_set_pos(g->label, w / 2 - 40 + gx, GO_D / 2 - 32 + gy);
     lv_image_set_scale(g->label, (uint32_t)((256 - (256 * 45 / 100) * out / 1024) * g->lab_scale / 256));
@@ -359,7 +413,8 @@ static void go_apply(void)
      * would; connected, it fades out while "GO" comes. Phone 19f: while
      * Tor connects, the turning globe stands where the line would */
     bool line = g->look == UI_GO_LOOK_REST && (g->st == UI_GO_ST_CONNECTING || (g->conn_on && g->line_opa > 0));
-    lv_obj_set_hidden(g->label, g->look == UI_GO_LOOK_REST && g->st == UI_GO_ST_CONNECTING);
+    lv_obj_set_hidden(g->label, (g->look == UI_GO_LOOK_REST && g->st == UI_GO_ST_CONNECTING)
+                                || design_now() == UI_GO_D_LOGO);
     /* Phone 18f (Sascha 2026-12-14): the globe for every connecting,
      * violet while Tor connects, in the accent colour otherwise; the line
      * only when the globe has no memory */
@@ -1324,10 +1379,117 @@ static lv_obj_t *clip_box(lv_obj_t *parent)
     return b;
 }
 
+ui_go_design_t ui_go_design(void)
+{
+    ui_go_design_load();
+    return s_design;
+}
+
+void ui_go_design_load(void)
+{
+    if (s_design_loaded) return;
+    s_design_loaded = true;
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open("p4ui", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u8(h, "go_look", &v) == ESP_OK && v < UI_GO_D_COUNT) s_design = (ui_go_design_t)v;
+        nvs_close(h);
+    }
+}
+
+/* everything of the dock's GO again, in the chosen look */
+static void design_paint(void)
+{
+    go_t *g = &s_go;
+    if (!g->dock) return;
+    body_paint();
+    pill_geometry(g->ext, g->dir);
+    glow_show(g->mode);
+    glow_paint();
+    s_akey_ok = false;
+    go_apply();
+    lv_obj_invalidate(g->dock);
+}
+
+void ui_go_design_set(ui_go_design_t d)
+{
+    ui_go_design_load();
+    if (d >= UI_GO_D_COUNT || d == s_design) return;
+    s_design = d;
+    nvs_handle_t h;
+    if (nvs_open("p4ui", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "go_look", (uint8_t)d);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "GO look %d stored", (int)d);  // log-ok: setting number
+    design_paint();
+}
+
+/* an image of the 66 px GO at (x, y) of it, in an object size px wide */
+static void face_img(lv_obj_t *o, const lv_image_dsc_t *src, int x, int y, int size)
+{
+    lv_obj_t *i = img(o, src);
+    if (size != GO_D) {
+        lv_image_set_pivot(i, 0, 0);
+        lv_image_set_scale(i, (uint32_t)(256 * size / GO_D));
+        x = x * size / GO_D;
+        y = y * size / GO_D;
+    }
+    lv_obj_set_pos(i, x, y);
+}
+
+lv_obj_t *ui_go_face(lv_obj_t *parent, ui_go_design_t d, ui_go_face_t f, int size)
+{
+    if (d >= UI_GO_D_COUNT) d = UI_GO_D_CLASSIC;
+    lv_obj_t *o = ui_box(parent);
+    lv_obj_set_size(o, size, size);
+    lv_obj_set_clickable(o, false);
+    ui_overflow(o, BODY_M + 8);
+    const lv_image_dsc_t *l = &ui_img_go_cap_l, *r = &ui_img_go_cap_r, *label = &ui_img_go_label_0;
+    ui_go_design_t glow = d;
+    const char *ok = NULL;
+    uint32_t ok_colour = 0;
+    switch (f) {
+    case UI_GO_FACE_MUTED:
+        l = &ui_img_go_off_cap_l, r = &ui_img_go_off_cap_r, label = &ui_img_go_label_off;
+        glow = UI_GO_D_QUIET;
+        break;
+    case UI_GO_FACE_OK_LOW:
+        l = &ui_img_go_quiet_cap_l, r = &ui_img_go_quiet_cap_r, label = NULL;
+        glow = UI_GO_D_QUIET;
+        ok = "OK", ok_colour = 0x8A7A48;
+        break;
+    case UI_GO_FACE_OK:
+        l = &ui_img_go_gold_cap_l, r = &ui_img_go_gold_cap_r, label = NULL;
+        glow = UI_GO_D_CLASSIC;
+        ok = "OK", ok_colour = 0x1A160C;
+        break;
+    default:
+        if (s_designs[d].cap_l) l = s_designs[d].cap_l, r = s_designs[d].cap_r;
+        if (d != UI_GO_D_CLASSIC) label = s_designs[d].label;
+        break;
+    }
+    bool white;
+    if (size == GO_D && design_glow(glow, &white)) {
+        lv_obj_t *gl = glow_img(o, &ui_img_go_glow_0_l), *gr = glow_img(o, &ui_img_go_glow_0_r);
+        lv_obj_set_pos(gl, -BODY_M, -BODY_M);
+        lv_obj_set_pos(gr, GO_D / 2, -BODY_M);
+        glow_design(gl, glow);
+        glow_design(gr, glow);
+    }
+    face_img(o, l, 0, 0, size);
+    face_img(o, r, GO_D / 2, 0, size);
+    if (label) face_img(o, label, GO_D / 2 - 40, GO_D / 2 - 32, size);
+    if (ok) lv_obj_center(ui_label(o, &ui_font_sg_600_20, ok_colour, 0, ok));
+    return o;
+}
+
 void ui_go_init(lv_obj_t *screen, ui_go_cb_t cb)
 {
     go_t *g = &s_go;
     if (g->dock) return;
+    ui_go_design_load();
     g->cb = cb;
     g->scale = 256;
     g->tap_wait = lv_timer_create(tap_wait_cb, DOUBLE_MS, NULL);
@@ -1448,6 +1610,7 @@ void ui_go_init(lv_obj_t *screen, ui_go_cb_t cb)
     ui_dockbar_init(dock, midl);
     ui_go_set_mode(UI_GO_OFF);
     ui_go_rest();
+    design_paint();
 }
 
 void ui_go_set_mode(ui_go_mode_t m)
@@ -1567,6 +1730,11 @@ void ui_go_accent(void)
     lv_obj_t *glows[] = { g->glow_l, g->glow_r, g->glow_mid, g->ring_l, g->ring_r, g->ring_mid };
     for (size_t i = 0; i < sizeof(glows) / sizeof(glows[0]); i++) {
         if (glows[i]) lv_obj_set_style_image_recolor(glows[i], UI_COL(UI_C_ACC), 0);
+    }
+    if (g->glow_l) {                /* Phone 40: the chosen look's glow */
+        glow_design(g->glow_l, design_now());
+        glow_design(g->glow_r, design_now());
+        glow_design(g->glow_mid, design_now());
     }
     ui_go_handles_sync();           /* Phone 19: the handles' edges */
     lv_obj_invalidate(g->dock);

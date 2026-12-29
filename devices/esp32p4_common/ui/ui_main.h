@@ -215,6 +215,10 @@ void ui_time_list(int64_t ts, char *out, size_t cap);
  *  clock was set is none: the three functions here then give "". */
 int64_t ui_now(void);
 
+/** A time in the chosen time zone (Phone 40: the Standby screen) */
+struct tm;
+void ui_time_local(int64_t ts, struct tm *out);
+
 /** A message time in a bubble: "09:12" */
 void ui_time_clock(int64_t ts, char *out, size_t cap);
 

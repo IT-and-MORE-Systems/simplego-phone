@@ -271,8 +271,8 @@ static bool lock_in_place(void)
     p4_platform_register();
     if (simplego_core_init() != 0) return false;
     p4_tor_register();
-    /* Phone 37: with nothing to type the profile stays closed until the dark
-     * screen is touched (app_main opens it then) */
+    /* Phone 37: with nothing to type the profile stays closed until the
+     * Standby screen asks to open (app_main opens it then) */
     if (sg_profile_lock_kind() != SG_LOCK_KIND_NONE) {
         if (sg_profile_boot() != SG_PROFILE_LOCKED) return false;
         simplego_core_mount_storage();

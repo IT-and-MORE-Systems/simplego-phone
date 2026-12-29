@@ -108,6 +108,8 @@ typedef struct {
     lv_obj_t *field, *tray, *tiles, *tile[4], *count, *pal;
     lv_obj_t *sky;              /* the chat background (ui_bg_chat) */
     lv_obj_t *dim, *bar, *pill, *row, *go52, *go52_img;
+    lv_obj_t *go52_face;            /* Phone 40: a chosen look at rest */
+    uint8_t go52_face_d;
     bool alt;
     cs_t cs, next;
     uint8_t lines;
@@ -1792,6 +1794,22 @@ static ui_go_look_t go_look_now(const conv_ctx_t *c)
     return has_text(c) ? UI_GO_LOOK_GOLD : UI_GO_LOOK_REST;
 }
 
+/* Phone 40: at rest GO in the field has the chosen look, drawn at 52 px
+ * over the classic image */
+static void go52_design(conv_ctx_t *c, ui_go_look_t look)
+{
+    if (!c->go52) return;
+    ui_go_design_t d = look == UI_GO_LOOK_REST ? ui_go_design() : UI_GO_D_CLASSIC;
+    if (c->go52_face && c->go52_face_d != d) {
+        lv_obj_delete(c->go52_face);
+        c->go52_face = NULL;
+    }
+    lv_obj_set_hidden(c->go52_img, d != UI_GO_D_CLASSIC);
+    if (d == UI_GO_D_CLASSIC || c->go52_face) return;
+    c->go52_face = ui_go_face(c->go52, d, UI_GO_FACE_GO, 52);
+    c->go52_face_d = d;
+}
+
 static void look_update(ui_page_t *p)
 {
     conv_ctx_t *c = p->ctx;
@@ -1802,6 +1820,7 @@ static void look_update(ui_page_t *p)
             [UI_GO_LOOK_SMILEY] = &ui_img_go52_smiley, [UI_GO_LOOK_LIT] = &ui_img_go52_lit,
         };
         if (c->go52_img && lv_image_get_src(c->go52_img) != img[look]) lv_image_set_src(c->go52_img, img[look]);
+        go52_design(c, look);
         return;
     }
     if (p->go_look == look) return;
@@ -3184,6 +3203,7 @@ static void conv_shown(ui_page_t *p)
     /* Phone 24f: a conversation shown again after another one over it went
      * (whose end freed the bubble pictures): its bubbles back in the cache */
     if (c->list) ui_bcache_view(c->list);
+    if (c->alt) go52_design(c, go_look_now(c));     /* Phone 40: the look may have changed */
     if (!c->stale) return;
     c->stale = false;
     reload_soon(c);

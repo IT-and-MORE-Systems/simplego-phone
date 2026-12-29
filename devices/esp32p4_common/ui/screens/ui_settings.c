@@ -287,7 +287,7 @@ static void bg_summary(char *out, size_t cap);
 static lv_obj_t *switch_row(lv_obj_t *card, ui_str_t title, ui_str_t sub_s, bool on, lv_obj_t **sw);
 
 typedef struct {
-    lv_obj_t *wifi_sub, *relays_sub, *display_sub, *storage_sub, *lock_sub, *appear_sub, *bg_sub, *go_sub;
+    lv_obj_t *wifi_sub, *relays_sub, *display_sub, *storage_sub, *lock_sub, *appear_sub, *bg_sub, *go_sub, *dock_sub;
     lv_obj_t *files_sub;        /* Phone 18f: Files */
 } settings_ctx_t;
 
@@ -363,8 +363,14 @@ static void settings_paint(ui_page_t *p)
     lv_label_set_text(c->display_sub, t);
     ui_lock_summary(t, sizeof(t));
     lv_label_set_text(c->lock_sub, t);
-    lv_label_set_text(c->go_sub, ui_str(ui_dock_lock_kind() == UI_LOCK_DEACTIVATED ? S_SET_GO_SUB_DEACT
-                                                                                  : S_SET_GO_SUB_STANDBY));
+    ui_dfn_t dt = ui_dock_double_tap_fn();
+    static const ui_str_t look[UI_GO_D_COUNT] = { S_LOOK_CLASSIC, S_LOOK_GOLD, S_LOOK_QUIET, S_LOOK_DOUBLE,
+                                                  S_LOOK_LIGHT, S_LOOK_DOTS, S_LOOK_LOGO };
+    snprintf(t, sizeof(t), ui_str(S_GO_ROW_SUB), ui_str(ui_dfn_name(dt == UI_DFN_FREE ? UI_DFN_STANDBY : dt)),
+             ui_str(look[ui_go_design()]));
+    lv_label_set_text(c->go_sub, t);
+    snprintf(t, sizeof(t), ui_str(S_DOCK_SUB), ui_str(ui_dock_custom() ? S_TPL_CUSTOM : S_TPL_SEC));
+    lv_label_set_text(c->dock_sub, t);
     if (c->files_sub) lv_label_set_text(c->files_sub, ui_str(sg_send_strip_global() ? S_SET_FILES_ON : S_SET_FILES_OFF));
     snprintf(t, sizeof(t), ui_str(S_APPEARANCE_SUB), ui_accent_name(ui_accent()),
              ui_str(ui_go_in_field() ? S_GO_IN_FIELD : S_GO_IN_DOCK));
@@ -400,6 +406,7 @@ static void settings_build(ui_page_t *p)
     if (sg_files_ready())
         nav_row(card, &ui_img_lr_shield_44, S_SET_FILES, "", open_page, (void *)&ui_pg_set_files, &c->files_sub);
     nav_row(card, &ui_img_lr_kb_tap_44, S_SET_GO, "", open_page, (void *)&ui_pg_set_go, &c->go_sub);
+    nav_row(card, &ui_img_lr_apps_44, S_SET_DOCK, "", open_page, (void *)&ui_pg_set_dock, &c->dock_sub);
     cap_gap(col, ui_str(S_CAP_DEVICE), false);
     card = ui_card(col);
     nav_row(card, &ui_img_lr_apps_44, S_SEC_APPS, ui_str(S_APPS_ROW_SUB), open_apps, NULL, NULL);
@@ -587,12 +594,6 @@ const ui_page_def_t ui_pg_set_appear = {
  * where GO sits in a conversation, the connection status bar
  * ====================================================================*/
 
-static void go_dt_changed(lv_event_t *e)
-{
-    int i = ui_segment_get(lv_event_get_current_target(e));
-    ui_dock_lock_kind_set(i == 1 ? UI_LOCK_DEACTIVATED : UI_LOCK_STANDBY);
-}
-
 static void go_sb_tapped(lv_event_t *e)
 {
     ui_page_t *p = lv_event_get_user_data(e);
@@ -619,14 +620,10 @@ static void go_build(ui_page_t *p)
     lv_obj_set_style_pad_top(col, 18, 0);
     lv_obj_set_style_pad_bottom(col, 24, 0);
     lv_obj_set_style_pad_row(col, 14, 0);
-    cap_gap(col, ui_str(S_CAP_DOUBLE_TAP), true);
-    const char *dt[2] = { ui_str(S_DK_STANDBY), ui_str(S_DK_DEACT) };
-    lv_obj_t *seg = ui_segment(col, dt, 2, ui_dock_lock_kind() == UI_LOCK_DEACTIVATED ? 1 : 0, go_dt_changed, p);
-    lv_obj_set_width(seg, lv_pct(100));
-    go_note(col, S_GO_DT_NOTE);
+    ui_set_go_sections(col);        /* Phone 40: what GO does, how it looks */
     lv_obj_t *gap = ui_box(col);
     lv_obj_set_size(gap, 1, 4);
-    cap_gap(col, ui_str(S_CAP_GO_POS), true);
+    cap_gap(col, ui_str(S_CAP_GO_POS), false);
     lv_obj_t *row = ui_box(col);
     lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
@@ -1431,7 +1428,7 @@ static const struct {
     { "FreeRTOS", "MIT" },
     { "lwIP", "BSD-3-Clause" },
     { "ST7701 init table", "Apache-2.0" },
-    { "Inter, Space Grotesk", "SIL OFL 1.1" },
+    { "Inter, Space Grotesk, Google Sans Flex", "SIL OFL 1.1" },
     { "Fluent Emoji (Microsoft)", "MIT" },
     { "flag-icons (P. Lipiridis)", "MIT" },
 };

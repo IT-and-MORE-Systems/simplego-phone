@@ -122,7 +122,7 @@ static const struct {
     K(S_SOS_K2), K(S_SOS_K3), K(S_SOS_K4), K(S_SOS_NEEDS), K(S_SOS_LOST), K(S_TC_NAME), K(S_TC_LINE), K(S_TC_ABOUT),
     K(S_TC_D1), K(S_TC_D2), K(S_TC_D3), K(S_TC_D4), K(S_TC_D5), K(S_TC_D6), K(S_TC_N1), K(S_TC_STORED),
     K(S_TC_LEAVES), K(S_TC_U1), K(S_TC_K1), K(S_TC_K2), K(S_TC_K3), K(S_TC_K4), K(S_TC_LOST), K(S_AP_C_SAFETY),
-    K(S_AP_C_REFERENCE),
+    K(S_AP_C_REFERENCE), K(S_AI_PL_T), K(S_AI_PL_TEXT), K(S_AI_PL_DT_SUB), K(S_AI_PL_LEFT_SUB),
 };
 #undef K
 
@@ -470,6 +470,90 @@ void ui_apps_calculator_changed(bool remove)
     calc_follow(NULL);
 }
 
+/* Phone 40: an App's usual places, asked directly after "Get": two rows
+ * say what it would take; "Keep mine" changes nothing */
+static const sg_app_desc_t *s_places_app;
+
+static void places_yes(void *user)
+{
+    const sg_pkg_proposal_t *pk = user;
+    if (!s_places_app || !sg_apphost_active(s_places_app->id)) return;
+    ui_dock_places(s_places_app->id, pk);
+    ui_toast(ui_str(S_AI_PL_DONE));
+}
+
+static void places_no(void *user)
+{
+    (void)user;
+    ESP_LOGI(TAG, "usual places: kept as they were");  // log-ok: fixed words
+    ui_toast(ui_str(S_AI_PL_KEPT));
+}
+
+static void place_row(lv_obj_t *panel, int at, const lv_image_dsc_t *icon, const char *go, const char *title,
+                      const char *line)
+{
+    lv_obj_t *r = ui_box(panel);
+    lv_obj_set_size(r, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(r, 18, 0);
+    lv_obj_set_style_bg_color(r, lv_color_hex(0x1A1A1D), 0);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(r, 12, 0);
+    lv_obj_set_style_pad_column(r, 14, 0);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_overflow(r, 8);
+    lv_obj_t *ring = ui_box(r);
+    lv_obj_set_size(ring, 44, 44);
+    lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(ring, 2, 0);
+    lv_obj_set_style_border_color(ring, UI_COL(UI_C_ACC), 0);
+    lv_obj_set_style_bg_color(ring, lv_color_hex(0x14120C), 0);
+    lv_obj_set_style_bg_opa(ring, LV_OPA_COVER, 0);
+    if (icon) {
+        lv_obj_t *im = lv_image_create(ring);
+        lv_image_set_src(im, icon);
+        lv_obj_center(im);
+    } else {
+        lv_obj_center(ui_label(ring, &ui_font_sg_600_15, 0xFFF3C4, 0, go));
+    }
+    lv_obj_t *col = ui_box(r);
+    lv_obj_set_flex_grow(col, 1);
+    lv_obj_set_height(col, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t *t = ui_label(col, &ui_font_inter_600_16, UI_C_TEXT, 21, title);
+    lv_obj_set_width(t, lv_pct(100));
+    lv_obj_t *s = ui_label(col, &ui_font_inter_400_14, UI_C_TEXT_SECONDARY, 19, line);
+    lv_obj_set_width(s, lv_pct(100));
+    lv_label_set_long_mode(s, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_move_to_index(r, at);
+}
+
+static bool ask_places(const sg_app_desc_t *d)
+{
+    ui_page_t *top = ui_nav_top();
+    if (!top || !d->n_packages) return false;
+    const sg_pkg_proposal_t *pk = &d->packages[0];
+    if (!pk->title_key) return false;
+    s_places_app = d;
+    lv_obj_t *sh = ui_sheet(top->root, &ui_img_app84_calculator, ui_apps_text(pk->title_key),
+                            ui_apps_text(pk->text_key), ui_str(S_AI_PL_YES), false, places_yes, (void *)pk);
+    ui_sheet_option(sh, ui_str(S_AI_PL_KEEP), UI_SHEET_OUTLINE, places_no, NULL);
+    ui_sheet_hide_cancel(sh);
+    lv_obj_t *panel = ui_sheet_panel(sh);
+    lv_obj_set_size(lv_obj_get_child(panel, 1), 84, 84);     /* the icon's own size, below the grabber */
+    int at = lv_obj_get_index(ui_sheet_main_plate(sh));
+    if (pk->double_tap && pk->double_tap_line_key)
+        place_row(panel, at++, NULL, "GO", ui_str(S_AI_PL_DT), ui_apps_text(pk->double_tap_line_key));
+    if (pk->left_line_key)
+        place_row(panel, at++, &ui_img_dk_m, NULL, ui_str(S_AI_PL_LEFT), ui_apps_text(pk->left_line_key));
+    lv_obj_t *note = ui_label_center(panel, &ui_font_inter_400_14, UI_C_TEXT_SECONDARY, 20, UI_W - 48,
+                                     ui_str(S_AI_PL_NOTE));
+    lv_label_set_long_mode(note, LV_LABEL_LONG_MODE_WRAP);
+    ui_sheet_relayout(sh);
+    ESP_LOGI(TAG, "%s: asked for its usual places", d->id);  // log-ok: an App ID
+    return true;
+}
+
 static void job_done(void *arg)
 {
     job_t *j = arg;
@@ -494,6 +578,8 @@ static void job_done(void *arg)
     if (top) {
         switch (j->rc) {
         case SG_APP_OK:
+            /* Phone 40: an App with usual places asks for them after "Get" */
+            if (j->op == OP_GET && ask_places(j->d)) break;
             /* Incognito's switching is said by the page that did it */
             if (j->d == &p4_app_incognito && (j->op == OP_ACT || j->op == OP_DEACT)) break;
             snprintf(body, sizeof(body), ui_str(j->op == OP_REMOVE ? S_APP_REMOVED : j->op == OP_GET ? S_APP_IS_GOT
