@@ -65,7 +65,8 @@ static lv_obj_t *note(lv_obj_t *col, const char *text)
 static lv_obj_t *fn_row(lv_obj_t *card, ui_dfn_t f, const lv_image_dsc_t *icon, const char *title, const char *sub,
                         bool chevron)
 {
-    lv_obj_t *r = ui_card_row(card, icon ? icon : f == UI_DFN_FREE ? &ui_img_dk_free_50 : &ui_img_dk_ring,
+    /* every ring of these lists is 44 px, as the given icons are */
+    lv_obj_t *r = ui_card_row(card, icon ? icon : f == UI_DFN_FREE ? &ui_img_dk_free_44 : &ui_img_dk_ring_44,
                               title, sub, chevron, NULL);
     const lv_image_dsc_t *ic = icon ? NULL : ui_dfn_icon(f, false, false);
     if (ic) {
@@ -141,6 +142,8 @@ static void looks_grid(lv_obj_t *col)
     lv_obj_t *grid = ui_box(col);
     lv_obj_set_size(grid, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+    /* a row that is not full stands in the middle: the seventh look */
+    lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(grid, 8, 0);
     lv_obj_set_style_pad_column(grid, 8, 0);
     ui_overflow(grid, 8);
