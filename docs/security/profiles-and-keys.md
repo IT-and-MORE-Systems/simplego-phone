@@ -34,13 +34,13 @@ Goals:
 
 1. No secret of a profile reaches flash or the SD card in the clear: identity, contacts, queues, ratchets, handshake records, the history key, vault notes, the profile's own settings.
 2. One calculation opens everything (the device, the chats, the vault). Unlocking happens in a working calculator; a wrong calculation only shows its result. Nothing is counted, nothing waits, nothing is erased after wrong calculations.
-3. An emergency calculation opens a second profile with its own contacts, chats and vault. Storage size, key names, file names and the time an unlock check takes do not show whether a second profile exists.
+3. An emergency calculation opens a second profile with its own contacts, chats and vault. Storage size, key names, file names, the lengths of the records and the time an unlock check takes do not prove that a second profile exists; what the number of records can hint at is in section 8.3.
 4. Locking leaves no key material and no decrypted state in RAM and stops all network traffic of the core.
 
 Non-goals (this step):
 
 - Protection against an attacker who can read the flash and the SD card **and** has the device secret. Today the device secret is a random value in NVS (section 4), so a flash dump allows an offline search over calculations. A 6 + 6 digit calculation has about 2 × 10^12 candidates per sign and costs one Argon2id derivation each (section 5), which makes the search long, but not impossible. The P4's HMAC peripheral with an eFuse key (a later step) removes the device secret from flash and turns every guess into an operation on this device.
-- **A short PIN does not protect against somebody who reads the memory chip.** The wait after wrong entries (section 5.1) counts only on the device itself. Who has the flash contents, and with them today's device secret, tries PINs on a computer without any wait: every PIN of 4 digits is found in minutes, one of 6 digits in hours, at one Argon2id derivation each. A PIN protects against someone who holds the device and types. Against reading the chip only a long PIN or a long calculation helps, until the device secret is in an eFuse.
+- **A short PIN does not protect against somebody who reads the memory chip.** The page where a PIN is chosen says so while fewer than six digits are typed. The wait after wrong entries (section 5.1) counts only on the device itself. Who has the flash contents, and with them today's device secret, tries PINs on a computer without any wait: every PIN of 4 digits is found in minutes, one of 6 digits in hours, at one Argon2id derivation each. A PIN protects against someone who holds the device and types. Against reading the chip only a long PIN or a long calculation helps, until the device secret is in an eFuse.
 - Hiding the second profile from someone who holds its calculation and analyses a flash dump while the real profile is only "kept closed" (section 8.3). With "erase" nothing of the real profile is left to find.
 
 ## 2. Profiles
@@ -85,6 +85,7 @@ As built: the hook takes an input instead of returning the secret, because the H
 - A PIN is 4 to 12 digits. It goes the same way as a calculation: `X = Argon2id(PIN, common_salt, opslimit, memlimit)`, once per entry, then `KEK_i = sg_device_secret("simplego-pin-v1" || X || entry_salt_i)`. The key name differs from the calculation's (`simplego-kek-v1`), so the same characters never give the same key: a PIN opens nothing in the calculator, a calculation nothing in the PIN entry.
 - Set twice; changed and switched off with the present one. Activating Incognito asks for the present PIN first, then for the new calculation.
 - Wrong entries are counted in NVS (device key `pin_n`, plain). The count is written **before** the check, so a reset in the middle of one does not give it back, and set to 0 by the right PIN. After five wrong entries the next check waits 30 s, then 1, 2, 4 and always 5 minutes (`sg_pin_wait.h`). A restart keeps the count and starts the wait again, because no clock says how long the device was off. A count that cannot be read, or is gone, starts with the first wait of 30 s and is counted on from there. When the device secret cannot be read, nothing is checked and nothing is counted. Nothing is ever erased.
+- **What the wait is worth at the screen:** at one try every five minutes, all PINs of 4 digits take at most about 35 days of steady trying, all of 6 digits about 9.5 years. On average it is half of that. Against somebody who reads the chip it is worth nothing (section 1).
 - The calculator counts nothing and never waits, as before.
 
 ## 6. Key store
@@ -126,11 +127,23 @@ On "=" with a candidate: derive `X` once, compute all four KEKs, try all four en
 `smp_storage_save_blob()`, `_load_blob()`, `_delete()`, `_exists()` and `_save_blob_sync()` keep their signatures. Behind them:
 
 - Device keys (`tr_mode`, `tz_offset`, `dev_s`, `ks`, `pin_n`, and since Phone 38 `tr_mode2`, `dev_s2`, `ks2`, `lock_k`, `ks_new`) stay plain in namespace `simplego`.
-- Every other key is a profile record: stored in namespace `sg_rec` under `"r" + hex(HMAC-SHA256(K_name, logical name))[0..14]` (15 characters), value `nonce (24) || XChaCha20-Poly1305(K_rec, nonce, data, ad = stored name)`.
+- Every other key is a profile record: stored in namespace `sg_rec` under `"r" + hex(HMAC-SHA256(K_name, logical name))[0..14]` (15 characters), value `nonce (24) || XChaCha20-Poly1305(K_rec, nonce, length (2) || data || zeros, ad = "2:" || stored name)`, since Phone 39 filled up to one of a few sizes (below).
   - The stored name binds the record to its place; it is derived from the logical name with a key, so this is equivalent to binding the logical name, and it lets a profile recognise its own records without knowing their logical names (section 8.2).
   - A fresh random nonce for every write.
 - The direct NVS accesses of the core (`smp_contacts.c`, `reply_queue.c`, `smp_history.c`) now go through these functions.
 - Without an open profile, every profile record operation fails (`ESP_ERR_INVALID_STATE`).
+
+### The length of a record (Phone 39)
+
+Until Phone 38 a record was its data plus 40 bytes. NVS keeps a record's length in the clear, so whoever read the flash could tell most kinds by it: in the host test 19 of 21 lengths belonged to one kind only, and 18 of these were there twice once an emergency profile existed. The emergency calculation's own record had a length nothing else has (76 bytes).
+
+- A record is filled up before it is sealed, to **96, 352, 608, 1216, 1824 or 3072 bytes**, a longer one to the next multiple of 1024 (`sg_rec_form.h`). Its true length stands inside the seal. The sizes follow what a contact takes, because contacts make most of the records: small ones (salts, states, checks), its addresses, the ratchet and the handshake, a post-quantum public key or ciphertext, the secret key. The emergency record is one of the many with 96 bytes.
+- The two forms have different associated data, so neither can be taken for the other. A record of the old form is read as before.
+- **Old records** are brought into the new form once per profile, a few seconds after it was opened, in the background: each by one write that is whole or not there (`test_rec_form`: a cut and a write error at every flash operation). A lock stops it between two records, the next opening goes on. The records of an emergency profile that this profile set are changed with it, because its key can be reached from here; those of any other profile when it is opened itself.
+- **Going back to an older firmware:** it does not open records of the new form. It takes them for unreadable and does not replace them.
+- **Cost** in NVS entries of 32 bytes: a contact with post-quantum encryption 334 instead of 310, what is there once per profile about 420 instead of 340 (calculated from the records of a board with two contacts). For 128 such contacts that is 43,170 of the 48,258 entries of the Waveshare board's partition (89 %, before 83 %). The smaller partition of the JC4880 (32,130) never held 128 such contacts: about 94 now, 102 before.
+
+Records that change their size with use, and what a jump tells: a waiting message (`obm_XXYY`: the size class of its text), the list of disappearing messages (`tmd_idx`: roughly how many), a stopped change of a message (`hr_XX`, `hp_XX`), the step of the ratchet (`rj_XX`: post-quantum or not), queued files (`ofq`, `ofq_blob`), files that wait for their description (`fwait`), approved file servers (`xftp_ok`) and the Vault's list of notes (`vlt_idx`: roughly how many).
 
 ### A record that cannot be read (Phone 38)
 
@@ -236,7 +249,10 @@ When the emergency calculation is entered:
 
 ### 8.3 What stays visible
 
-- Without keys: the key store (fixed size, always four entries), `sg_rec` with records under keyed names, `data/` with files under keyed names. The number of records and files grows with use; it does not say how many profiles made them.
+- Without keys: the key store (fixed size, always four entries), `sg_rec` with records under keyed names and of a few sizes (section 7), `data/` with files under keyed names. The number of records and files grows with use; it does not say how many profiles made them.
+- **What the sizes still allow** (Phone 39). An emergency calculation that was never used adds three records of the smallest size, the size every contact has several of: nothing points to it. A profile that was used has a few records that exist once per profile and are larger than what a contact has (3072 bytes and more: the relay list, what became of waiting messages, the file servers used, the queue of files). One profile alone can have several of them, so their number proves nothing, but somebody who compares two dumps, or knows how the device was used, can draw a conclusion from it. Everything a contact has is the same for both profiles.
+- **Old bytes:** NVS only marks a replaced record and keeps its bytes until it reuses the page. After the change to the new form the old lengths can be read in such leftovers for a while. A file in `data/` keeps its own length.
+- An emergency calculation that an older firmware set, and whose own profile was changed since so that the first one no longer reaches its key, keeps old records until it is opened once.
 - With the second profile's calculation, someone can compute which records and files are the second profile's. With "keep closed" the rest is visibly someone else's: that is a limit of "keep closed", not of "erase".
 
 ### 8.4 Inside the second profile
@@ -315,7 +331,7 @@ Chosen: `opslimit 1`, `memlimit 9216 KiB` (`KS_OPSLIMIT`, `KS_MEMLIMIT_KIB` in `
 
 Within one boot the cases differ by at most 0.22 ms, between boots the same case differs by up to 0.7 ms: the result does not show whether an entry matched. The spread of one series (min to max) is 0.3 to 0.6 ms. Unlocking from the calculator takes 509 to 512 ms (the check, then the profile opens).
 
-**Sizes.** Key store: 420 bytes in every state (header 28 bytes, four entries of 89 bytes, then a sequence number and a SHA-256 over both). A record: its data plus 40 bytes (nonce 24, tag 16). Setting an emergency calculation adds three records (the profile's `emg` record, the new profile's name and its mark "not used yet", which goes at its first opening), under keyed names like every other.
+**Sizes.** Key store: 420 bytes in every state (header 28 bytes, four entries of 89 bytes, then a sequence number and a SHA-256 over both). A record of a profile: section 7. Setting an emergency calculation adds three records (the profile's `emg` record, the new profile's name and its mark "not used yet", which goes at its first opening), under keyed names like every other.
 
 **Boot.** Free RAM zeroed at start: 28.6 MB in 122 ms. With the calculator on, it is on the screen 1.23 s after the reset (Phone 15: 1.84 s); the backlight comes on with that first frame. With the calculator off, the boot screen is the first frame, 1.13 to 1.15 s after the reset.
 

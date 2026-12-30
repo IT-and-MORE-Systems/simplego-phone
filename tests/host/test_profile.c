@@ -141,9 +141,9 @@ esp_err_t smp_storage_save_blob(const char *k, const void *v, size_t n)
 {
     if (dev_key(k)) return smp_storage_rec_raw_set(k, v, n);
     char st[16];
-    uint8_t b[256];
-    if (!sg_profile_rec_name(k, st) || sg_profile_rec_seal(st, v, n, b) != 0) return -1;
-    return smp_storage_rec_raw_set(st, b, n + SG_SEAL_OVERHEAD);
+    uint8_t b[sizeof(s_nvs[0].v)];
+    if (sg_rec_size(n) > sizeof(b) || !sg_profile_rec_name(k, st) || sg_profile_rec_seal(st, v, n, b) != 0) return -1;
+    return smp_storage_rec_raw_set(st, b, sg_rec_size(n));
 }
 esp_err_t smp_storage_save_blob_sync(const char *k, const void *v, size_t n)
 {
@@ -167,8 +167,12 @@ esp_err_t smp_storage_load_blob(const char *k, void *v, size_t cap, size_t *n)
         *n = e->n;
         return ESP_OK;
     }
-    if (e->n - SG_SEAL_OVERHEAD > cap || sg_profile_rec_open(st, e->v, e->n, v) != 0) return -1;
-    *n = e->n - SG_SEAL_OVERHEAD;
+    uint8_t b[sizeof(e->v)], *pt;
+    size_t len;
+    memcpy(b, e->v, e->n);
+    if (sg_profile_rec_open(st, b, e->n, &pt, &len) != 0 || len > cap) return -1;
+    memcpy(v, pt, len);
+    *n = len;
     return ESP_OK;
 }
 bool smp_storage_exists(const char *k)
@@ -195,6 +199,11 @@ esp_err_t smp_storage_rec_raw_erase(const char *s)
     if (s_dead) return -1;
     if (e) memset(e, 0, sizeof(*e));
     return ESP_OK;
+}
+esp_err_t smp_storage_rec_change(const char *s, bool (*fn)(const char *, uint8_t *, size_t, uint8_t **, size_t *, void *), void *c)
+{
+    (void)s; (void)fn; (void)c;
+    return ESP_OK;                      /* test_rec_form.c, on ESP-IDF's own NVS */
 }
 int smp_storage_rec_list(char (**n)[16]) { *n = NULL; return 0; }
 int smp_storage_plain_list(char (**n)[16]) { *n = NULL; return 0; }

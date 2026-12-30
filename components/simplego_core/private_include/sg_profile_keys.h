@@ -15,7 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/** Bytes a sealed record or file is longer than its plaintext */
+/** Bytes a sealed file is longer than its plaintext (a record: sg_rec_form.h) */
 #define SG_SEAL_OVERHEAD  (24 + 16)
 
 /** Directory of every profile's files on the SD card */
@@ -27,13 +27,14 @@
 /** Stored NVS key of a record: "r" and 14 hex digits (15 characters). */
 bool sg_profile_rec_name(const char *logical, char out[16]);
 
-/** Seal a record: out gets len + SG_SEAL_OVERHEAD bytes (nonce, ciphertext,
- *  tag; associated data: the stored name). 0 or -1. */
+/** Seal a record in the form of sg_rec_form.h: out gets sg_rec_size(len)
+ *  bytes. 0 or -1. */
 int sg_profile_rec_seal(const char *stored, const void *pt, size_t len, uint8_t *out);
 
-/** Open a sealed record into pt (in_len - SG_SEAL_OVERHEAD bytes). 0 or -1
- *  (not the open profile's, or damaged). */
-int sg_profile_rec_open(const char *stored, const uint8_t *in, size_t in_len, void *pt);
+/** Open a sealed record of n bytes, of this form or of the one before Phone
+ *  39, in place: *pt points into buf then. 0 or -1 (not the open profile's,
+ *  or damaged; buf holds nothing useful any more). */
+int sg_profile_rec_open(const char *stored, uint8_t *buf, size_t n, uint8_t **pt, size_t *len);
 
 /** 8.3 file name of a logical file name ("chat_03.bin", "note_0001.bin"):
  *  8 hex digits and the logical extension. */

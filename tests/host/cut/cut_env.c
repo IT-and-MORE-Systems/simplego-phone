@@ -22,6 +22,7 @@
 #include "esp_err.h"
 #include "smp_storage.h"
 #include "sg_profile_keys.h"
+#include "sg_rec_form.h"
 #include "core_platform.h"
 #include "nvs.h"
 #include "sg_crypto.h"
@@ -743,8 +744,31 @@ bool sg_profile_file_name(const char *l, char out[13])
 static const uint8_t s_kfile[32] = "the key of the profile's files";
 /* the records keep their names here, so the test can say which one it means */
 bool sg_profile_rec_name(const char *l, char out[16]) { return l && snprintf(out, 16, "%s", l) < 16; }
-int sg_profile_rec_seal(const char *st, const void *pt, size_t n, uint8_t *out) { return sg_profile_file_seal(st, pt, n, out); }
-int sg_profile_rec_open(const char *st, const uint8_t *in, size_t n, void *pt) { return sg_profile_file_open(st, in, n, pt); }
+/* in the device's form (sg_rec_form.h), under the test's own cipher */
+int sg_profile_rec_seal(const char *st, const void *pt, size_t n, uint8_t *out)
+{
+    char ad[32];
+    size_t all = sg_rec_size(n) - SG_REC_SEAL;
+    uint8_t *w = malloc(all);
+    snprintf(ad, sizeof(ad), SG_REC_AD "%s", st);
+    sg_rec_fill(w, pt, n);
+    int rc = sg_profile_file_seal(ad, w, all, out);
+    free(w);
+    return rc;
+}
+int sg_profile_rec_open(const char *st, uint8_t *buf, size_t n, uint8_t **pt, size_t *len)
+{
+    char ad[32];
+    snprintf(ad, sizeof(ad), SG_REC_AD "%s", st);
+    if (n < SG_REC_SEAL) return -1;
+    *pt = buf + SG_REC_SEAL;
+    *len = n - SG_REC_SEAL;
+    if (sg_rec_size_ok(n) && sg_profile_file_open(ad, buf, n, *pt) == 0) {
+        *pt = sg_rec_data(*pt, *len, len);
+        return *pt ? 0 : -1;
+    }
+    return sg_profile_file_open(st, buf, n, *pt);
+}
 int sg_profile_file_seal(const char *n83, const void *pt, size_t n, uint8_t *out)
 {
     rnd_buf(out, 24);

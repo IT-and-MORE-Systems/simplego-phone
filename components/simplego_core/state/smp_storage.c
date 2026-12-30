@@ -36,6 +36,7 @@
 #include "core_platform.h"         // SD card of the device
 #include "sg_profile.h"
 #include "sg_profile_keys.h"      // sealed records of the open profile
+#include "sg_rec_form.h"
 #include "sodium.h"
 
 static const char *TAG = "SMP_STOR";
@@ -48,6 +49,14 @@ static struct {
     bool nvs_ready;
     bool sd_mounted;
 } storage = {0};
+
+/* Phone 39: one writer of records at a time, so that a record that is brought
+ * into another form (smp_storage_rec_change) is not older than the one it
+ * replaces */
+static StaticSemaphore_t s_write_buf;
+static SemaphoreHandle_t s_write_mu;
+static void write_lock(void) { if (s_write_mu) xSemaphoreTake(s_write_mu, portMAX_DELAY); }
+static void write_unlock(void) { if (s_write_mu) xSemaphoreGive(s_write_mu); }
 
 /* Phone 15: device settings stay plain in "simplego"; every other key is a
  * record of the open profile (docs/security/profiles-and-keys.md, 7). */
@@ -93,6 +102,7 @@ static esp_err_t mkdir_p(const char *path) {
 esp_err_t smp_storage_init(void) {
     esp_err_t ret;
     if (storage.nvs_ready) return ESP_OK;
+    if (!s_write_mu) s_write_mu = xSemaphoreCreateMutexStatic(&s_write_buf);
 
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "=== SimpleGo Storage Init (NVS) ===");
@@ -308,7 +318,7 @@ static esp_err_t blob_write(const rec_ref_t *r, const void *data, size_t len, ui
     size_t n = len;
     uint8_t *buf = NULL;
     if (r->sealed) {
-        n = len + SG_SEAL_OVERHEAD;
+        n = sg_rec_size(len);
         buf = buf_alloc(n);
         if (!buf) return ESP_ERR_NO_MEM;
         if (sg_profile_rec_seal(r->name, data, len, buf) != 0) {
@@ -381,19 +391,24 @@ static esp_err_t load_blob_here(const char *key, void *buf, size_t buf_len, size
         return ESP_OK;
     }
 
-    if (required_size < SG_SEAL_OVERHEAD) return ESP_ERR_INVALID_SIZE;
-    size_t pt_len = required_size - SG_SEAL_OVERHEAD;
-    if (pt_len > buf_len) {
-        ESP_LOGE(TAG, "Buffer too small for '%s': need %zu, have %zu", key, pt_len, buf_len);
-        return ESP_ERR_INVALID_SIZE;
-    }
+    if (required_size < SG_REC_SEAL) return ESP_ERR_INVALID_SIZE;
     uint8_t *raw = buf_alloc(required_size);
     if (!raw) return ESP_ERR_NO_MEM;
+    const size_t room = required_size;
+    uint8_t *pt = NULL;
+    size_t pt_len = 0;
     ret = nvs_get_blob(r.h, r.name, raw, &required_size);
-    if (ret == ESP_OK && sg_profile_rec_open(r.name, raw, required_size, buf) != 0) {
+    if (ret == ESP_OK && sg_profile_rec_open(r.name, raw, required_size, &pt, &pt_len) != 0) {
         ESP_LOGE(TAG, "record '%s' does not open", key);
         ret = ESP_ERR_INVALID_CRC;
     }
+    /* how long it is stands inside */
+    if (ret == ESP_OK && pt_len > buf_len) {
+        ESP_LOGE(TAG, "Buffer too small for '%s': need %zu, have %zu", key, pt_len, buf_len);
+        ret = ESP_ERR_INVALID_SIZE;
+    }
+    if (ret == ESP_OK) memcpy(buf, pt, pt_len);
+    sodium_memzero(raw, room);          /* it was opened in place */
     free(raw);
     if (ret != ESP_OK) return ret;
     if (out_len) *out_len = pt_len;
@@ -516,6 +531,33 @@ static esp_err_t rec_raw_erase_here(const char *stored)
     return ret;
 }
 
+typedef struct {
+    const char *stored;
+    bool (*fn)(const char *, uint8_t *, size_t, uint8_t **, size_t *, void *);
+    void *ctx;
+} change_t;
+
+static esp_err_t rec_change_here(void *a)
+{
+    change_t *c = a;
+    if (!storage.nvs_ready) return ESP_ERR_INVALID_STATE;
+    size_t n = 0, out_n = 0;
+    uint8_t *raw = NULL, *out = NULL;
+    write_lock();
+    esp_err_t ret = nvs_get_blob(storage.rec_handle, c->stored, NULL, &n);
+    if (ret == ESP_OK && !sg_rec_size_ok(n)) {
+        ret = raw_get(storage.rec_handle, c->stored, &raw, &n);
+        if (ret == ESP_OK && c->fn(c->stored, raw, n, &out, &out_n, c->ctx)) {
+            ret = nvs_set_blob(storage.rec_handle, c->stored, out, out_n);
+            if (ret == ESP_OK) ret = nvs_commit(storage.rec_handle);
+        }
+        free(out);
+        free(raw);
+    }
+    write_unlock();
+    return ret == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : ret;         /* deleted meanwhile */
+}
+
 /* Names of the blobs in a namespace; plain_only: not the device keys */
 static int list_ns(const char *ns, bool plain_only, char (**names)[16])
 {
@@ -577,14 +619,14 @@ typedef struct {
     bool flag;
 } nvs_args_t;
 
-static esp_err_t j_save(void *a) { nvs_args_t *x = a; return save_blob_here(x->key, x->data, x->len); }
+static esp_err_t j_save(void *a) { nvs_args_t *x = a; write_lock(); esp_err_t r = save_blob_here(x->key, x->data, x->len); write_unlock(); return r; }
 static esp_err_t j_load(void *a) { nvs_args_t *x = a; return load_blob_here(x->key, x->buf, x->len, x->out_len, &x->flag); }
-static esp_err_t j_delete(void *a) { nvs_args_t *x = a; return delete_here(x->key); }
+static esp_err_t j_delete(void *a) { nvs_args_t *x = a; write_lock(); esp_err_t r = delete_here(x->key); write_unlock(); return r; }
 static esp_err_t j_exists(void *a) { nvs_args_t *x = a; return exists_here(x->key, &x->flag); }
-static esp_err_t j_sync(void *a) { nvs_args_t *x = a; return save_blob_sync_here(x->key, x->data, x->len); }
-static esp_err_t j_raw_set(void *a) { nvs_args_t *x = a; return rec_raw_set_here(x->key, x->data, x->len); }
+static esp_err_t j_sync(void *a) { nvs_args_t *x = a; write_lock(); esp_err_t r = save_blob_sync_here(x->key, x->data, x->len); write_unlock(); return r; }
+static esp_err_t j_raw_set(void *a) { nvs_args_t *x = a; write_lock(); esp_err_t r = rec_raw_set_here(x->key, x->data, x->len); write_unlock(); return r; }
 static esp_err_t j_raw_get(void *a) { nvs_args_t *x = a; return rec_raw_get_here(x->key, x->out, x->out_len); }
-static esp_err_t j_raw_erase(void *a) { nvs_args_t *x = a; return rec_raw_erase_here(x->key); }
+static esp_err_t j_raw_erase(void *a) { nvs_args_t *x = a; write_lock(); esp_err_t r = rec_raw_erase_here(x->key); write_unlock(); return r; }
 static esp_err_t j_plain_get(void *a) { nvs_args_t *x = a; return plain_get_here(x->key, x->out, x->out_len); }
 static esp_err_t j_plain_erase(void *a) { nvs_args_t *x = a; return plain_erase_here(x->key); }
 
@@ -786,6 +828,13 @@ esp_err_t smp_storage_rec_raw_erase(const char *stored)
 {
     nvs_args_t a = { .key = stored };
     return on_internal_stack(j_raw_erase, &a);
+}
+
+esp_err_t smp_storage_rec_change(const char *stored,
+                                 bool (*fn)(const char *, uint8_t *, size_t, uint8_t **, size_t *, void *), void *ctx)
+{
+    change_t c = { stored, fn, ctx };
+    return on_internal_stack(rec_change_here, &c);
 }
 
 esp_err_t smp_storage_plain_get(const char *key, uint8_t **out, size_t *len)

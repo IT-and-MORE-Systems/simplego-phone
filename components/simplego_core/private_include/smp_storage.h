@@ -174,6 +174,13 @@ bool smp_storage_is_device_key(const char *key);
 esp_err_t smp_storage_rec_raw_set(const char *stored, const void *v, size_t len);
 esp_err_t smp_storage_rec_raw_get(const char *stored, uint8_t **out, size_t *len);
 esp_err_t smp_storage_rec_raw_erase(const char *stored);
+/** Phone 39: a stored record whose length is none of sg_rec_form.h's: fn gets
+ *  its bytes and may give others (*out from malloc, freed here) that replace
+ *  them in one write. No other record write happens from the read to the
+ *  write. ESP_OK also when there was nothing to change. */
+esp_err_t smp_storage_rec_change(const char *stored,
+                                 bool (*fn)(const char *stored, uint8_t *raw, size_t n, uint8_t **out, size_t *out_n,
+                                            void *ctx), void *ctx);
 int smp_storage_rec_list(char (**names)[16]);
 /** Is there any profile's record? 0: none, 1: yes, -1: not known */
 int smp_storage_rec_count(void);

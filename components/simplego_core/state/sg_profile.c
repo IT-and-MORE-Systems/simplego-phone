@@ -11,6 +11,7 @@
 #include "sg_filewait.h"
 #include "sg_files.h"
 #include "sg_profile_keys.h"
+#include "sg_rec_form.h"
 #include "sg_pin_wait.h"
 #include "nvs.h"
 #include "smp_storage.h"
@@ -133,6 +134,7 @@ _Static_assert(sizeof(ks_side_t) == 72, "key store side size");
 #define PIN_WRONG_KEY   "pin_n"     /* wrong PINs in a row (device key, u8) */
 #define EMG_REC         "emg"       /* the profile's emergency calculation */
 #define CLEANUP_REC     "cln"       /* an erase whose cleanup has not ended */
+#define PAD_REC         "pad"       /* every record has the form of sg_rec_form.h */
 #define NEW_REC         "new"       /* a profile made by an emergency calculation, not used yet */
 
 typedef struct __attribute__((packed)) {
@@ -845,14 +847,49 @@ static int open_with(const uint8_t key[32], const char *ad, const uint8_t *in, s
                                                       (const uint8_t *)ad, strlen(ad), in, key);
 }
 
-int sg_profile_rec_seal(const char *stored, const void *pt, size_t len, uint8_t *out)
+/* the associated data of a record in the form of sg_rec_form.h */
+static void rec_ad(const char *stored, char ad[sizeof(SG_REC_AD) + 16])
 {
-    return s_open ? seal_with(s_krec, stored, pt, len, out) : -1;
+    snprintf(ad, sizeof(SG_REC_AD) + 16, SG_REC_AD "%s", stored);
 }
 
-int sg_profile_rec_open(const char *stored, const uint8_t *in, size_t in_len, void *pt)
+static int rec_seal_with(const uint8_t key[32], const char *stored, const void *data, size_t len, uint8_t *out)
 {
-    return s_open ? open_with(s_krec, stored, in, in_len, pt) : -1;
+    char ad[sizeof(SG_REC_AD) + 16];
+    if (len > SG_REC_DATA_MAX) return -1;
+    rec_ad(stored, ad);
+    uint8_t *p = out + ENT_NONCE;
+    sg_rec_fill(p, data, len);
+    if (seal_with(key, ad, p, sg_rec_size(len) - SG_REC_SEAL, out) == 0) return 0;
+    sodium_memzero(p, sg_rec_size(len) - SG_REC_SEAL);
+    return -1;
+}
+
+/* *old (may be NULL): it has the form of before Phone 39 */
+static int rec_open_with(const uint8_t key[32], const char *stored, uint8_t *buf, size_t n, uint8_t **pt, size_t *len,
+                         bool *old)
+{
+    if (n < SG_REC_SEAL) return -1;
+    uint8_t *p = buf + ENT_NONCE;
+    char ad[sizeof(SG_REC_AD) + 16];
+    rec_ad(stored, ad);
+    /* only checked first: opened with the wrong form it would be zeroed */
+    bool is_new = sg_rec_size_ok(n) && open_with(key, ad, buf, n, NULL) == 0;
+    if (old) *old = !is_new;
+    if (open_with(key, is_new ? ad : stored, buf, n, p) != 0) return -1;
+    *len = n - SG_REC_SEAL;
+    *pt = is_new ? sg_rec_data(p, *len, len) : p;
+    return *pt ? 0 : -1;
+}
+
+int sg_profile_rec_seal(const char *stored, const void *pt, size_t len, uint8_t *out)
+{
+    return s_open ? rec_seal_with(s_krec, stored, pt, len, out) : -1;
+}
+
+int sg_profile_rec_open(const char *stored, uint8_t *buf, size_t n, uint8_t **pt, size_t *len)
+{
+    return s_open ? rec_open_with(s_krec, stored, buf, n, pt, len, NULL) : -1;
 }
 
 static bool file_name_with(const uint8_t kname[32], const char *logical, char out[13])
@@ -923,14 +960,14 @@ static int rec_write_for(const uint8_t pmk[32], const char *logical, const void 
     uint8_t krec[32];
     char stored[16];
     int rc = -1;
-    uint8_t *buf = malloc(len + SG_SEAL_OVERHEAD);
+    uint8_t *buf = malloc(sg_rec_size(len));
     if (buf && rec_name_for(pmk, logical, stored) && hkdf(pmk, "simplego-profile-record-v1", krec) == 0 &&
-        seal_with(krec, stored, data, len, buf) == 0 &&
-        smp_storage_rec_raw_set(stored, buf, len + SG_SEAL_OVERHEAD) == ESP_OK) {
+        rec_seal_with(krec, stored, data, len, buf) == 0 &&
+        smp_storage_rec_raw_set(stored, buf, sg_rec_size(len)) == ESP_OK) {
         rc = 0;
     }
     if (buf) {
-        sodium_memzero(buf, len + SG_SEAL_OVERHEAD);
+        sodium_memzero(buf, sg_rec_size(len));
         free(buf);
     }
     sodium_memzero(krec, sizeof(krec));
@@ -1608,18 +1645,13 @@ static clean_t cleanup_files(void)
 static int rec_of_other(const char *name)
 {
     for (int t = 0; t < READ_TRIES; t++) {
-        uint8_t *buf = NULL;
-        size_t len = 0;
+        uint8_t *buf = NULL, *pt;
+        size_t len = 0, n;
         if (smp_storage_rec_raw_get(name, &buf, &len) != ESP_OK) return 0;
-        uint8_t *pt = len > SG_SEAL_OVERHEAD ? malloc(len - SG_SEAL_OVERHEAD) : NULL;
-        bool looked = pt || len <= SG_SEAL_OVERHEAD;
-        bool mine = pt && sg_profile_rec_open(name, buf, len, pt) == 0;
-        if (pt) {
-            sodium_memzero(pt, len - SG_SEAL_OVERHEAD);
-            free(pt);
-        }
+        bool mine = sg_profile_rec_open(name, buf, len, &pt, &n) == 0;
+        sodium_memzero(buf, len);
         free(buf);
-        if (mine || !looked) return 0;
+        if (mine) return 0;
     }
     return 1;
 }
@@ -1637,12 +1669,103 @@ static void cleanup_records(void)
     TEST_LOGI("cleanup: %d record(s) of an erased profile removed", removed);
 }
 
+/* ============================================================
+ * Records of the form before Phone 39 (sg_rec_form.h)
+ * ============================================================ */
+
+typedef struct {
+    uint8_t key[2][32];     /* the open profile's; the emergency profile's, if this one set it */
+    int keys;
+    int done;
+} pad_t;
+
+/* one record, sealed anew in the other form (smp_storage_rec_change) */
+static bool pad_one(const char *stored, uint8_t *raw, size_t n, uint8_t **out, size_t *out_n, void *ctx)
+{
+    pad_t *p = ctx;
+    uint8_t *copy = malloc(n), *pt = NULL;
+    size_t len = 0;
+    bool ok = false, old = false;
+    for (int k = 0; copy && k < p->keys && !ok; k++) {
+        memcpy(copy, raw, n);
+        ok = rec_open_with(p->key[k], stored, copy, n, &pt, &len, &old) == 0;
+        if (!ok) continue;
+        *out_n = sg_rec_size(len);
+        *out = old ? malloc(*out_n) : NULL;
+        if (*out && rec_seal_with(p->key[k], stored, pt, len, *out) != 0) {
+            free(*out);
+            *out = NULL;
+        }
+        p->done += *out != NULL;
+    }
+    if (copy) {
+        sodium_memzero(copy, n);
+        free(copy);
+    }
+    return *out != NULL;
+}
+
+/* The emergency profile this one set, while nobody has opened it, has records
+ * too, and the open profile can reach its key (it changes its mode the same
+ * way). Records of a profile whose key is not at hand stay until that one is
+ * opened. */
+static void pad_keys(pad_t *p)
+{
+    emg_rec_t r;
+    uint8_t pmk[32], f = 0;
+    memcpy(p->key[0], s_krec, 32);
+    p->keys = 1;
+    if (emg_load(&r) == 1 && slot_of(r.entry) != slot_of(s_entry) &&
+        entry_open(&s_ks.e[r.entry], r.entry, r.kek, pmk, &f) == 0 &&
+        hkdf(pmk, "simplego-profile-record-v1", p->key[1]) == 0) p->keys = 2;
+    sodium_memzero(pmk, sizeof(pmk));
+    sodium_memzero(&r, sizeof(r));
+}
+
+/* Once per profile, after it has loaded: every record that has a length of
+ * its own is sealed again in the new form. Each is replaced by one write,
+ * which is whole or not there, with the same content, and nobody else writes a
+ * record meanwhile. A cut or a lock in between leaves some of each form; the
+ * next opening goes on. */
+static void pad_records(void)
+{
+    pad_t p = { 0 };
+    char (*names)[16] = NULL;
+    int n = smp_storage_rec_list(&names), failed = 0;
+    pad_keys(&p);
+    for (int i = 0; i < n && !s_cleanup_stop; i++) {
+        int before = p.done;
+        esp_err_t e = smp_storage_rec_change(names[i], pad_one, &p);
+        /* no room, or the flash did not take a write: the rest is read as it
+         * is, and the next opening goes on. After an error the NVS is not
+         * asked to move more records about in this start. */
+        if (e != ESP_OK) {
+            failed++;
+            break;
+        }
+        if (p.done != before) vTaskDelay(pdMS_TO_TICKS(20));    /* a flash write holds up the screen */
+        else if (i % 16 == 15) vTaskDelay(1);
+    }
+    free(names);
+    sodium_memzero(p.key, sizeof(p.key));
+    TEST_LOGI("records: %d brought into the new form, %d failed", p.done, failed);
+    uint8_t one = 1;
+    if (n >= 0 && !failed && !s_cleanup_stop) smp_storage_save_blob_sync(PAD_REC, &one, 1);
+}
+
 static void cleanup_task(void *arg)
 {
     (void)arg;
     /* after the profile has loaded */
     for (int i = 0; i < 30 && !s_cleanup_stop; i++) vTaskDelay(pdMS_TO_TICKS(100));
-    if (!s_cleanup_stop) cleanup_records();
+    if (!s_cleanup_stop && !noted(PAD_REC)) pad_records();
+    /* asked for only now: an erase may have come meanwhile */
+    if (s_cleanup_stop || !(s_cleanup_pending || noted(CLEANUP_REC))) {
+        s_cleanup_running = false;
+        vTaskDelete(NULL);
+        return;
+    }
+    cleanup_records();
     /* a recovery of lost files may still be on its way (up to 10 minutes) */
     clean_t done = CLEAN_LATER;
     for (int i = 0; i < 300 && !s_cleanup_stop && done == CLEAN_LATER; i++) {
@@ -1673,15 +1796,12 @@ bool sg_profile_stop_cleanup(uint32_t timeout_ms)
 
 void sg_profile_start_cleanup(void)
 {
-    static bool started;
-    if (!s_open || started) return;
-    if (!s_cleanup_pending && !noted(CLEANUP_REC)) return;
-    started = true;
+    if (!s_open || s_cleanup_running) return;
+    if (!s_cleanup_pending && !noted(CLEANUP_REC) && noted(PAD_REC)) return;
     s_cleanup_running = true;
     s_cleanup_started = true;
     /* internal RAM stack: it writes NVS */
     if (xTaskCreatePinnedToCore(cleanup_task, "sg_cleanup", 6144, NULL, 1, NULL, 1) != pdPASS) {
-        started = false;
         s_cleanup_running = false;
     }
 }
