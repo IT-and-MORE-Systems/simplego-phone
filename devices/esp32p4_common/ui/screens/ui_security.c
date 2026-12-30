@@ -143,7 +143,8 @@ void ui_security_wipe(void)
  * the relays' data: loaded and probed on the worker task
  * ====================================================================*/
 
-typedef enum { PR_CHECKING = 0, PR_OK, PR_FAIL, PR_NOT_READY } probe_state_t;
+/* PR_UNCHECKED: over Tor nothing is checked until the Relays page is open */
+typedef enum { PR_CHECKING = 0, PR_OK, PR_FAIL, PR_NOT_READY, PR_UNCHECKED } probe_state_t;
 
 typedef struct {
     int nr, nf;
@@ -156,6 +157,7 @@ static uint8_t s_probe[SG_RELAYS_MAX + SG_FILE_SERVERS_MAX];
 static int64_t s_relays_at;
 static uint32_t s_relays_gen, s_wipe_gen;
 static bool s_relays_loading;
+static bool s_probing;                      /* a check is on its way */
 
 typedef struct {
     uint32_t wipe_gen;
@@ -172,6 +174,15 @@ typedef struct {
 } probe_t;
 
 static void probe_next(int idx);
+
+/* Phone 39: over Tor every check builds circuits and connects, up to 20 s
+ * each: only for the one who looks at the relays */
+static bool probes_wanted(void)
+{
+    if (simplego_core_transport_mode() != SG_TRANSPORT_TOR_STRICT) return true;
+    ui_page_t *top = ui_nav_top();
+    return top && top->def == &ui_pg_security_relays;
+}
 
 static void probe_run(void *arg)
 {
@@ -195,10 +206,16 @@ static void probe_done(void *arg)
  * The home relay is not probed: its connection says more. */
 static void probe_next(int idx)
 {
+    s_probing = false;
     while (s_relays && idx < s_relays->nr && s_relays->r[idx].home) idx++;
     if (!s_relays || idx >= s_relays->nr + s_relays->nf) return;
+    if (!probes_wanted()) {
+        for (int i = idx; i < s_relays->nr + s_relays->nf; i++) s_probe[i] = PR_UNCHECKED;
+        return;
+    }
     probe_t *pr = lv_malloc_zeroed(sizeof(*pr));
     if (!pr) return;
+    s_probe[idx] = PR_CHECKING;
     bool file = idx >= s_relays->nr;
     const sg_relay_use_t *r = file ? NULL : &s_relays->r[idx];
     const sg_file_server_t *f = file ? &s_relays->f[idx - s_relays->nr] : NULL;
@@ -210,7 +227,8 @@ static void probe_next(int idx)
     memcpy(pr->key_hash, file ? f->key_hash : r->key_hash, sizeof(pr->key_hash));
     pr->gen = s_relays_gen;
     pr->idx = idx;
-    if (!ui_work_net(probe_run, probe_done, pr)) lv_free(pr);
+    s_probing = ui_work_net(probe_run, probe_done, pr);
+    if (!s_probing) lv_free(pr);
 }
 
 static void load_run(void *arg)
@@ -241,6 +259,13 @@ static void load_done(void *arg)
 /* loads again when the last load is old; cheap to call on every paint */
 static void relays_refresh(void)
 {
+    if (s_relays && !s_relays_loading && !s_probing && probes_wanted()) {
+        for (int i = 0; i < s_relays->nr + s_relays->nf; i++) {
+            if (s_probe[i] != PR_UNCHECKED || (i < s_relays->nr && s_relays->r[i].home)) continue;
+            probe_next(i);              /* the page came: the rest is checked now */
+            break;
+        }
+    }
     if (s_relays_loading || (s_relays && esp_timer_get_time() - s_relays_at < RELAYS_FRESH_US)) return;
     load_t *l = lv_malloc_zeroed(sizeof(*l));
     if (!l) return;
@@ -254,6 +279,7 @@ static void relays_wipe(void)
     s_wipe_gen++;
     s_relays_gen++;
     s_relays_at = 0;
+    s_probing = false;
     if (!s_relays) return;
     sodium_memzero(s_relays, sizeof(*s_relays));
     lv_free(s_relays);
@@ -293,9 +319,13 @@ static void relays_line(char *out, size_t cap, uint32_t *colour)
         snprintf(out, cap, "%s", ui_str(S_SEC_DISCONNECTED));
         return;
     }
-    int ok = 0, down = 0, open = 0, n = s_relays ? s_relays->nr : 0;
-    for (int i = 0; i < n; i++) {
+    int ok = 0, down = 0, open = 0, all = s_relays ? s_relays->nr : 0, n = all;
+    for (int i = 0; i < all; i++) {
         uint32_t dot;
+        if (s_probe[i] == PR_UNCHECKED && !s_relays->r[i].home) {
+            n--;                        /* nothing is known of it, nothing is said */
+            continue;
+        }
         ui_str_t st = relay_state(i, &dot);
         if (dot == C_DOT_GOOD) ok++;
         else if (st == S_SEC_NOT_REACHABLE) down++;

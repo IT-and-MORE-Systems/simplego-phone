@@ -378,7 +378,8 @@ bool ui_work(ui_work_fn_t fn, ui_work_fn_t done, void *arg);
 
 /** The same for a job that waits for the network (a relay check): on a task
  *  of its own, so nothing else waits for it. Its stack lies in PSRAM: fn
- *  writes no flash (no NVS). */
+ *  writes no flash (no NVS). False also from ui_work_quiesce() to the next
+ *  ui_work_start(): a lock ends the network's jobs for good. */
 bool ui_work_net(ui_work_fn_t fn, ui_work_fn_t done, void *arg);
 
 /** How long a relay check waits: DIRECT 4 s, over Tor longer (the first

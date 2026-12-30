@@ -280,6 +280,10 @@ typedef struct {
  * own. Over Tor one relay check can take many seconds, and a Vault page
  * must not wait for a row of them. */
 static QueueHandle_t s_work, s_net;
+/* Phone 39: a lock has begun to end the workers: no new network job. A relay
+ * check's done step asked for the next check, which ran behind the point
+ * where the workers were called idle. */
+static volatile bool s_net_shut;
 
 static void work_task(void *arg)
 {
@@ -298,6 +302,7 @@ static void work_task(void *arg)
 
 void ui_work_start(void)
 {
+    s_net_shut = false;
     if (s_work) return;
     s_work = xQueueCreate(WORK_QUEUE_LEN, sizeof(work_t));
     xTaskCreatePinnedToCore(work_task, "ui_work", WORK_STACK, s_work, 3, NULL, 0);
@@ -328,6 +333,10 @@ static void quiesce(QueueHandle_t q)
 
 void ui_work_quiesce(void)
 {
+    /* The check that runs ends first (its open is cancelled with the core's
+     * other opens), its done step with it; then the network worker has
+     * nothing left and gets nothing new. */
+    s_net_shut = true;
     quiesce(s_net);
     quiesce(s_work);
 }
@@ -399,6 +408,7 @@ bool ui_work(ui_work_fn_t fn, ui_work_fn_t done, void *arg)
 
 bool ui_work_net(ui_work_fn_t fn, ui_work_fn_t done, void *arg)
 {
+    if (s_net_shut) return false;
     if (!s_net) return ui_work(fn, done, arg);
     work_t w = { fn, done, arg };
     return xQueueSend(s_net, &w, 0) == pdTRUE;

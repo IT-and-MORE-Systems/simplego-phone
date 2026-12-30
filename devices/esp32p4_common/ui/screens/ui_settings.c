@@ -105,6 +105,7 @@ typedef struct {
     uint16_t port;
     uint8_t key_hash[32];
     sg_probe_result_t result;
+    bool skipped;
 } probe_t;
 
 uint32_t ui_relay_probe_ms(void)
@@ -112,9 +113,20 @@ uint32_t ui_relay_probe_ms(void)
     return simplego_core_transport_mode() == SG_TRANSPORT_TOR_STRICT ? RELAY_PROBE_TOR_MS : RELAY_PROBE_MS;
 }
 
+/* Phone 39: over Tor a relay is checked only while the page with the relays is
+ * open: every check builds circuits and connects, up to 20 s each */
+static volatile bool s_relays_open;
+
+static bool over_tor(void)
+{
+    return simplego_core_transport_mode() == SG_TRANSPORT_TOR_STRICT;
+}
+
 static void probe_run(void *arg)
 {
     probe_t *pr = arg;
+    pr->skipped = over_tor() && !s_relays_open;     /* the page was left meanwhile */
+    if (pr->skipped) return;
     pr->result = simplego_core_probe_relay(pr->host, pr->port, pr->key_hash, ui_relay_probe_ms());
 }
 
@@ -123,6 +135,12 @@ static void relays_repaint(void);
 static void probe_done(void *arg)
 {
     probe_t *pr = arg;
+    if (pr->skipped) {
+        if (pr->idx >= 0 && pr->idx < RELAY_MAX) s_relay[pr->idx] = RS_UNKNOWN;
+        lv_free(pr);
+        relays_repaint();
+        return;
+    }
     static const relay_state_t st[] = { RS_OK, RS_FAIL, RS_NOT_READY };
     static const char *const txt[] = { "reachable", "not reachable", "not checked, transport not ready" };
     int r = pr->result <= SG_PROBE_NOT_READY ? (int)pr->result : (int)SG_PROBE_UNREACHABLE;
@@ -154,6 +172,7 @@ static relay_state_t relay_state(int i)
 
 static void relays_check(bool force)
 {
+    if (over_tor() && !force) return;
     int64_t now = esp_timer_get_time();
     bool unchecked = false;                 /* a result of "not ready" is not kept */
     for (int i = 0; i < RELAY_MAX; i++) unchecked |= s_relay[i] == RS_NOT_READY;
@@ -186,6 +205,10 @@ bool ui_relay_home_online(void)
 
 static void relays_summary(char *out, size_t cap)
 {
+    if (over_tor()) {
+        snprintf(out, cap, "%s", ui_str(home_online() ? S_RELAYS_HOME_ON : S_RELAYS_HOME_OFF));
+        return;
+    }
     int n = smp_servers_count(), listed = 0, ok = 0, checking = 0, not_ready = 0;
     for (int i = 0; i < n && i < RELAY_MAX; i++) {
         if (!relay_listed(i)) continue;
@@ -1011,6 +1034,7 @@ static void relays_build(ui_page_t *p)
     lv_obj_set_style_pad_hor(note, 4, 0);
     lv_obj_set_style_margin_top(note, 4, 0);
     trusted_servers(col);
+    s_relays_open = true;
     relays_check(true);
     relays_paint(p);
 }
@@ -1020,9 +1044,16 @@ static void relays_tick(ui_page_t *p)
     relays_paint(p);
 }
 
+static void relays_left(ui_page_t *p)
+{
+    (void)p;
+    s_relays_open = false;
+}
+
 const ui_page_def_t ui_pg_set_relays = {
     .name = "relays",
     .build = relays_build,
+    .destroy = relays_left,
     .tick = relays_tick,
     .ctx_size = sizeof(relays_ctx_t),
 };

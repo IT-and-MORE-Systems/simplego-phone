@@ -159,6 +159,7 @@ typedef enum {
     S_RELAY_UNREACHABLE,
     S_RELAY_CHECKING,
     S_RELAY_NOT_CHECKABLE,
+    S_RELAYS_HOME_ON, S_RELAYS_HOME_OFF,    /* Phone 39: over Tor, unchecked until the page is open */
     S_RELAYS_NOT_CHECKABLE,
     S_RELAYS_NOTE,
     S_BRIGHTNESS,

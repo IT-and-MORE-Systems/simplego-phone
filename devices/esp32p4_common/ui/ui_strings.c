@@ -197,6 +197,8 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
     [S_RELAY_UNREACHABLE] = { "Not reachable", "Nicht erreichbar" },
     [S_RELAY_CHECKING]  = { "Checking…", "Wird geprüft…" },
     [S_RELAY_NOT_CHECKABLE] = { "Can't check", "Nicht prüfbar" },
+    [S_RELAYS_HOME_ON] = { "Home relay connected", "Heim-Relay verbunden" },
+    [S_RELAYS_HOME_OFF] = { "Home relay not connected", "Heim-Relay nicht verbunden" },
     [S_RELAYS_NOT_CHECKABLE] = { "Can't check: Tor not ready", "Nicht prüfbar: Tor nicht bereit" },
     [S_RELAYS_NOTE]     = { "Your messages wait on the home relay.\nChoosing relays comes in a later update.",
                             "Deine Nachrichten warten auf dem Haupt-Relay.\nRelays wählen kommt mit einem späteren Update." },
