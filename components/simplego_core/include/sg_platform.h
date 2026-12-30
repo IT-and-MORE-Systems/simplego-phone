@@ -105,7 +105,10 @@ typedef struct {
      *  core raises the calling task to it once the stream is open and sets
      *  it back when the handshake has ended, however it ended; a task that is
      *  higher already stays as it is. Asked for every connection, from the
-     *  connecting task. NULL or 0: no change. */
+     *  connecting task, and at simplego_core_request_stop(): from there until
+     *  the keys are wiped the task of simplego_core_run() has it, too, so
+     *  that a lock does not wait for the transport's computing. NULL or 0:
+     *  no change. */
     int (*handshake_priority)(void);
 } sg_platform_t;
 

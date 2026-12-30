@@ -214,11 +214,36 @@ int simplego_core_init(void)
     return 0;
 }
 
+/* Phone 39: the task that loads and runs the core, and its own priority.
+ * Beside a busy Tor it got no processor time: a lock while Tor unpacked its
+ * directory waited up to 10 s for the app loop to see it, with the keys in
+ * RAM. From the request to stop until the keys are gone it runs above the
+ * transport's own computing (sg_platform_t.handshake_priority). */
+static TaskHandle_t s_run_task;
+static UBaseType_t s_run_prio;
+
+static void run_task_hurry(void)
+{
+    int want = sg_platform_handshake_priority();
+    if (s_run_task && want > (int)s_run_prio && want < configMAX_PRIORITIES)
+        vTaskPrioritySet(s_run_task, (UBaseType_t)want);
+}
+
+static void run_task_note(void)
+{
+    if (!s_run_task) {
+        s_run_prio = uxTaskPriorityGet(NULL);
+        s_run_task = xTaskGetCurrentTaskHandle();
+    }
+    if (smp_tasks_stopping()) run_task_hurry();     /* asked to stop before it was noted */
+}
+
 void simplego_core_request_stop(void)
 {
     /* the loops first, so none starts a new connection; then every
      * stream is shut down, which ends the reads they wait in */
     smp_tasks_request_stop();
+    run_task_hurry();
     sg_xftp_cancel_all();
     sg_core_transport_stop();
 }
@@ -227,6 +252,8 @@ int simplego_core_reset(void)
 {
 #if CONFIG_SG_MEM_TRACK
     int64_t t0 = esp_timer_get_time();
+    TaskHandle_t run = s_run_task;          /* the static state goes below */
+    UBaseType_t run_prio = s_run_prio;
     /* 1. every task of the core ends; on any failure a task may still
      *    hold keys or a lock: the caller restarts */
     smp_tasks_request_stop();
@@ -260,6 +287,8 @@ int simplego_core_reset(void)
     sg_profile_wipe();
     size_t blocks = sg_mem_release_all();
     size_t bytes = sg_mem_state_reset();
+    s_run_task = NULL;
+    if (run) vTaskPrioritySet(run, run_prio);
     /* from here on the core is as after a fresh boot */
     ESP_LOGI(TAG, "reset: %u heap block(s) zeroed and freed, %u bytes of static state reset, %lld ms",
              (unsigned)blocks, (unsigned)bytes, (long long)((esp_timer_get_time() - t0) / 1000));
@@ -271,6 +300,7 @@ int simplego_core_reset(void)
 
 int simplego_core_load(void)
 {
+    run_task_note();
     // Storage Phase 1: NVS only (before display, no SPI conflict)
     smp_storage_init();
     smp_storage_print_info();
@@ -330,6 +360,7 @@ void simplego_core_mount_storage(void)
 
 void simplego_core_run(void)
 {
+    run_task_note();
     s_core_running = true;
     // Bug #30: sntrup761 standalone test removed (saved ~2200ms)
     // PQ KEM verified in Session 46, crypto task validates on every use.

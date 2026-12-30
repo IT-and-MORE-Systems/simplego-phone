@@ -8,6 +8,7 @@
  */
 
 #include "smp_network.h"
+#include "smp_tasks.h"       /* smp_tasks_stopping */
 #include "smp_types.h"
 #include "smp_cmd.h"
 #include "smp_presets.h"
@@ -363,6 +364,7 @@ sg_probe_result_t simplego_core_probe_relay(const char *host, uint16_t port,
 typedef struct {
     UBaseType_t own;            /* the task's own priority before */
     bool raised;
+    UBaseType_t want;
 } hs_prio_t;
 
 static UBaseType_t own_priority(void)
@@ -379,19 +381,25 @@ static UBaseType_t own_priority(void)
 
 static hs_prio_t handshake_prio_raise(void)
 {
-    hs_prio_t p = { 0, false };
+    hs_prio_t p = { 0, false, 0 };
     int want = sg_platform_handshake_priority();
     if (want <= 0 || want >= configMAX_PRIORITIES) return p;
     p.own = own_priority();
     if ((UBaseType_t)want <= p.own) return p;
-    vTaskPrioritySet(NULL, (UBaseType_t)want);
+    p.want = (UBaseType_t)want;
+    vTaskPrioritySet(NULL, p.want);
     p.raised = true;
     return p;
 }
 
 static void handshake_prio_restore(hs_prio_t p)
 {
-    if (p.raised) vTaskPrioritySet(NULL, p.own);
+    if (!p.raised) return;
+    vTaskPrioritySet(NULL, p.own);
+    /* a lock came meanwhile and raised this task for its own end
+     * (simplego_core_request_stop): asked after the line above, so neither
+     * order loses it */
+    if (smp_tasks_stopping()) vTaskPrioritySet(NULL, p.want);
 }
 
 static int relay_handshake(const sg_transport_t *net, sg_stream_t *stream, const char *host,

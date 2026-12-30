@@ -68,6 +68,8 @@ void sg_core_isolation(sg_stream_isolation_t *iso, const uint8_t relay_id[SG_REL
 
 static int s_want;                  /* what the device asks for */
 int sg_platform_handshake_priority(void) { return s_want; }
+static bool s_stopping;             /* the core was asked to stop */
+bool smp_tasks_stopping(void) { return s_stopping; }
 
 typedef enum {
     F_NONE, F_TLS, F_LOCK, F_NO_HELLO, F_SHORT_HELLO, F_BAD_HELLO, F_SESSION, F_IDENTITY, F_VERSION, F_WRITE
@@ -266,6 +268,12 @@ static void test_priority(void)
     connect_to("relay.example", s_key);
     check(s_base == 1, "priority: an inherited one is not kept as its own");
     s_inherited = 0;
+    s_stopping = true;                  /* a lock during the handshake: the task is on its way to wipe the keys */
+    s_base = 1;
+    connect_to("relay.example", s_key);
+    check(s_base == 3, "priority: a lock meanwhile: it stays raised until the core has stopped");
+    s_stopping = false;
+    s_base = 1;
     s_want = 0;
 }
 
