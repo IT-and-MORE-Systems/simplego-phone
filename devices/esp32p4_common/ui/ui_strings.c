@@ -1253,6 +1253,7 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
     [S_PIN_PRESENT] = { "Your present PIN", "Deine jetzige PIN" },
     [S_PIN_NEW] = { "Choose a PIN", "Wähle eine PIN" },
     [S_PIN_NEW_TEXT] = { "4 to 12 digits, then OK", "4 bis 12 Ziffern, dann OK" },
+    [S_PIN_WEAK] = { "Under 6 digits stops nobody who can read out the chip", "Unter 6 Ziffern hält niemanden auf, der den Chip auslesen kann" },
     [S_PIN_AGAIN] = { "Enter it once more", "Noch einmal eingeben" },
     [S_PIN_AGAIN_TEXT] = { "The same PIN, then OK", "Dieselbe PIN, dann OK" },
     [S_PIN_DIFFER] = { "Not the same. Choose it again.", "Nicht dieselbe. Wähle sie neu." },

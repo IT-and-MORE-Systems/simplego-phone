@@ -688,7 +688,7 @@ typedef enum {
     S_PIN_WAIT,
     S_PIN_PRESENT,
     S_PIN_NEW,
-    S_PIN_NEW_TEXT,
+    S_PIN_NEW_TEXT, S_PIN_WEAK,
     S_PIN_AGAIN,
     S_PIN_AGAIN_TEXT,
     S_PIN_DIFFER,

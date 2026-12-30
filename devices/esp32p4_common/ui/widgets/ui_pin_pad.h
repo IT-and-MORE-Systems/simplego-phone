@@ -28,6 +28,9 @@ typedef void (*ui_pin_note_cb_t)(void *user);
 lv_obj_t *ui_pin_pad_lock(lv_obj_t *parent, ui_pin_cb_t cb, ui_pin_note_cb_t back, ui_pin_note_cb_t changed,
                           void *user);
 void ui_pin_pad_ok(lv_obj_t *pad);
+/** changed is called after every key: the number of digits may be another
+ *  one (the page where a PIN is chosen) */
+void ui_pin_pad_on_change(lv_obj_t *pad, ui_pin_note_cb_t changed);
 /** The digits typed; 0 while the pad takes none */
 int ui_pin_pad_count(lv_obj_t *pad);
 /** The line above the dots; warn: in the warning colour */

@@ -195,6 +195,12 @@ static void deleted(lv_event_t *e)
 static lv_style_t s_l_key, s_l_key_p;
 static lv_style_transition_dsc_t s_l_tr, s_l_tr_p;
 
+void ui_pin_pad_on_change(lv_obj_t *pad, ui_pin_note_cb_t changed)
+{
+    pad_t *p = lv_obj_get_user_data(pad);
+    if (p) p->changed = changed;
+}
+
 /* round; under the finger squarer and lighter (60 ms in, 240 ms out) */
 static void lock_styles(void)
 {

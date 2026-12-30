@@ -45,7 +45,10 @@ typedef struct {
     bool busy, waits;
     char chosen[SG_PIN_MAX + 1];
     lv_obj_t *title, *pad;
+    lv_obj_t *weak;                 /* Phone 39: what fewer than PIN_STRONG digits are worth */
 } pin_ctx_t;
+
+#define PIN_STRONG 6
 
 typedef struct {
     op_t op;
@@ -54,6 +57,17 @@ typedef struct {
     char pin[SG_PIN_MAX + 1];
 } job_t;
 
+/* Fewer than six digits protect against the one who holds the Phone and
+ * types, not against the one who reads its chip: said while it is so */
+static void weak_note(void *user)
+{
+    ui_page_t *p = user;
+    pin_ctx_t *c = p->ctx;
+    if (!c->weak) return;
+    bool hide = c->phase != PH_NEW || ui_pin_pad_count(c->pad) >= PIN_STRONG;
+    if (lv_obj_is_hidden(c->weak) != hide) lv_obj_set_hidden(c->weak, hide);
+}
+
 static void texts(ui_page_t *p)
 {
     static const ui_str_t t[] = { S_PIN_PRESENT, S_PIN_NEW, S_PIN_AGAIN };
@@ -61,6 +75,7 @@ static void texts(ui_page_t *p)
     pin_ctx_t *c = p->ctx;
     lv_label_set_text(c->title, ui_str(t[c->phase]));
     ui_pin_pad_text(c->pad, ui_str(x[c->phase]), false);
+    weak_note(p);
 }
 
 static void done(ui_page_t *p, ui_str_t said)
@@ -210,6 +225,10 @@ static void pin_build(ui_page_t *p)
         /* said before: the calculator takes the PIN's place */
         lv_obj_t *w = ui_label_center(p->root, UI_F_SUB, UI_C_WARNING, 20, UI_W - 48, ui_str(S_AI_ENDS_PIN));
         lv_obj_set_pos(w, 24, UI_TOPBAR_H + 82);
+    } else if (p->arg == UI_PIN_SET || p->arg == UI_PIN_CHANGE) {
+        c->weak = ui_label_center(p->root, UI_F_SUB, UI_C_TEXT_SECONDARY, 20, UI_W - 48, ui_str(S_PIN_WEAK));
+        lv_obj_set_pos(c->weak, 24, UI_TOPBAR_H + 82);
+        ui_pin_pad_on_change(c->pad, weak_note);
     }
     texts(p);
 }
