@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: AGPL-3.0
  */
 #include "sg_profile.h"
+#include "sg_cardfile.h"
 #include "sg_filewait.h"
 #include "sg_files.h"
 #include "sg_profile_keys.h"
@@ -1577,33 +1578,29 @@ static clean_t cleanup_files(void)
         heap_caps_free(files);
         return CLEAN_LATER;
     }
-    int removed = 0;
+    int removed = 0, left = 0;
     for (int i = 0; i < n && !s_cleanup_stop; i++) {
         if (own_file(files[i], own, n_own)) continue;
         char path[64];
         snprintf(path, sizeof(path), "%s/%s", SG_PROFILE_DATA_DIR, files[i]);
-        if (!sg_platform_storage_lock(3000)) continue;
-        struct stat st;
-        if (stat(path, &st) == 0 && st.st_size > 0) {
-            FILE *f = fopen(path, "r+b");
-            if (f) {
-                uint8_t junk[512];
-                for (off_t o = 0; o < st.st_size; o += sizeof(junk)) {
-                    randombytes_buf(junk, sizeof(junk));
-                    size_t w = (size_t)(st.st_size - o) < sizeof(junk) ? (size_t)(st.st_size - o) : sizeof(junk);
-                    fwrite(junk, 1, w, f);
-                }
-                fclose(f);
-            }
+        if (!sg_platform_storage_lock(3000)) {
+            left++;
+            continue;
         }
-        if (remove(path) == 0) removed++;
+        /* Phone 39: as every other deletion: the first block (a salt, a nonce,
+         * a stream header) without which the rest cannot be read. The erased
+         * profile's keys are gone already. Overwriting files of hundreds of
+         * megabytes in full held up a lock, which waits for the file at hand */
+        if (sg_cardfile_destroy(path)) removed++;
+        else left++;
         sg_platform_storage_unlock();
         vTaskDelay(1);
     }
     heap_caps_free(own);
     heap_caps_free(files);
     TEST_LOGI("cleanup: %d file(s) of an erased profile removed", removed);
-    return CLEAN_DONE;
+    /* the card did not take one: again later, the erase stays noted */
+    return left ? CLEAN_LATER : CLEAN_DONE;
 }
 
 /* A record that was read whole and does not open with the open profile's
