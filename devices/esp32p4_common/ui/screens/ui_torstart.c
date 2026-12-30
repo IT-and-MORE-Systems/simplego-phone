@@ -146,6 +146,7 @@ static struct {
                                  * Overture's timeline starts (0: not yet) */
     bool go_on;                 /* GO's arrival played */
     uint8_t last_phase;
+    uint8_t last_blocked;       /* its reason while it is BLOCKED */
     step_t q[QMAX];
     int qn;
     step_t cur;
@@ -443,9 +444,15 @@ static step_t step_of(uint8_t ph, uint8_t blocked)
     case SG_TOR_PHASE_DIR_UPDATE: s.h = S_TOR_H_READY; s.e = S_TOR_E_READY; s.phase = SG_TOR_PHASE_READY; break;
     case SG_TOR_PHASE_LINK_LOST: s.h = S_TOR_H_LOST; s.e = S_TOR_E_LOST; break;
     case SG_TOR_PHASE_BLOCKED:
+        /* Phone 39: too few relays agreed on the time. The check at work, no
+         * error: Tor asks again by itself after 60 s */
+        if (blocked == SG_TOR_BLOCKED_CLOCK_UNTRUSTED) {
+            s.h = S_TOR_H_CLOCK_WAIT;
+            s.e = S_TOR_E_CLOCK_WAIT;
+            break;
+        }
         s.h = S_TOR_H_BLOCKED;
-        s.e = blocked == SG_TOR_BLOCKED_CLOCK_UNTRUSTED ? S_TOR_E_BLK_CLOCK
-            : blocked == SG_TOR_BLOCKED_DIR_EXPIRED ? S_TOR_E_BLK_DIR
+        s.e = blocked == SG_TOR_BLOCKED_DIR_EXPIRED ? S_TOR_E_BLK_DIR
             : blocked == SG_TOR_BLOCKED_GUARD_UNREACHABLE ? S_TOR_E_BLK_GUARD
             : blocked == SG_TOR_BLOCKED_NO_NETWORK ? S_TOR_E_BLK_NONET
             : blocked == SG_TOR_BLOCKED_MEMORY ? S_TOR_E_BLK_MEMORY : S_TOR_E_BLK_FAILED;
@@ -468,9 +475,11 @@ static void enqueue(step_t s)
 /* a new phase from Tor */
 static void phase_seen(uint8_t ph, uint8_t blocked)
 {
-    if (ph == s_t.last_phase) return;
+    if (ph != SG_TOR_PHASE_BLOCKED) blocked = SG_TOR_BLOCKED_NONE;
+    if (ph == s_t.last_phase && blocked == s_t.last_blocked) return;
     uint8_t was = s_t.last_phase;
     s_t.last_phase = ph;
+    s_t.last_blocked = blocked;
     s_t.last_step = esp_timer_get_time();
     ESP_LOGI(TAG, "step: %s", p4_tor_phase_name(ph));  // log-ok: a phase name, PUBLIC class
     if (was == SG_TOR_PHASE_CLOCK && ph != SG_TOR_PHASE_BLOCKED && ph != SG_TOR_PHASE_LINK_LOST)
@@ -1060,6 +1069,7 @@ bool ui_torstart_begin(void)
     s_t.locked = true;
     s_t.t0 = esp_timer_get_time();
     s_t.last_phase = 0xFF;
+    s_t.last_blocked = SG_TOR_BLOCKED_NONE;
     s_t.last_sec = -1;
     s_t.last_rem = -2;
     s_t.last_step = s_t.t0;

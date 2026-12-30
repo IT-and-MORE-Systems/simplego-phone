@@ -6,8 +6,8 @@
  * Tor's stop ends its files on the card cleanly and wipes its region, so a
  * restart waits until Tor has really stopped, with "Stopping Tor…" on the
  * screen; then the chip restarts. Without Tor running it restarts at once.
- * Phone 30 (archive 0.161.0): a stop never waits for a save (a cut save
- * leaves the last complete directory), so this takes 1 to 3 s; the limit is
+ * A stop never waits for a save (a cut save leaves the last complete
+ * directory), so this takes 1 to 3 s; the limit is
  * far above that because a restart before the wipe would leave Tor's memory
  * as it was. The lock never waits like this.
  *

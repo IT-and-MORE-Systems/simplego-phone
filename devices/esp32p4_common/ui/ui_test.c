@@ -46,7 +46,7 @@
  *   pagemeasure              Phone 18f: every text of the page on top (and its sheet) against its box
  *   clip                     Phone 18f: whether the clipboard holds a text (its length only)
  *   clip set                 Phone 18f: a test address into the clipboard, as Copy puts one
- *   torsim arm|now [noest|block]   Phone 19d: a simulated Tor start at the next
+ *   torsim arm|now [noest|block|clock]   Phone 19d: a simulated Tor start at the next
  *                            unlock (arm) or now; off; reduced 0|1; pause 0|1;
  *                            restart (Tor again after a Cancel); state
  *   mem                      memory (internal, PSRAM, LVGL)
@@ -1861,6 +1861,7 @@ static p4_torsim_kind_t torsim_kind(const char *s)
 {
     if (s && strstr(s, "noest")) return P4_TORSIM_NOEST;
     if (s && strstr(s, "block")) return P4_TORSIM_BLOCK;
+    if (s && strstr(s, "clock")) return P4_TORSIM_CLOCK;
     return P4_TORSIM_WARM;
 }
 

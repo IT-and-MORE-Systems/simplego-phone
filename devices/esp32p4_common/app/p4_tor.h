@@ -77,14 +77,14 @@ bool p4_tor_stopped(void);
  *  has ended. Unlike p4_tor_stopped() it does not ask Tor itself, so it may
  *  be asked often and from any task. */
 bool p4_tor_stop_over(void);
-/** Phone 30 (archive 0.161.0): a stop never waits for a directory save (the
- *  save is dropped, the last complete directory stays): 0.5 to 2.7 s. After
+/** A stop never waits for a directory save (the save is dropped, the last
+ *  complete directory stays) and, since archive 0.172.0 (Phone 39), for no
+ *  other step of Tor's either, an expired stored directory included. Measured
+ *  by the Native Tor team: at most 2.7 s, so 3 s are planned. After
  *  P4_TOR_STOP_LATE_MS it counts as late (logged; it goes on, and the region
  *  is wiped only when nothing of Tor runs). P4_TOR_STOP_WAIT_MS: how long
  *  Deactivate and Remove of the Tor App wait for it, the wipe (0.2 s)
- *  included; then the sheet with "Try again". The lock never waits. With an
- *  expired stored directory Tor stops only after about 590 s (known,
- *  Native Tor #167), past this wait. */
+ *  included; then the sheet with "Try again". The lock never waits. */
 #define P4_TOR_STOP_LATE_MS 3000u
 #define P4_TOR_STOP_WAIT_MS 15000u
 /** A stop, and wait until Tor has really stopped, at most ms; true:
@@ -152,6 +152,7 @@ typedef enum {
     P4_TORSIM_WARM = 0,     /* a warm start with an estimate */
     P4_TORSIM_NOEST,        /* the same without an estimate */
     P4_TORSIM_BLOCK,        /* stops at "guard unreachable" after 20 s */
+    P4_TORSIM_CLOCK,        /* stops at "clock not confirmed" after 9 s (Tor tries again by itself) */
 } p4_torsim_kind_t;
 
 /** Test console: the next p4_tor_begin() (the next unlock) simulates a

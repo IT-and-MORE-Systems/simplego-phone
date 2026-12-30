@@ -126,9 +126,15 @@ static volatile bool s_offline;     /* addendum 1: cancelled, until a restart */
  * unlock (before simplego_core_load() puts that mode into effect), then
  * from every mode change */
 static volatile bool s_strict;
+/* Phone 39: a start that found the run before it not ended yet (archive
+ * 0.172.0: the start itself waits about 4 s for it and then returns -1). It is
+ * tried again every START_AGAIN_MS until it works; no error, the screen says
+ * that Tor is starting. */
+static volatile bool s_old_run;
+#define START_AGAIN_MS 500
 
 /* ---- what Tor needs before a phase ----
- * Phone 30 (archive 0.161.0): all of Tor lives in its region, so the region
+ * Phone 30 (since archive 0.161.0): all of Tor lives in its region, so the region
  * alone decides (simplego_tor_need, asked in region_need()). The free PSRAM
  * outside it neither serves Tor nor helps it.
  * The figures below are the rule of Phone 19w and 19x for a Tor without a
@@ -212,6 +218,7 @@ static const sim_step_t SIM_WARM[] = {
 #define SIM_N       (sizeof(SIM_WARM) / sizeof(SIM_WARM[0]))
 #define SIM_END_MS  50000
 #define SIM_BLOCK_MS 20000
+#define SIM_CLOCK_MS 9000               /* the clock's check, not confirmed */
 /* a new identity, the times the Tor chat measured on its board (#106) */
 #define SIM_REBUILD_AFTER_US (360LL * 1000)     /* still READY */
 #define SIM_REBUILD_END_US (11400LL * 1000)     /* RECONNECTING until then */
@@ -240,13 +247,14 @@ static void sim_compute(int64_t now)
     }
     sg_tor_status_public_v2_t p = {
         .version = SG_TOR_STATUS_PUBLIC_V2_VERSION, .phase = st->phase, .progress = st->progress,
-        .exit_path = SG_TOR_EXIT_OFF_BUILD, .tor_only = true,
+        .exit_path = SG_TOR_EXIT_ON, .tor_only = true,
     };
     p.tor_ready = st->phase >= SG_TOR_PHASE_RELAY_CONNECT;
     int32_t rem = ms >= SIM_END_MS ? 0 : (int32_t)((SIM_END_MS - ms + 999) / 1000);
-    if (s_sim.kind == P4_TORSIM_BLOCK && ms >= SIM_BLOCK_MS) {
+    if ((s_sim.kind == P4_TORSIM_BLOCK && ms >= SIM_BLOCK_MS) ||
+        (s_sim.kind == P4_TORSIM_CLOCK && ms >= SIM_CLOCK_MS)) {
         p.phase = SG_TOR_PHASE_BLOCKED;
-        p.blocked = SG_TOR_BLOCKED_GUARD_UNREACHABLE;
+        p.blocked = s_sim.kind == P4_TORSIM_CLOCK ? SG_TOR_BLOCKED_CLOCK_UNTRUSTED : SG_TOR_BLOCKED_GUARD_UNREACHABLE;
         p.tor_ready = false;
     }
     /* as the real interface: no estimate while waiting for the network,
@@ -305,7 +313,7 @@ static void sim_start(p4_torsim_kind_t kind)
     }
     s_sim.task = t;
     ESP_LOGI(TAG, "torsim: a %s start begins", kind == P4_TORSIM_WARM ? "warm" : kind == P4_TORSIM_NOEST ?
-             "warm (no estimate)" : "blocked");
+             "warm (no estimate)" : kind == P4_TORSIM_CLOCK ? "clock not confirmed" : "blocked");
 }
 
 static void sim_stop(void)
@@ -394,7 +402,7 @@ bool p4_tor_view(p4_tor_view_t *out)
         out->pub.version = SG_TOR_STATUS_PUBLIC_V2_VERSION;
         out->pub.phase = SG_TOR_PHASE_BLOCKED;
         out->pub.blocked = SG_TOR_BLOCKED_MEMORY;
-        out->pub.exit_path = SG_TOR_EXIT_OFF_BUILD;
+        out->pub.exit_path = SG_TOR_EXIT_ON;
         out->pub.tor_only = true;
         out->pub.eta_s = SG_TOR_ETA_UNKNOWN;
         out->card = s_card_wait;
@@ -543,8 +551,8 @@ static void (*s_stopped_fn)(void);     /* p4_tor_on_stopped */
  * start (it stops Tor first, in internal RAM) take TORCTL_STACK */
 #define TORCTL_START_STACK (8 * 1024)
 /* Phone 30: one cancel waits this long; asked again until it returns 0 (only
- * then Tor's main thread is joined). A stop never waits for a save since
- * archive 0.161.0: 0.5 to 2.7 s (P4_TOR_STOP_LATE_MS) */
+ * then Tor's main thread is joined). At most about 2.7 s since archive
+ * 0.172.0, whatever Tor does at that moment (P4_TOR_STOP_LATE_MS) */
 #define TORCTL_CANCEL_MS P4_TOR_STOP_LATE_MS
 #define TORCTL_POLL_MS 50               /* simplego_tor_stopped() asked again */
 #define TORCTL_WIPE_TRIES 10            /* the wipe again while its check fails, */
@@ -553,11 +561,14 @@ static void (*s_stopped_fn)(void);     /* p4_tor_on_stopped */
 
 typedef enum { CTL_START, CTL_STOP } ctl_op_t;
 static bool ctl(ctl_op_t op);
+static void start_again_later(uint32_t ms);
 
 /* Phone 26 (Sascha 2026-12-20): Tor counts as stopped only when nothing of it
  * runs. Phone 30: Tor's own answer (simplego_tor_stopped: its session, every
  * thread it made, its directory work, every FreeRTOS task with one of its
- * names or a stack in the region) replaces the Phone's count of tasks. */
+ * names or a stack in the region) replaces the Phone's count of tasks. Since
+ * archive 0.172.0 also a call of ours into Tor that has not returned
+ * (SG_TOR_RUN_CALL). Whatever the reason is, the answer is asked again shortly. */
 static volatile int64_t s_lock_stop_us;    /* when a lock began Tor's stop (the wipe's time is measured from it) */
 /* the last stop, for "tor stopstate" (one short line: Tor's own long lines
  * can cut log lines on the console); times after the stop began */
@@ -1067,6 +1078,20 @@ static void ctl_task(void *arg)
             return;
         }
         s_card_wait = false;
+        /* Phone 39: the run before this one first. A short look: the start
+         * would wait for it itself, but this task holds the lock that a stop
+         * waits for */
+        simplego_tor_stopped_t old;
+        if (simplego_tor_stopped(&old) != ESP_OK) {
+            if (!s_old_run)
+                ESP_LOGI(TAG, "Tor's start waits for the run before it (still running 0x%lx)",
+                         (unsigned long)old.running);
+            start_again_later(START_AGAIN_MS);
+            s_start_queued = false;
+            xSemaphoreGive(s_ctl_mu);
+            vTaskDelete(NULL);
+            return;
+        }
         bool cold = !prov_get();
         /* Phone 19w: the memory first (the broker frees what nothing shows);
          * short: BLOCKED, reason MEMORY, and a new try every MEM_RETRY_MS */
@@ -1085,6 +1110,8 @@ static void ctl_task(void *arg)
         if (cold) prov_clean();
         int rc = cold ? simplego_tor_start_cold() : simplego_tor_start();
         s_tor_started = rc == 0;
+        if (rc == 0) s_old_run = false;
+        else start_again_later(MEM_RETRY_MS);
         if (cold && rc == 0) s_prov_check = true;
         ESP_LOGI(TAG, "Tor's start begins (rc %d%s)", rc, cold ? ", first start: an empty Guard state" : "");
         if (s_tor_started) {
@@ -1127,6 +1154,26 @@ static void ctl_task(void *arg)
     }
     if (s_prov_check) prov_confirm();
     vTaskDelete(NULL);
+}
+
+/* Phone 39: one more try of a start that found the old run still there */
+static esp_timer_handle_t s_again;
+
+static void start_again_cb(void *arg)
+{
+    (void)arg;
+    if (s_old_run && !s_tor_started && !s_start_queued && !s_offline && s_strict) ctl(CTL_START);
+}
+
+static void start_again_later(uint32_t ms)
+{
+    if (!s_again) {
+        const esp_timer_create_args_t a = { .callback = start_again_cb, .name = "toragain" };
+        if (esp_timer_create(&a, &s_again) != ESP_OK) return;
+    }
+    s_old_run = true;
+    esp_timer_stop(s_again);
+    esp_timer_start_once(s_again, (uint64_t)ms * 1000);
 }
 
 static bool ctl(ctl_op_t op)
@@ -1913,6 +1960,7 @@ void p4_tor_cancel(void)
     s_offline = true;
     s_rebuild = REBUILD_NONE;
     s_card_wait = false;
+    s_old_run = false;
     s_mem_blocked = false;              /* Phone 19w: no new try while offline */
     mem_retry_arm(false);
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
@@ -1980,6 +2028,7 @@ void p4_tor_end(void)
     s_offline = false;
     s_rebuild = REBUILD_NONE;
     s_card_wait = false;
+    s_old_run = false;
     s_mem_blocked = false;
     mem_retry_arm(false);
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE

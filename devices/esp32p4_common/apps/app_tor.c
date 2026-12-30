@@ -46,7 +46,8 @@ static sg_app_err_t tor_start(void *ctx)
 
 /* Sascha 2026-12-20: Deactivate returns when Tor has really stopped (its
  * start too, if one was on its way), at most P4_TOR_STOP_WAIT_MS (120 s before
- * Phone 30, when a stop waited for a save); then "Tor did not stop" with "Try
+ * Phone 30, when a stop waited for a save; about 3 s are planned since Phone
+ * 39, P4_TOR_STOP_LATE_MS); then "Tor did not stop" with "Try
  * again" */
 static uint32_t s_stop_limit_ms = P4_TOR_STOP_WAIT_MS;
 
@@ -146,7 +147,7 @@ static const sg_app_info_t INFO = {
     .about_key = "S_AT_ABOUT",
     .does = { "S_AT_D1", "S_AT_D2", "S_AT_D3", "S_AT_D4", "S_AT_D5" },
     .news = { "S_AT_N1", "S_AT_N2" },
-    .date = 20261225,
+    .date = 20261230,
     .category_key = "S_AP_C_CONN",
     .scope_key = "S_AP_DEVICE",
     .scope_sub_key = "S_AP_ALL_PROF",

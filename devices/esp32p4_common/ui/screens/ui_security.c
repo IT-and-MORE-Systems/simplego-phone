@@ -96,7 +96,8 @@ static const char *tor_state(const p4_tor_view_t *v, bool *good)
     case SG_TOR_PHASE_LINK_LOST:
         return ui_str(S_SEC_LINK_LOST);
     case SG_TOR_PHASE_BLOCKED:
-        return ui_str(S_SEC_BLOCKED);
+        /* Phone 39: the time not confirmed yet: Tor asks again by itself */
+        return ui_str(v->pub.blocked == SG_TOR_BLOCKED_CLOCK_UNTRUSTED ? S_SEC_WAITING : S_SEC_BLOCKED);
     case SG_TOR_PHASE_OFF:
         return ui_str(S_SEC_OFF);
     default:
@@ -679,7 +680,7 @@ static void text_card(lv_obj_t *col, const char *head, const char *text)
  * ====================================================================*/
 
 enum {
-    R_STATE = 0, R_MODE, R_UPTIME, R_CLOCK, R_GUARDS, R_VANGUARDS, R_LEAKS, R_CIRCUITS, R_ONION, R_DIRECTORY,
+    R_STATE = 0, R_MODE, R_UPTIME, R_CLOCK, R_GUARDS, R_VANGUARDS, R_LEAKS, R_CIRCUITS, R_ONION, R_EXITS, R_DIRECTORY,
     R_MEMORY, R_N
 };
 
@@ -748,6 +749,8 @@ static void tor_paint(ui_page_t *p)
     if (u.onion_streams == 0xFFFF) snprintf(t, sizeof(t), "%s", ui_str(S_SEC_UNKNOWN));
     else snprintf(t, sizeof(t), "%u", (unsigned)u.onion_streams);
     set_text(c->v[R_ONION], t);
+    /* how a relay or file server without an onion address is reached */
+    set_text(c->v[R_EXITS], ui_str(v.pub.exit_path == SG_TOR_EXIT_ON ? S_SEC_EXITS_ON : S_SEC_NOT_REACHABLE));
 
     if (u.dir_age_min < 0 || u.dir_relays == 0xFFFF) {
         snprintf(t, sizeof(t), "%s", ui_str(S_SEC_UNKNOWN));
@@ -808,6 +811,7 @@ static void tor_build(ui_page_t *p)
         card = ui_card(col);
         c->v[R_CIRCUITS] = kv_row(card, ui_str(S_SEC_CIRCUITS), UI_C_TEXT);
         c->v[R_ONION] = kv_row(card, ui_str(S_SEC_ONION), UI_C_TEXT);
+        c->v[R_EXITS] = kv_row(card, ui_str(S_SEC_EXITS), UI_C_TEXT);
         c->v[R_DIRECTORY] = kv_row(card, ui_str(S_SEC_DIRECTORY), UI_C_TEXT);
         c->v[R_MEMORY] = kv_row(card, ui_str(S_SEC_MEMORY), UI_C_TEXT);
     }
