@@ -57,3 +57,8 @@ void sg_platform_transport_mode_changed(sg_transport_mode_t mode)
 {
     if (s_platform && s_platform->transport_mode_changed) s_platform->transport_mode_changed(mode);
 }
+
+int sg_platform_handshake_priority(void)
+{
+    return (s_platform && s_platform->handshake_priority) ? s_platform->handshake_priority() : 0;
+}

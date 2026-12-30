@@ -12,6 +12,7 @@
 #include "smp_cmd.h"
 #include "smp_presets.h"
 #include "sg_transport_core.h"
+#include "core_platform.h"
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -354,6 +355,48 @@ sg_probe_result_t simplego_core_probe_relay(const char *host, uint16_t port,
     return rc == SG_STREAM_NOT_READY ? SG_PROBE_NOT_READY : SG_PROBE_UNREACHABLE;
 }
 
+/* Phone 39: the priority of the connecting task during the handshake.
+ * Beside a busy Tor our half of the TLS handshake took longer than the 60 s
+ * a relay allows (Native Tor #175): Tor's threads run above the task that
+ * connects, on the same core. The device names the priority
+ * (sg_platform_t.handshake_priority). Never lowered here. */
+typedef struct {
+    UBaseType_t own;            /* the task's own priority before */
+    bool raised;
+} hs_prio_t;
+
+static UBaseType_t own_priority(void)
+{
+#if configUSE_TRACE_FACILITY
+    /* not one the task inherited for a moment through a mutex */
+    TaskStatus_t st;
+    vTaskGetInfo(NULL, &st, pdFALSE, eRunning);
+    return st.uxBasePriority;
+#else
+    return uxTaskPriorityGet(NULL);
+#endif
+}
+
+static hs_prio_t handshake_prio_raise(void)
+{
+    hs_prio_t p = { 0, false };
+    int want = sg_platform_handshake_priority();
+    if (want <= 0 || want >= configMAX_PRIORITIES) return p;
+    p.own = own_priority();
+    if ((UBaseType_t)want <= p.own) return p;
+    vTaskPrioritySet(NULL, (UBaseType_t)want);
+    p.raised = true;
+    return p;
+}
+
+static void handshake_prio_restore(hs_prio_t p)
+{
+    if (p.raised) vTaskPrioritySet(NULL, p.own);
+}
+
+static int relay_handshake(const sg_transport_t *net, sg_stream_t *stream, const char *host,
+                           const uint8_t key_hash[32], uint8_t *block, smp_session_t *out);
+
 int smp_server_connect(const char *host, int port, const uint8_t key_hash[32],
                        sg_stream_purpose_t purpose, int peer_slot,
                        uint8_t *block, smp_session_t *out) {
@@ -395,6 +438,26 @@ int smp_server_connect(const char *host, int port, const uint8_t key_hash[32],
         return err;
     }
 
+    /* The open may wait two minutes for a circuit: that wait keeps the
+     * task's own priority. relay_handshake() has one way back to here,
+     * whatever happens in it (a lock shuts the stream down, and it returns). */
+    hs_prio_t prio = handshake_prio_raise();
+#if CONFIG_SIMPLEGO_TEST_TRANSPORT
+    TickType_t t0 = get_tick_ms();
+#endif
+    int err = relay_handshake(net, stream, host, key_hash, block, out);
+#if CONFIG_SIMPLEGO_TEST_TRANSPORT
+    ESP_LOGI(TAG, "HANDSHAKE %lu ms, result %d, priority %u%s", (unsigned long)(get_tick_ms() - t0), err,
+             (unsigned)uxTaskPriorityGet(NULL), prio.raised ? " (raised)" : "");
+#endif
+    handshake_prio_restore(prio);
+    return err;
+}
+
+/* TLS 1.3 and the SMP hellos in an open stream, which this owns from here on */
+static int relay_handshake(const sg_transport_t *net, sg_stream_t *stream, const char *host,
+                           const uint8_t key_hash[32], uint8_t *block, smp_session_t *out)
+{
     smp_tls_reason_t why = SMP_TLS_REASON_NONE;
     int rc = smp_tls_open(net, stream, host, key_hash, SMP_TLS_IO_TIMEOUT_MS,
                           &out->tls, &why);                 // closes the stream on error

@@ -32,7 +32,8 @@
 #                 host of a relay is used (every combination of address,
 #                 list and mode), the second host of our own addresses
 # test_connect    Phone 39: a relay connection from the open to the client hello:
-#                 what a failed open means and when the next try comes
+#                 what a failed open means and when the next try comes, the
+#                 priority raised for the handshake and set back every time
 # test_relay_addr Phone 27c: the home relay address an App gives (valid and
 #                 refused forms) and what setting it does (state by state)
 # test_sub_batch  SUBs of 1 to 256 queues batched into blocks, answers in any

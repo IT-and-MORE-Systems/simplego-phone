@@ -97,6 +97,16 @@ typedef struct {
      *  stops its Tor component and its own direct network paths (SNTP).
      *  NULL: the device has no Tor. */
     void (*transport_mode_changed)(sg_transport_mode_t mode);
+
+    /** The FreeRTOS priority the task that connects to a relay needs at
+     *  least during the TLS and SMP handshake, so that a transport that
+     *  computes on the device (Tor) does not take the processor away from
+     *  it: the relay ends a connection whose handshake takes over 60 s. The
+     *  core raises the calling task to it once the stream is open and sets
+     *  it back when the handshake has ended, however it ended; a task that is
+     *  higher already stays as it is. Asked for every connection, from the
+     *  connecting task. NULL or 0: no change. */
+    int (*handshake_priority)(void);
 } sg_platform_t;
 
 /** Register the device's platform functions. The table is used, not

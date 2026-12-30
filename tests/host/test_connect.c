@@ -4,6 +4,7 @@
  *
  *   results   what a failed open means and when the next try comes; every try
  *             asks the one transport of the mode for the one host
+ *   priority  raised for the handshake only, and back after it whatever happened
  * SPDX-License-Identifier: AGPL-3.0 */
 
 #include <stdio.h>
@@ -64,6 +65,9 @@ void sg_core_isolation(sg_stream_isolation_t *iso, const uint8_t relay_id[SG_REL
 }
 
 /* ---- TLS: a relay's hello, or a failure at a chosen step ---- */
+
+static int s_want;                  /* what the device asks for */
+int sg_platform_handshake_priority(void) { return s_want; }
 
 typedef enum {
     F_NONE, F_TLS, F_LOCK, F_NO_HELLO, F_SHORT_HELLO, F_BAD_HELLO, F_SESSION, F_IDENTITY, F_VERSION, F_WRITE
@@ -210,10 +214,66 @@ static void test_results(void)
         if (strcmp(smp_conn_strerror(e), "unknown error") == 0) check(false, "every result has a text");
 }
 
+static void test_priority(void)
+{
+    static const struct { fail_t f; int rc; const char *what; } T[] = {
+        { F_NONE, SMP_CONN_OK, "success" },
+        { F_TLS, SMP_CONN_ERR_TLS, "the TLS handshake fails" },
+        { F_LOCK, SMP_CONN_ERR_IO, "a lock shuts the stream down" },
+        { F_NO_HELLO, SMP_CONN_ERR_HELLO, "no server hello in time" },
+        { F_SHORT_HELLO, SMP_CONN_ERR_HELLO, "a server hello cut short" },
+        { F_BAD_HELLO, SMP_CONN_ERR_HELLO, "a malformed server hello" },
+        { F_SESSION, SMP_CONN_ERR_SESSION, "another TLS session" },
+        { F_IDENTITY, SMP_CONN_ERR_IDENTITY, "another relay's certificate" },
+        { F_VERSION, SMP_CONN_ERR_VERSION, "no common version" },
+        { F_WRITE, SMP_CONN_ERR_IO, "the client hello is not sent" },
+    };
+    s_open_rc = SG_STREAM_OK;
+    s_want = 3;
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        char name[128];
+        s_failing = T[i].f;
+        s_base = 1;
+        s_tls_closed = 0;
+        s_open_prio = s_tls_prio = s_read_prio = 0;
+        int rc = connect_to("relay.example", s_key);
+        bool ok = rc == T[i].rc && s_open_prio == 1 && s_tls_prio == 3 && (T[i].f == F_TLS || s_read_prio == 3) &&
+                  s_base == 1 && s_tls_closed == (T[i].f == F_TLS ? 0 : 1);
+        snprintf(name, sizeof(name), "priority: the open at its own, the handshake raised, back after: %s", T[i].what);
+        check(ok, name);
+    }
+    s_failing = F_NONE;
+    s_open_rc = SG_STREAM_TIMEOUT;
+    s_base = 1;
+    connect_to("relay.example", s_key);
+    check(s_open_prio == 1 && s_base == 1, "priority: a failed open changes nothing");
+    s_open_rc = SG_STREAM_OK;
+    s_base = 4;
+    connect_to("relay.example", s_key);
+    check(s_tls_prio == 4 && s_base == 4, "priority: a task that is higher is not lowered");
+    s_base = 3;
+    connect_to("relay.example", s_key);
+    check(s_tls_prio == 3 && s_base == 3, "priority: a task that is there already stays");
+    s_want = 0;
+    s_base = 1;
+    connect_to("relay.example", s_key);
+    check(s_tls_prio == 1 && s_base == 1, "priority: nothing asked for (no Tor, DIRECT): unchanged");
+    s_want = 99;
+    connect_to("relay.example", s_key);
+    check(s_tls_prio == 1 && s_base == 1, "priority: a value that is no priority: unchanged");
+    s_want = 3;
+    s_inherited = 2;                    /* another task waits for a mutex of ours */
+    connect_to("relay.example", s_key);
+    check(s_base == 1, "priority: an inherited one is not kept as its own");
+    s_inherited = 0;
+    s_want = 0;
+}
+
 int main(void)
 {
     sg_sha256(CA, sizeof(CA), s_key);
     test_results();
+    test_priority();
     printf("%d ok, %d failed\n", s_ok, s_fail);
     return s_fail ? 1 : 0;
 }
