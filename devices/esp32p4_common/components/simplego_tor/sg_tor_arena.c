@@ -56,6 +56,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "sdkconfig.h"
 #include "esp_attr.h"
@@ -794,6 +795,7 @@ static bool tor_thread(const char *task)
 
 /* #137 (sg_tor_sync.c): is p one of the region's blocks; is the calling task
  * one of Tor's threads (named by sgtor_thread_next) while a region is on. */
+bool sgtor_region_tor_name(const char *name) { return name && tor_thread(name); }   /* #169, sg_tor_reap.c */
 bool sgtor_region_holds(const void *p) { return atomic_load(&R.on) && in_region(p); }
 bool sgtor_region_tor_task(void)
 {
@@ -801,6 +803,28 @@ bool sgtor_region_tor_task(void)
     const char *task = pcTaskGetName(NULL);
     return task && tor_thread(task);
 }
+
+#if CONFIG_FREERTOS_USE_TRACE_FACILITY
+/* #167: the task list for one caller, from the device's own PSRAM heap (never
+ * the region: not through the wrap above, which gives a Tor stack's caps the
+ * region); the caller frees it (__real_heap_caps_free). Before: one static list of 64 for every
+ * caller; with more tasks uxTaskGetSystemState() writes nothing and returns 0,
+ * which read as "no Tor task". NULL: no list (no memory, or tasks were made
+ * faster than the list grew): the caller must not take that for "none". */
+static TaskStatus_t *task_list(UBaseType_t *n)
+{
+    for (int tries = 0; tries < 4; tries++) {
+        UBaseType_t room = uxTaskGetNumberOfTasks() + 8u;
+        TaskStatus_t *t = __real_heap_caps_malloc(room * sizeof *t, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!t) t = __real_heap_caps_malloc(room * sizeof *t, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!t) return NULL;
+        *n = uxTaskGetSystemState(t, room, NULL);
+        if (*n) return t;
+        __real_heap_caps_free(t);
+    }
+    return NULL;
+}
+#endif
 
 /* Stacks: [threads of Tor with the stack in the region, their stack bytes,
  * threads of Tor with the stack outside it, their stack bytes (heap blocks
@@ -810,8 +834,9 @@ void sgtor_region_stacks(int64_t out[5])
 {
     for (int i = 0; i < 5; i++) out[i] = -1;
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY
-    static TaskStatus_t tasks[64];
-    UBaseType_t n = uxTaskGetSystemState(tasks, 64, NULL);
+    UBaseType_t n = 0;
+    TaskStatus_t *tasks = task_list(&n);
+    if (!tasks) return;   /* #167: not known (-1), never 0 */
     for (int i = 0; i < 5; i++) out[i] = 0;
     for (UBaseType_t i = 0; i < n; i++) {
         uint8_t *stack = (uint8_t *)xTaskGetStackStart(tasks[i].xHandle);
@@ -823,6 +848,7 @@ void sgtor_region_stacks(int64_t out[5])
             out[2]++; out[3] += (int64_t)sz;
         }
     }
+    __real_heap_caps_free(tasks);
 #endif
 }
 
@@ -941,29 +967,71 @@ static void region_walk(sgtor_walk_t *w)
     if (large_on()) heap_caps_walk(SGTOR_CAP_LARGE, region_walker, w);
 }
 
-/* Tor's threads that still exist (running, or ended and waiting for the idle
- * task to free their stack); -1 without FreeRTOS trace facility. */
+/* #169 (sg_tor_reap.c): frees Tor's ended threads here and now; the threads
+ * whose stack and control block are not freed yet. None in host tests without it. */
+extern unsigned sgtor_threads_reap(void) __attribute__((weak));
+extern unsigned sgtor_threads_unreaped(void) __attribute__((weak));
+
+/* Tor's threads that still exist (running, or ended with their stack not freed
+ * yet); -1 without FreeRTOS trace facility. #167: 1 if the
+ * tasks cannot be listed: unknown counts as still running. #169: the ended ones
+ * are freed first, and one whose stack is not freed counts although FreeRTOS's
+ * list no longer has it. */
 static int tor_threads_alive(void)
 {
+    if (sgtor_threads_reap) (void)sgtor_threads_reap();
+    int held = sgtor_threads_unreaped ? (int)sgtor_threads_unreaped() : 0;
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY
-    static TaskStatus_t tasks[64];
-    UBaseType_t n = uxTaskGetSystemState(tasks, 64, NULL);
+    UBaseType_t n = 0;
+    TaskStatus_t *tasks = task_list(&n);
+    if (!tasks) return 1;
     int alive = 0;
     for (UBaseType_t i = 0; i < n; i++) {
         if (tor_thread(tasks[i].pcTaskName)) alive++;
-        else if (in_region(xTaskGetStackStart(tasks[i].xHandle))) alive++;   /* a stack in the region: Tor's */
+        else if (in_region(tasks[i].pxStackBase)) alive++;   /* a stack in the region: Tor's */
     }
-    return alive;
+    __real_heap_caps_free(tasks);
+    return alive > held ? alive : held;
 #else
-    return -1;
+    return held ? held : -1;
 #endif
 }
+
+#if CONFIG_SIMPLEGO_TOR_LAB_THREADS_170   /* #170: laboratory only */
+/* #169 (lab rows): what of Tor is in the task list: "name state r" per task
+ * (state: eTaskState, 4 = deleted, its stack waits for the idle task; r: the
+ * stack is in the region); returns the number of them. */
+size_t sgtor_threads_left(char *out, size_t max)
+{
+    size_t left = 0, at = 0;
+    if (max) out[0] = 0;
+#if CONFIG_FREERTOS_USE_TRACE_FACILITY
+    UBaseType_t n = 0;
+    TaskStatus_t *tasks = task_list(&n);
+    if (!tasks) return 0;
+    for (UBaseType_t i = 0; i < n; i++) {
+        bool in = in_region(tasks[i].pxStackBase);
+        if (!in && !tor_thread(tasks[i].pcTaskName)) continue;
+        left++;
+        int w = at < max ? snprintf(out + at, max - at, "%s%s %d%s", at ? "," : "", tasks[i].pcTaskName, (int)tasks[i].eCurrentState, in ? " r" : "") : 0;
+        if (w > 0) at += (size_t)w;
+    }
+    __real_heap_caps_free(tasks);
+#endif
+    return left;
+}
+#endif
 
 /* #156: the Rust side's view (board_smp.rs sgtor_service_stopped, set by
  * sgtor_service_init; none in the C host tests). */
 typedef uint32_t (*sgtor_stopped_probe_t)(uint32_t *out, size_t n);
 static _Atomic(sgtor_stopped_probe_t) s_stopped_probe;
 void sgtor_set_stopped_probe(sgtor_stopped_probe_t f) { atomic_store(&s_stopped_probe, f); }
+/* #167: holds the device's calls into Tor off while the wipe runs (board_smp.rs
+ * wipe_hold); false: one is in flight. */
+typedef bool (*sgtor_wipe_hold_t)(bool on);
+static _Atomic(sgtor_wipe_hold_t) s_wipe_hold;
+void sgtor_set_wipe_hold(sgtor_wipe_hold_t f) { atomic_store(&s_wipe_hold, f); }
 static uint32_t rust_running(uint32_t *out, size_t n)
 {
     sgtor_stopped_probe_t f = atomic_load(&s_stopped_probe);
@@ -986,11 +1054,22 @@ esp_err_t simplego_tor_stopped(simplego_tor_stopped_t *out)
     return bits == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
+static esp_err_t region_wipe_held(simplego_tor_region_wipe_t *out);
 esp_err_t simplego_tor_region_wipe(simplego_tor_region_wipe_t *out)
 {
     if (!out) return ESP_ERR_INVALID_ARG;
     memset(out, 0, sizeof *out);
     if (!atomic_load(&R.on)) return ESP_ERR_INVALID_STATE;
+    /* #167: first the hold, then the looks: nothing can begin after them. */
+    sgtor_wipe_hold_t hold = atomic_load(&s_wipe_hold);
+    if (hold && !hold(true)) return ESP_ERR_INVALID_STATE;
+    esp_err_t rc = region_wipe_held(out);
+    if (hold) (void)hold(false);
+    return rc;
+}
+
+static esp_err_t region_wipe_held(simplego_tor_region_wipe_t *out)
+{
     int alive = tor_threads_alive();
     out->threads_alive = alive < 0 ? 0 : (size_t)alive;
     if (alive > 0) return ESP_ERR_INVALID_STATE;   /* Tor's stop has not returned yet: nothing wiped */
@@ -1057,6 +1136,31 @@ size_t sgtor_region_left_sizes(uint32_t *out, size_t max)
     return l.n;
 }
 
+/* The region's largest free blocks (#175): their sizes, largest first, at most
+ * `max`; returns how many were written. A save asks whether all of its blocks
+ * have a place, which the largest one alone does not say. */
+typedef struct { uint32_t *out; size_t max, n; uintptr_t lo, hi; } sgtor_top_t;
+static bool top_walker(walker_heap_into_t heap, walker_block_info_t b, void *user)
+{
+    sgtor_top_t *t = user;
+    if ((uintptr_t)heap.start < t->lo || (uintptr_t)heap.start >= t->hi || b.used) return true;
+    size_t i = t->n;
+    if (i == t->max) {
+        if (!i || (uint32_t)b.size <= t->out[i - 1]) return true;
+        i--;
+    } else t->n++;
+    for (; i && t->out[i - 1] < (uint32_t)b.size; i--) t->out[i] = t->out[i - 1];
+    t->out[i] = (uint32_t)b.size;
+    return true;
+}
+size_t sgtor_region_free_top(uint32_t *out, size_t max)
+{
+    if (!atomic_load(&R.on) || !out) return 0;
+    sgtor_top_t t = { out, max, 0, R.lo, R.hi };
+    heap_caps_walk(SGTOR_CAP_OWN, top_walker, &t);
+    return t.n;
+}
+
 /* Stack high-water marks of Tor's threads (#131, report only): one entry per
  * task of Tor (registered name, or a stack in the region): its name (cut to
  * FreeRTOS's length), its stack block's bytes, the fewest bytes it ever had
@@ -1074,9 +1178,9 @@ size_t sgtor_region_stack_marks(sgtor_stack_mark_t *out, size_t max)
 {
     size_t k = 0;
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY
-    static TaskStatus_t tasks[64];
-    UBaseType_t n = uxTaskGetSystemState(tasks, 64, NULL);
-    for (UBaseType_t i = 0; i < n && k < max; i++) {
+    UBaseType_t n = 0;
+    TaskStatus_t *tasks = task_list(&n);
+    for (UBaseType_t i = 0; tasks && i < n && k < max; i++) {
         uint8_t *stack = (uint8_t *)xTaskGetStackStart(tasks[i].xHandle);
         bool region = stack && in_region(stack);
         if (!region && !tor_thread(tasks[i].pcTaskName)) continue;
@@ -1087,6 +1191,7 @@ size_t sgtor_region_stack_marks(sgtor_stack_mark_t *out, size_t max)
         m->min_free = (uint32_t)tasks[i].usStackHighWaterMark * (uint32_t)sizeof(StackType_t);
         m->in_region = region ? 1 : 0;
     }
+    __real_heap_caps_free(tasks);
 #else
     (void)out; (void)max;
 #endif
@@ -1599,7 +1704,8 @@ size_t sgtor_leak_groups(sgtor_leak_group_t *out, size_t max, uint32_t *total, u
 #define SGTOR_LABEL_RLOG 16
 /* The lab's view of one activity (mirrored in the desk's lab113.c). */
 typedef struct {
-    uint32_t req, kib, live_n, live_b, peak_b, at_peak_b, refused, refused_max;
+    uint32_t req, kib, live_n, live_b, peak_b, at_peak_b, refused, refused_max, req_max;
+    uint32_t at_peak_n, at_peak_cls[4];   /* #175: blocks at the peak; their bytes in blocks up to 1, 4, 16 KiB and larger */
 } sgtor_label_row_t;
 /* #150: generation tags (lab, Kconfig SIMPLEGO_TOR_GENS_150, with labels):
  * every region block also carries the start that made it (1 for the first
@@ -1620,6 +1726,8 @@ static atomic_uint label_gen;        /* #150: the current start (0 before the fi
 static struct sgtor_labels {
     atomic_uint req[SGTOR_LABELS], kib[SGTOR_LABELS], live_n[SGTOR_LABELS], live_b[SGTOR_LABELS], peak_b[SGTOR_LABELS];
     atomic_uint at_peak_b[SGTOR_LABELS], refused[SGTOR_LABELS], refused_max[SGTOR_LABELS];
+    atomic_uint req_max[SGTOR_LABELS];    /* #175: the largest block made */
+    atomic_uint cls[SGTOR_LABELS][4], at_peak_n[SGTOR_LABELS], at_peak_cls[SGTOR_LABELS][4];
     atomic_uint lost, unknown_free, rlog_n;
     atomic_uint old_free;                 /* #150: frees of blocks of an earlier start (found by their tag) */
     atomic_uint rlog[SGTOR_LABEL_RLOG];   /* refused request: size << 4 | activity */
@@ -1642,6 +1750,7 @@ static void labels_init(void)
     if (LB) memset(LB, 0, sizeof *LB);
 }
 static inline uint32_t label_key(const void *p) { return (uint32_t)(((uintptr_t)p - R.lo) >> 2) + 2u; }
+static inline unsigned label_cls(uint32_t sz) { return sz <= 1024u ? 0 : sz <= 4096u ? 1 : sz <= 16384u ? 2 : 3; }
 static inline uint32_t label_hash(uint32_t k) { return k * 2654435761u; }
 static void label_made(void *p)
 {
@@ -1650,6 +1759,8 @@ static void label_made(void *p)
     uint32_t sz = (uint32_t)heap_caps_get_allocated_size(p);
     atomic_fetch_add_explicit(&LB->req[a], 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&LB->kib[a], (sz + 512u) >> 10, memory_order_relaxed);
+    unsigned most = atomic_load_explicit(&LB->req_max[a], memory_order_relaxed);
+    while (sz > most && !atomic_compare_exchange_weak(&LB->req_max[a], &most, sz)) {}
     uint32_t k = label_key(p), h = label_hash(k);
     for (uint32_t i = 0; i < SGTOR_LABEL_PROBE; i++) {
         atomic_uint *e = &LB->tab[(h + i) & (SGTOR_LABEL_SLOTS - 1u)];
@@ -1660,6 +1771,7 @@ static void label_made(void *p)
                                   (unsigned short)atomic_load_explicit(&label_gen, memory_order_relaxed), memory_order_relaxed);
 #endif
             atomic_fetch_add_explicit(&LB->live_n[a], 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&LB->cls[a][label_cls(sz)], sz, memory_order_relaxed);
             unsigned live = atomic_fetch_add_explicit(&LB->live_b[a], sz, memory_order_relaxed) + sz;
             unsigned m = atomic_load_explicit(&LB->peak_b[a], memory_order_relaxed);
             while (live > m && !atomic_compare_exchange_weak(&LB->peak_b[a], &m, live)) {}
@@ -1689,6 +1801,9 @@ static void label_gone(void *p)
 #endif
             uint32_t sz = (uint32_t)heap_caps_get_allocated_size(p);
             atomic_fetch_sub_explicit(&LB->live_n[a], 1, memory_order_relaxed);
+            atomic_uint *k4 = &LB->cls[a][label_cls(sz)];
+            unsigned had = atomic_load_explicit(k4, memory_order_relaxed);
+            while (!atomic_compare_exchange_weak(k4, &had, had > sz ? had - sz : 0)) {}
             unsigned b = atomic_load_explicit(&LB->live_b[a], memory_order_relaxed);
             while (!atomic_compare_exchange_weak(&LB->live_b[a], &b, b > sz ? b - sz : 0)) {}
             return;
@@ -1710,7 +1825,11 @@ static void label_refused(size_t bytes)
 static void label_peak(void)
 {
     if (!LB) return;
-    for (int a = 0; a < SGTOR_LABELS; a++) atomic_store_explicit(&LB->at_peak_b[a], atomic_load_explicit(&LB->live_b[a], memory_order_relaxed), memory_order_relaxed);
+    for (int a = 0; a < SGTOR_LABELS; a++) {
+        atomic_store_explicit(&LB->at_peak_b[a], atomic_load_explicit(&LB->live_b[a], memory_order_relaxed), memory_order_relaxed);
+        atomic_store_explicit(&LB->at_peak_n[a], atomic_load_explicit(&LB->live_n[a], memory_order_relaxed), memory_order_relaxed);
+        for (int c = 0; c < 4; c++) atomic_store_explicit(&LB->at_peak_cls[a][c], atomic_load_explicit(&LB->cls[a][c], memory_order_relaxed), memory_order_relaxed);
+    }
 }
 static void labels_begin(void)
 {
@@ -1747,6 +1866,9 @@ int sgtor_label_row(unsigned a, sgtor_label_row_t *out)
     out->at_peak_b = atomic_load(&LB->at_peak_b[a]);
     out->refused = atomic_load(&LB->refused[a]);
     out->refused_max = atomic_load(&LB->refused_max[a]);
+    out->req_max = atomic_load(&LB->req_max[a]);
+    out->at_peak_n = atomic_load(&LB->at_peak_n[a]);
+    for (int c = 0; c < 4; c++) out->at_peak_cls[c] = atomic_load(&LB->at_peak_cls[a][c]);
     return 1;
 #else
     (void)a; (void)out;

@@ -5,7 +5,7 @@
 # defaults. A board whose normal partition table is too small for Phone plus
 # Tor adds its own devices/esp32p4_<board>/sdkconfig.defaults.devtor (this
 # file then goes before it); the others name this file after their own.
-# Phone 19t: the Tor component (components/simplego_tor, archive 0.161.0 since Phone 30;
+# Phone 19t: the Tor component (components/simplego_tor, archive 0.175.0 since Phone 39;
 # the root CMakeLists.txt adds it when this file is in the defaults). Its
 # profile (profiles/phone.defaults) merged with the Phone's own settings as
 # Sascha decided on 2026-12-14; the Phone's values stay where they differ:

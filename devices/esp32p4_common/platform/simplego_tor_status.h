@@ -1,5 +1,5 @@
-/* Phone 19d, v2 since Phone 19g, updated in Phone 19z5: a copy of the Native Tor chat's
- * status interface, from arti-esp32p4 at c8b0c96d (archive 0.161.0,
+/* Phone 19d, v2 since Phone 19g, updated in Phone 39: a copy of the Native Tor chat's
+ * status interface, from arti-esp32p4 at 44d172da (archive 0.175.0,
  * components/simplego_tor/include/simplego_tor_status.h), unchanged below this comment.
  * Builds without the Tor component need it (the component's own header
  * is the same file); keep both in step. */
@@ -95,10 +95,10 @@ typedef enum {
 } sg_tor_blocked_t;
 
 typedef enum {
-    SG_TOR_EXIT_ON = 0,        /* exits allowed (within the lab budget) */
+    SG_TOR_EXIT_ON = 0,        /* exits allowed (the default since #172) */
     SG_TOR_EXIT_OFF_BUILD,     /* off by the image (onion only) */
-    SG_TOR_EXIT_OFF_STALL,     /* switched off after exit handshakes stalled */
-    SG_TOR_EXIT_OFF_ASKED,     /* switched off on request */
+    SG_TOR_EXIT_OFF_STALL,     /* not used since #172 (was: off after exit handshakes stalled) */
+    SG_TOR_EXIT_OFF_ASKED,     /* switched off on request (simplego_tor_set_exits) */
 } sg_tor_exit_t;
 
 typedef enum {
