@@ -276,6 +276,9 @@ const char *smp_conn_strerror(int err) {
     case SMP_CONN_ERR_NOT_READY:  return "transport not ready";
     case SMP_CONN_ERR_CANCELLED:  return "open cancelled by a transport mode change";
     case SMP_CONN_ERR_UNREACHABLE: return "relay not reachable with this transport";
+    case SMP_CONN_ERR_NAME:       return "the relay's name does not exist";
+    case SMP_CONN_ERR_REFUSED:    return "connection refused";
+    case SMP_CONN_ERR_TIMEOUT:    return "no connection in time";
     }
     return "unknown error";
 }
@@ -288,8 +291,13 @@ const char *smp_conn_ui_text(int err) {
     case SMP_CONN_ERR_TLS:
     case SMP_CONN_ERR_SESSION:
     case SMP_CONN_ERR_IDENTITY:   return "Relay not authenticated";
-    case SMP_CONN_ERR_TCP:
-    case SMP_CONN_ERR_UNREACHABLE: return "Relay unreachable";
+    case SMP_CONN_ERR_UNREACHABLE:
+        if (smp_onion_allowed()) return "Relay not reachable over Tor";
+        return "Relay unreachable";
+    case SMP_CONN_ERR_NAME:       return "Relay name not found";
+    case SMP_CONN_ERR_REFUSED:    return "Relay refuses the connection";
+    case SMP_CONN_ERR_TIMEOUT:
+    case SMP_CONN_ERR_TCP:        return "Relay unreachable";
     case SMP_CONN_ERR_NOT_READY:  return "Tor not ready";
     case SMP_CONN_ERR_CANCELLED:  return "Connection cancelled";
     }
@@ -302,8 +310,17 @@ void smp_server_disconnect(smp_session_t *s) {
     sodium_memzero(s, sizeof(*s));
 }
 
-/* A stream result of open() as a connection result. The name could not be
- * resolved, the relay refused or did not answer: "TCP" as before. */
+uint32_t smp_conn_retry_ms(uint32_t prev_ms, int err, bool tor_strict)
+{
+    uint32_t next = smp_retry_next_ms(prev_ms, err == SMP_CONN_ERR_VERSION);
+    uint32_t least = 0;
+    if (tor_strict && err == SMP_CONN_ERR_NAME) least = SMP_RETRY_TOR_NAME_MS;
+    if (tor_strict && err == SMP_CONN_ERR_UNREACHABLE) least = SMP_RETRY_TOR_ROUTE_MS;
+    return next < least ? least : next;
+}
+
+/* A stream result of open() as a connection result. "TCP": the connection
+ * failed or broke, over Tor also a failure the exit reported. */
 static int conn_result_of(int stream_rc)
 {
     switch (stream_rc) {
@@ -311,6 +328,9 @@ static int conn_result_of(int stream_rc)
     case SG_STREAM_CANCELLED:       return SMP_CONN_ERR_CANCELLED;
     case SG_STREAM_ERR_UNREACHABLE: return SMP_CONN_ERR_UNREACHABLE;
     case SG_STREAM_ERR_ARG:         return SMP_CONN_ERR_ARG;
+    case SG_STREAM_ERR_RESOLVE:     return SMP_CONN_ERR_NAME;
+    case SG_STREAM_ERR_REFUSED:     return SMP_CONN_ERR_REFUSED;
+    case SG_STREAM_TIMEOUT:         return SMP_CONN_ERR_TIMEOUT;
     default:                        return SMP_CONN_ERR_TCP;
     }
 }
@@ -370,7 +390,7 @@ int smp_server_connect(const char *host, int port, const uint8_t key_hash[32],
         if (err == SMP_CONN_ERR_NOT_READY || err == SMP_CONN_ERR_CANCELLED) {
             ESP_LOGW(TAG, "Relay: %s", smp_conn_strerror(err));
         } else {
-            ESP_LOGE(TAG, "Relay: connect failed (transport %d)", orc);
+            ESP_LOGE(TAG, "Relay: %s (transport %d)", smp_conn_strerror(err), orc);
         }
         return err;
     }

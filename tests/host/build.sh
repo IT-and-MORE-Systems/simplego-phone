@@ -31,6 +31,8 @@
 # test_relay_host Phone 34: the preset relays and their onion hosts, which
 #                 host of a relay is used (every combination of address,
 #                 list and mode), the second host of our own addresses
+# test_connect    Phone 39: a relay connection from the open to the client hello:
+#                 what a failed open means and when the next try comes
 # test_relay_addr Phone 27c: the home relay address an App gives (valid and
 #                 refused forms) and what setting it does (state by state)
 # test_sub_batch  SUBs of 1 to 256 queues batched into blocks, answers in any
@@ -142,6 +144,10 @@ gcc -O1 -w -DNOMINMAX -DWIN32_LEAN_AND_MEAN -DWOLFSSL_USER_SETTINGS \
 gcc -O1 -Wall -Wextra -I "$R/components/simplego_core/include" -I "$R/components/simplego_core/private_include" "$R/components/simplego_core/protocol/smp_cmd.c"     "$HERE/test_smp_cmd.c" -o "$OUT/test_smp_cmd"
 gcc -O1 -Wall -Wextra -I "$R/components/simplego_core/include" -I "$R/components/simplego_core/private_include" "$R/components/simplego_core/protocol/smp_presets.c" \
     "$R/components/simplego_core/protocol/smp_cmd.c" -idirafter "$HERE/stub" "$HERE/test_relay_host.c" -o "$OUT/test_relay_host"
+# Phone 39: net/smp_network.c with a stand-in transport, TLS and task
+gcc -O1 -Wall -Wextra -I "$HERE/stub_connect" -I "$R/components/simplego_core/include" -I "$R/components/simplego_core/private_include" \
+    -idirafter "$HERE/stub" "$HERE/test_connect.c" "$R/components/simplego_core/protocol/smp_cmd.c" \
+    "$R/components/simplego_core/protocol/smp_presets.c" -o "$OUT/test_connect"
 
 # Phone 19j: the message format (components/sg_markdown)
 gcc -O1 -Wall -Wextra -I "$R/components/sg_markdown/include" \
@@ -493,4 +499,4 @@ gcc -O1 -Wall -Wextra $XFTP_INC $XFTP_SRC "$HERE/xftp_lab.c" $XFTP_TLS "$OUT/zst
     "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" "$OUT/libwolf_host.a" -DXFTP_LAB_IMAGE -I "$IMG/include" $IMG_OBJ \
     -D__USE_MINGW_ANSI_STDIO=1 -o "$OUT/xftp_lab" -lws2_32 -lcrypt32 -ladvapi32 -pthread
 
-echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_typed $OUT/test_nvs_foreign $OUT/test_nvs_cut $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
+echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_typed $OUT/test_nvs_foreign $OUT/test_nvs_cut $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_connect $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"

@@ -2626,8 +2626,8 @@ static void app_process_deferred_work(void)
 
     /* Session 48: Auto-reconnect with exponential backoff */
     if (s_owner && (xEventGroupGetBits(s_owner) & OWN_TO_APP)) {
-        /* Pause between attempts: 5 s doubling to 5 min (smp_retry_next_ms);
-         * a version refusal waits 5 min at once. The loop keeps running
+        /* Pause between attempts: 5 s doubling to 5 min, longer at once for
+         * some results (smp_conn_retry_ms). The loop keeps running
          * (keyboard, UI) while waiting; the screen shows the countdown.
          * A transport that is not ready is no failed attempt: no back-off. */
         static uint32_t backoff_ms = 0;
@@ -2676,7 +2676,7 @@ static void app_process_deferred_work(void)
             relay_wait_for_transport();
             next_try_us = esp_timer_get_time() + NOT_READY_RETRY_US;
         } else {
-            backoff_ms = smp_retry_next_ms(backoff_ms, rc == SMP_CONN_ERR_VERSION);
+            backoff_ms = smp_conn_retry_ms(backoff_ms, rc, smp_onion_allowed());
             next_try_us = esp_timer_get_time() + (int64_t)backoff_ms * 1000;
             smp_relay_set_state(SMP_RELAY_WAITING, backoff_ms);
             char msg[64];

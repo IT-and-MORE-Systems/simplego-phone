@@ -80,7 +80,11 @@ typedef enum {
     SMP_CONN_ERR_IO        = -9,
     SMP_CONN_ERR_NOT_READY = -10,  /* transport not ready (TOR_STRICT: Tor not ready or none) */
     SMP_CONN_ERR_CANCELLED = -11,  /* open cancelled by a transport mode change */
-    SMP_CONN_ERR_UNREACHABLE = -12, /* the transport cannot reach this host (onion on direct) */
+    SMP_CONN_ERR_UNREACHABLE = -12, /* the transport cannot reach this host (onion on direct,
+                                     * over Tor: no exit to it, onion service not found) */
+    SMP_CONN_ERR_NAME      = -13,  /* the relay's name does not exist */
+    SMP_CONN_ERR_REFUSED   = -14,  /* the relay (or over Tor every exit asked) refused */
+    SMP_CONN_ERR_TIMEOUT   = -15,  /* our own time for the open ran out */
 } smp_conn_result_t;
 
 typedef struct {
@@ -113,6 +117,28 @@ int smp_server_connect(const char *host, int port, const uint8_t key_hash[32],
 
 /* Close the TLS connection and clear the session. NULL-safe. */
 void smp_server_disconnect(smp_session_t *s);
+
+/**
+ * The pause before the next try after a failed connection, from its result.
+ * prev_ms: the pause before (0 for the first failure). Every next try goes
+ * through smp_server_connect() again, so through the transport of the mode:
+ * no result ever leads to another transport or to the public name of a relay
+ * whose onion host is known.
+ *   a version refused          5 min at once
+ *   over Tor, no such name     at least 60 s: an exit's answer, the next try
+ *                              asks other exits
+ *   over Tor, not reachable    at least 30 s: no exit fits now, or the onion
+ *                              service has no descriptor; Tor needs a newer
+ *                              directory or new circuits first
+ *   everything else            5 s, doubling to 5 min (smp_retry_next_ms):
+ *                              refused, a network failure, our time ran out;
+ *                              without Tor also the two above
+ * SMP_CONN_ERR_NOT_READY and _CANCELLED are no failed attempts: the caller
+ * does not ask here.
+ */
+#define SMP_RETRY_TOR_NAME_MS   60000u
+#define SMP_RETRY_TOR_ROUTE_MS  30000u
+uint32_t smp_conn_retry_ms(uint32_t prev_ms, int err, bool tor_strict);
 
 /* Short text for logs. */
 const char *smp_conn_strerror(int err);
