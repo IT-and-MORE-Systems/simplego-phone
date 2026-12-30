@@ -1459,6 +1459,66 @@ static bool st_save(const uint8_t *b, size_t len)
 }
 static const xftp_policy_store_t STORE = { st_load, st_save };
 
+/* Phone 39: by which host a file server is reached */
+static void test_hosts(void)
+{
+    static const char KNOWN[] = "xftp://da1aH3nOT-9G8lV7bWamhxpDYdJ1xmW7j3JpGaDR5Ug=@";
+    static const char ONION[] = "blisztokwh6alt5oem45f2eksm2xdowxszmhjesntcyolmhutoon7sid.onion";
+    static const char OTHER[] = "xftp://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=@";
+    static const struct { const char *key, *hosts, *tor, *direct, *what; } T[] = {
+        { KNOWN, "xftp1.simplex.im", ONION, "xftp1.simplex.im", "a preset named by its public host only" },
+        { KNOWN, "xftp1.simplex.im,blisztokwh6alt5oem45f2eksm2xdowxszmhjesntcyolmhutoon7sid.onion", ONION, "xftp1.simplex.im", "a preset with both hosts" },
+        { KNOWN, "other.example:5443", ONION, "other.example", "a preset's key under another name and port" },
+        { KNOWN, "xftp1.simplex.im,own.onion", "own.onion", "xftp1.simplex.im", "the address names an onion host itself: that one counts" },
+        { KNOWN, "own.onion", "own.onion", NULL, "an onion host only" },
+        { KNOWN, "own.ONION,xftp1.simplex.im", "own.ONION", "xftp1.simplex.im", "an onion host in capitals" },
+        { OTHER, "files.example", "files.example", "files.example", "an unknown server: its public host, over Tor through an exit" },
+        { OTHER, "files.example,own.onion", "own.onion", "files.example", "an unknown server with an onion host" },
+    };
+    xftp_policy_set_own("");
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        char a[300], h[XFTP_HOSTS_MAX], name[200];
+        xftp_server_t s;
+        snprintf(a, sizeof(a), "%s%s", T[i].key, T[i].hosts);
+        bool ok = xftp_server_parse(a, strlen(a), &s) == XFTP_D_OK;
+        /* asked again and again: the choice does not depend on what failed before */
+        for (int k = 0; ok && k < 3; k++) {
+            ok = xftp_connect_host(&s, true, h, sizeof(h)) == 0 && strcmp(h, T[i].tor) == 0;
+            int r = xftp_connect_host(&s, false, h, sizeof(h));
+            ok = ok && (T[i].direct ? r == 0 && strcmp(h, T[i].direct) == 0 : r != 0);
+        }
+        snprintf(name, sizeof(name), "file server host: %s", T[i].what);
+        CHECK(ok, name);
+    }
+    /* every preset by its public name: over Tor its onion host, direct never one */
+    xftp_server_t up[16];
+    char h[XFTP_HOSTS_MAX], small[20];
+    bool all = true;
+    xftp_policy_set_operators(XFTP_OP_SIMPLEX | XFTP_OP_FLUX);
+    int n = xftp_policy_upload_servers(up, 16);
+    for (int i = 0; i < n; i++) {
+        char onion[XFTP_HOSTS_MAX];
+        char *c = strchr(up[i].hosts, ',');
+        if (!c) { all = false; continue; }
+        snprintf(onion, sizeof(onion), "%s", c + 1);
+        *c = '\0';
+        if (xftp_connect_host(&up[i], true, h, sizeof(h)) != 0 || strcmp(h, onion) != 0 || !xftp_host_is_onion(h, strlen(h)) ||
+            xftp_connect_host(&up[i], false, h, sizeof(h)) != 0 || strcmp(h, up[i].hosts) != 0)
+            all = false;
+        /* no room for the onion host: no connection, not the public name */
+        if (strlen(up[i].hosts) < sizeof(small) && xftp_connect_host(&up[i], true, small, sizeof(small)) == 0) all = false;
+    }
+    CHECK(n == 12 && all, "file server host: all 12 presets by their onion host over Tor");
+    xftp_policy_set_own("xftp://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=@files.example,mine.onion");
+    xftp_server_t s;
+    char a[300];
+    snprintf(a, sizeof(a), "%sfiles.example", OTHER);
+    CHECK(xftp_server_parse(a, strlen(a), &s) == XFTP_D_OK && xftp_connect_host(&s, true, h, sizeof(h)) == 0 &&
+          strcmp(h, "mine.onion") == 0, "file server host: our own server by its onion host");
+    xftp_policy_set_own(NULL);
+    xftp_policy_set_operators(-1);
+}
+
 static void test_policy(void)
 {
     xftp_policy_set_store(&STORE);
@@ -1658,6 +1718,7 @@ int main(void)
     test_descr();
     test_chat_rx();
     test_policy();
+    test_hosts();
     test_upload_units();
     CHECK(s_blocks == 0, "every XFTP block freed");
     printf("%s\n", g_fail ? "FAIL" : "PASS");

@@ -1,6 +1,7 @@
 /**
  * SimpleGo - xftp_policy.c
- * Which XFTP servers files may come from without asking (sg_xftp.h)
+ * Which XFTP servers files may come from without asking (sg_xftp.h), and by
+ * which host a file server is reached (Phone 39, xftp_connect_host)
  *
  * Allowed without a question: every server in Tor mode (the apps do not
  * ask then either, chat Library/Internal.hs 859-866), the device's own
@@ -37,8 +38,10 @@
 #define CONFIG_SIMPLEGO_XFTP_OWN_SERVERS ""
 #endif
 
-/* simplexmq src/Simplex/FileTransfer/Client/Presets.hs (76c2bd11) and
- * simplex-chat src/Simplex/Chat/Operators/Presets.hs (v7.1.5) */
+/* The file servers of simplex-chat v7.1.10 (3d1abbbb), each with its onion
+ * host: src/Simplex/Chat/Operators/Presets.hs (Flux) and, of the simplexmq it
+ * is built with (30d3edf0), src/Simplex/FileTransfer/Client/Presets.hs
+ * (SimpleX Chat). tools/check_file_servers.py compares them with this list. */
 typedef struct { uint8_t op; const char *addr; } preset_t;
 static const preset_t PRESETS[] = {
     { XFTP_OP_SIMPLEX, "xftp://da1aH3nOT-9G8lV7bWamhxpDYdJ1xmW7j3JpGaDR5Ug=@xftp1.simplex.im,blisztokwh6alt5oem45f2eksm2xdowxszmhjesntcyolmhutoon7sid.onion" },
@@ -152,6 +155,48 @@ bool xftp_policy_known(const xftp_server_t *srv)
             return true;
     }
     return false;
+}
+
+/* the first onion host of k, if it is the server with this key hash */
+static bool onion_of(const xftp_server_t *k, const uint8_t key_hash[32], char *out, size_t cap)
+{
+    char h[XFTP_HOSTS_MAX];
+    if (sodium_memcmp(k->key_hash, key_hash, 32) != 0 || xftp_server_host(k, true, h, sizeof(h)) != 0) return false;
+    size_t n = strlen(h);
+    if (!xftp_host_is_onion(h, n) || n >= cap) return false;
+    memcpy(out, h, n + 1);
+    return true;
+}
+
+bool xftp_known_onion(const uint8_t key_hash[32], char *out, size_t cap)
+{
+    xftp_server_t k;
+    if (!key_hash || !out || !cap) return false;
+    out[0] = '\0';
+    const char *p = s_own_override ? s_own_override : CONFIG_SIMPLEGO_XFTP_OWN_SERVERS;
+    while (*p) {
+        while (*p == ' ') p++;
+        size_t n = strcspn(p, " ");
+        if (n && xftp_server_parse(p, n, &k) == XFTP_D_OK && onion_of(&k, key_hash, out, cap)) return true;
+        p += n;
+    }
+    for (size_t i = 0; i < sizeof(PRESETS) / sizeof(PRESETS[0]); i++) {
+        if (xftp_server_parse(PRESETS[i].addr, strlen(PRESETS[i].addr), &k) == XFTP_D_OK &&
+            onion_of(&k, key_hash, out, cap))
+            return true;
+    }
+    return false;
+}
+
+int xftp_connect_host(const xftp_server_t *srv, bool tor, char *out, size_t cap)
+{
+    int r = xftp_server_host(srv, tor, out, cap);
+    if (r != 0 || !tor || xftp_host_is_onion(out, strlen(out))) return r;
+    char known[XFTP_HOSTS_MAX];
+    if (!xftp_known_onion(srv->key_hash, known, sizeof(known))) return 0;   /* through an exit */
+    if (strlen(known) >= cap) return -1;        /* never its public name */
+    memcpy(out, known, strlen(known) + 1);
+    return 0;
 }
 
 int xftp_policy_ops_used(void)
@@ -372,7 +417,7 @@ int xftp_policy_approval_kind(int i)
     const char *h = s_host[i];
     if (ends_with(h, ".simplex.im")) return 1;
     if (ends_with(h, ".simplexonflux.com")) return 2;
-    if (ends_with(h, ".onion")) return 3;
+    if (xftp_host_is_onion(h, strlen(h))) return 3;
     bool ip = true;
     for (const char *c = h; *c; c++) ip &= (*c >= '0' && *c <= '9') || *c == '.' || *c == ':' || *c == '[' || *c == ']';
     return ip ? 4 : 5;

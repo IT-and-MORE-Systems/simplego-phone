@@ -64,7 +64,7 @@ static void split_hosts(const char *hosts, char *clear, char *onion, size_t cap)
     clear[0] = onion[0] = '\0';
     for (const char *p = hosts; *p;) {
         size_t n = strcspn(p, ",");
-        bool is_onion = n > 6 && memcmp(p + n - 6, ".onion", 6) == 0;
+        bool is_onion = xftp_host_is_onion(p, n);
         char *out = is_onion ? onion : clear;
         if (!out[0] && n < cap) {
             memcpy(out, p, n);
@@ -119,6 +119,8 @@ int sg_file_servers_used(sg_file_server_t *out, int cap)
         memset(o, 0, sizeof(*o));
         memcpy(o->host, r->host, sizeof(o->host) - 1);
         memcpy(o->onion_host, r->onion_host, sizeof(o->onion_host) - 1);
+        /* the host a connection over Tor uses (xftp_connect_host) */
+        if (!o->onion_host[0]) xftp_known_onion(r->key_hash, o->onion_host, sizeof(o->onion_host));
         o->port = r->port;
         memcpy(o->key_hash, r->key_hash, sizeof(o->key_hash));
         o->received = r->received;

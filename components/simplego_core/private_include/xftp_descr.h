@@ -106,9 +106,13 @@ void xftp_descr_free(xftp_descr_t *d);
 /* An XFTP server address xftp://keyhash@host[,host...][:port]. */
 int xftp_server_parse(const char *s, size_t len, xftp_server_t *out);
 
-/* The host to connect to: in Tor mode the first onion host (else the first
- * host), otherwise the first host that is not an onion. Returns 0, or -1
- * if there is none for the mode. */
+/* ".onion" at the end of a host of n bytes, in any case */
+bool xftp_host_is_onion(const char *h, size_t n);
+
+/* The address' own host for the mode: in Tor mode the first onion host (else
+ * the first host), otherwise the first host that is not an onion. Returns 0,
+ * or -1 if there is none for the mode. A connection asks xftp_connect_host()
+ * (xftp_policy.h), which knows the onion hosts of the presets too. */
 int xftp_server_host(const xftp_server_t *srv, bool tor, char *out, size_t cap);
 
 /* "64kb", "1mb", "320kb", "3500": a size; false if malformed or > max. */

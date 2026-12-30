@@ -117,9 +117,16 @@ int xftp_server_parse(const char *s, size_t len, xftp_server_t *out)
     return XFTP_D_OK;
 }
 
-static bool is_onion(const char *h, size_t n)
+bool xftp_host_is_onion(const char *h, size_t n)
 {
-    return n > 6 && memcmp(h + n - 6, ".onion", 6) == 0;
+    static const char tail[] = ".onion";
+    if (n <= 6) return false;
+    for (int i = 0; i < 6; i++) {
+        char c = h[n - 6 + (size_t)i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 'a' - 'A');    /* names have no case */
+        if (c != tail[i]) return false;
+    }
+    return true;
 }
 
 int xftp_server_host(const xftp_server_t *srv, bool tor, char *out, size_t cap)
@@ -132,7 +139,7 @@ int xftp_server_host(const xftp_server_t *srv, bool tor, char *out, size_t cap)
     while (*p) {
         const char *e = strchr(p, ',');
         size_t n = e ? (size_t)(e - p) : strlen(p);
-        bool onion = is_onion(p, n);
+        bool onion = xftp_host_is_onion(p, n);
         if (!first && (tor || !onion)) { first = p; first_len = n; }
         if (tor && onion) { first = p; first_len = n; break; }
         p += n + (e ? 1 : 0);

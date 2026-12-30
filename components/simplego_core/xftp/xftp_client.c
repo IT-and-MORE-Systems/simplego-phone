@@ -224,7 +224,7 @@ static int conn_open(xconn_t *c, const xftp_server_t *srv, int si, const xftp_ge
                      cancel_ctx_t *cc, uint8_t *block, sg_xftp_stats_t *st)
 {
     char host[XFTP_HOSTS_MAX];
-    if (xftp_server_host(srv, o->tor, host, sizeof(host)) != 0) return SG_XFTP_ERR_CONNECT;
+    if (xftp_connect_host(srv, o->tor, host, sizeof(host)) != 0) return SG_XFTP_ERR_CONNECT;
     int64_t t0 = now_ms();
 
     sg_stream_opts_t so;

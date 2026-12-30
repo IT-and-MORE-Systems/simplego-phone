@@ -1,6 +1,7 @@
 /**
  * SimpleGo - xftp_policy.h
- * Which XFTP servers files may come from without asking (xftp_policy.c)
+ * Which XFTP servers files may come from without asking, and by which host
+ * a file server is reached (xftp_policy.c)
  *
  * Copyright (C) 2026 Sascha Dämgen, IT & MORE Systems
  * SPDX-License-Identifier: AGPL-3.0
@@ -29,6 +30,21 @@ extern "C" {
 bool xftp_policy_allowed(const xftp_server_t *srv, bool tor);
 bool xftp_policy_known(const xftp_server_t *srv);
 bool xftp_policy_approved(const xftp_server_t *srv);
+
+/**
+ * The one rule for the host of a file server's connection, download and
+ * upload, as smp_relay_host() is for the relays:
+ *   over Tor  the first onion host of its address; else, if the server with
+ *             this key hash is one of the presets or our own, the onion host
+ *             known from there; else its public host, through a Tor exit. A
+ *             server with a known onion host is never reached by its public
+ *             name, also not after the onion host failed.
+ *   direct    its first public host, never an onion host.
+ * 0, or -1 if there is no host for the mode.
+ */
+int xftp_connect_host(const xftp_server_t *srv, bool tor, char *out, size_t cap);
+/* the onion host known for a file server's key hash */
+bool xftp_known_onion(const uint8_t key_hash[32], char *out, size_t cap);
 
 /* For a test log, never a host: the operators the profile's relays
  * belong to (XFTP_OP_*), and the operator whose preset a server is (0:
