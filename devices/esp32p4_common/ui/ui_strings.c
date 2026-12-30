@@ -1668,6 +1668,8 @@ static const struct {
     /* Phone 38: they stay up as long as it is so (ui_statusbar.c, card_step) */
     { "No memory card. Messages wait.", "Keine Speicherkarte. Nachrichten warten.", UI_STEP_PROBLEM },
     { "The memory card does not answer.", "Die Speicherkarte antwortet nicht.", UI_STEP_PROBLEM },
+    /* Phone 39: the ESP32-C6 is silent */
+    { "The Wi-Fi does not answer.", "Das WLAN antwortet nicht.", UI_STEP_PROBLEM },
     /* Phone 19e: a new Tor identity */
     { "New Tor identity ...", "Neue Tor-Identität …", UI_STEP_WORKING },
     { "Tor ready", "Tor bereit", UI_STEP_DONE },

@@ -49,6 +49,9 @@
 #include "esp_hosted_host_fw_ver.h"
 #include "eh_host_bus.h"
 #include "eh_host_mcu_transport_state.h"
+#include "eh_host_event.h"
+#include "driver/gpio.h"
+#include "esp_attr.h"
 #include "nvs.h"
 #include "sodium.h"
 #include "sg_time.h"
@@ -65,6 +68,8 @@ static const char *TAG = "P4_WIFI";
 #define JOIN_TRIES      2                   /* connect attempts of one join */
 #define JOIN_TIMEOUT_US (25 * 1000 * 1000)
 #define SCAN_MAX_RAW    40
+#define WATCH_MS        20000
+#define WATCH_FROM_US   (180LL * 1000 * 1000)   /* no restart one after the other */
 
 ESP_EVENT_DEFINE_BASE(P4_WIFI_EVENT);
 enum { EV_JOIN, EV_RETRY, EV_JOIN_TIMEOUT, EV_STOP, EV_RESUME };
@@ -73,6 +78,7 @@ static volatile bool s_up;
 static volatile bool s_started;
 static bool s_inited;                   /* esp_wifi_init done (once per boot) */
 static volatile bool s_link;            /* the C6 answers */
+static volatile bool s_silent;          /* the C6 does not answer, and the device goes on without it */
 static volatile bool s_link_task;       /* link_task runs until it does, or the watch asks it */
 static SemaphoreHandle_t s_stopped;     /* EV_STOP handled */
 static volatile bool s_scanning;
@@ -202,7 +208,7 @@ static void post(int32_t id)
 static void retry_cb(void *arg)
 {
     (void)arg;
-    post(EV_RETRY);
+    if (!s_silent) post(EV_RETRY);
 }
 
 static void join_timer_cb(void *arg)
@@ -587,6 +593,58 @@ bool p4_wifi_cp_version(uint32_t *major, uint32_t *minor, uint32_t *patch)
     return true;
 }
 
+/* Phone 39: a transfer to the C6 failed for good. esp_hosted's own answer is
+ * abort(), and when the link broke at every start the device restarted for
+ * ever (Phone 38b: 15 times in a row without power at the memory card). That
+ * answer is off (CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE), and
+ * this one takes its place: a restart does help, because the driver cannot be
+ * set up again in place once the Wi-Fi runs, but at most C6_RESTARTS times in
+ * a row. Then the C6 is held in reset, which ends its half-dead transfers, and
+ * the device goes on without a network: chats and notes open, the status line
+ * says so. A start that ran for WATCH_FROM_US counts from zero again. */
+#define C6_RESTARTS     2
+#define C6_RESET_GPIO   CONFIG_ESP_HOSTED_HOST_RESET_GPIO
+#define C6_MAGIC        0x39C6FA17u
+static RTC_NOINIT_ATTR struct { uint32_t magic, restarts; } s_c6;
+
+static void c6_reset_hold(bool on)
+{
+    gpio_hold_dis(C6_RESET_GPIO);
+    if (!on) return;                    /* esp_hosted drives it at its next reset */
+    gpio_set_direction(C6_RESET_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(C6_RESET_GPIO, 0);
+    gpio_hold_en(C6_RESET_GPIO);
+}
+
+static void on_link_failure(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg; (void)base; (void)id; (void)data;
+    static int64_t last;
+    int64_t now = esp_timer_get_time();
+    if (s_silent && !s_link && now - last < 1000000) return;    /* the same failure, said again */
+    last = now;
+    if (s_c6.magic != C6_MAGIC || now >= WATCH_FROM_US) s_c6.restarts = 0;
+    s_c6.magic = C6_MAGIC;
+    if (s_link && s_c6.restarts < C6_RESTARTS) {
+        s_c6.restarts++;
+        ESP_LOGE(TAG, "the link to the ESP32-C6 broke: restarting (%u of %d in a row)", (unsigned)s_c6.restarts, C6_RESTARTS);
+        esp_restart();
+    }
+    ESP_LOGE(TAG, "the link to the ESP32-C6 broke: going on without a network");
+    c6_reset_hold(true);
+    s_link = false;
+    s_up = false;
+    s_started = false;                  /* no scan, no join: each would wait 5 s for an answer */
+    if (s_retry_timer) esp_timer_stop(s_retry_timer);
+    p4_tor_link(false);
+    s_silent = true;
+}
+
+bool p4_wifi_silent(void)
+{
+    return s_silent;
+}
+
 esp_err_t p4_wifi_link_init(void)
 {
     if (!s_sntp_mu) s_sntp_mu = xSemaphoreCreateMutexStatic(&s_sntp_mu_buf);
@@ -597,7 +655,9 @@ esp_err_t p4_wifi_link_init(void)
     /* esp_hosted logs the network name with every set_config and
      * disconnect at info level, and every Wi-Fi event: warnings only */
     esp_log_level_set("eh_wifi", ESP_LOG_WARN);
-    s_link = read_cp_version();
+    esp_event_handler_register(EH_HOST_EVENT, EH_HOST_EVENT_TRANSPORT_FAILURE, on_link_failure, NULL);
+    s_link = read_cp_version() && !s_silent;
+    s_silent = !s_link;
     return s_link ? ESP_OK : ESP_FAIL;
 }
 
@@ -622,6 +682,7 @@ static void link_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(pause));
         pause = pause * 2 > LINK_AGAIN_MAX_MS ? LINK_AGAIN_MAX_MS : pause * 2;
         ESP_LOGI(TAG, "the ESP32-C6 is asked again");
+        c6_reset_hold(false);
         if (eh_host_bus_connect_to_slave() != 0) continue;
         for (int t = 0; t < LINK_UP_MS && !s_link; t += 100) {
             vTaskDelay(pdMS_TO_TICKS(100));
@@ -629,6 +690,7 @@ static void link_task(void *arg)
         }
     }
     ESP_LOGI(TAG, "the ESP32-C6 answers");
+    s_silent = false;
     read_cp_version_rpc();
     /* s_link_task until it is done: a lock and an unlock meanwhile only say
      * whether the Wi-Fi is wanted */
@@ -645,8 +707,6 @@ static void link_task(void *arg)
  * restarts, as esp_hosted means to do then: its driver cannot be set up again
  * in place (it aborts). If the C6 is still silent, p4_wifi_link_init fails and
  * the device goes on without a network. */
-#define WATCH_MS        20000
-#define WATCH_FROM_US   (180LL * 1000 * 1000)   /* no restart one after the other */
 static void watch_task(void *arg)
 {
     (void)arg;
@@ -682,7 +742,9 @@ esp_err_t p4_wifi_start(void)
 {
     s_wanted = true;
     if (!s_link) {
-        if (s_link_task) return ESP_OK;
+        /* with the Wi-Fi set up already the driver does not start again in
+         * place: without a network until the next start */
+        if (s_link_task || s_inited) return ESP_OK;
         s_link_task = true;
         s_link_task = xTaskCreate(link_task, "c6link", 6144, NULL, 2, NULL) == pdPASS;
         return s_link_task ? ESP_OK : ESP_ERR_NO_MEM;
@@ -746,7 +808,7 @@ static esp_err_t station_start(void)
 void p4_wifi_stop(void)
 {
     s_wanted = false;
-    if (!s_inited) return;
+    if (!s_inited || s_silent) return;          /* silent: nobody would confirm it, and a lock waits for this */
     xSemaphoreTake(s_stopped, 0);
     if (esp_event_post(P4_WIFI_EVENT, EV_STOP, NULL, 0, pdMS_TO_TICKS(1000)) != ESP_OK ||
         xSemaphoreTake(s_stopped, pdMS_TO_TICKS(3000)) != pdTRUE) {

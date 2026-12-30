@@ -26,6 +26,10 @@
  *  anew in growing pauses, until the C6 answers. */
 esp_err_t p4_wifi_link_init(void);
 
+/** The ESP32-C6 does not answer: the device runs without a network (Phone 39,
+ *  the status line says so). */
+bool p4_wifi_silent(void);
+
 /** The C6's esp_hosted version, if p4_wifi_link_init read it. */
 bool p4_wifi_cp_version(uint32_t *major, uint32_t *minor, uint32_t *patch);
 

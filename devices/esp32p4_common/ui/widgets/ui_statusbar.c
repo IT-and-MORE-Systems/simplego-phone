@@ -23,6 +23,7 @@
 #include "ui_dock.h"
 #include "ui_nav.h"
 #include "ui_main.h"
+#include "p4_wifi.h"
 #include "sg_storage.h"
 
 #include <string.h>
@@ -260,10 +261,13 @@ static void take(const char *en, bool even_muted)
     fifo_push(&st);
 }
 
-/* the note that stays: the card's before Tor's */
+/* Phone 39: the Wi-Fi's chip is silent; there is nothing to wait for */
+static struct { bool on; step_t st; } s_wifi;
+
+/* the note that stays: the card's before the Wi-Fi's before Tor's */
 static const step_t *staying(void)
 {
-    return s_card.state != SG_SD_OK ? &s_card.st : s_sticky.on ? &s_sticky.st : NULL;
+    return s_card.state != SG_SD_OK ? &s_card.st : s_wifi.on ? &s_wifi.st : s_sticky.on ? &s_sticky.st : NULL;
 }
 
 static void card_step(void)
@@ -279,11 +283,24 @@ static void card_step(void)
     s_card.st.at = esp_timer_get_time();
 }
 
+static void wifi_step(void)
+{
+    static ui_lang_t lang;
+    bool now = p4_wifi_silent();
+    if (now == s_wifi.on && lang == ui_lang()) return;
+    s_wifi.on = now;
+    lang = ui_lang();
+    if (!now) return;
+    ui_status_step("The Wi-Fi does not answer.", s_wifi.st.text, sizeof(s_wifi.st.text), &s_wifi.st.kind);
+    s_wifi.st.at = esp_timer_get_time();
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
     sb_t *s = &s_sb;
     card_step();
+    wifi_step();
     /* a chat that opens while the bar stays up: its field moves up, too */
     static int32_t lift;
     int32_t now_lift = ui_statusbar_lift();
