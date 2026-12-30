@@ -1449,9 +1449,11 @@ void p4_files_recover_get(p4_recover_t *out)
     unlock();
 }
 
-static void dl_task(void *arg)
+/* What waits for the open store: once per profile, at the task's start or,
+ * where Tor's start comes first, when the index is loaded after it (Phone 39:
+ * a download that a lock had stopped stayed at "Load" then) */
+static void store_opened(void)
 {
-    (void)arg;
     restore_all();
     /* addendum 4: stored files from before their type was read go where
      * their bytes say (once; counts only) */
@@ -1470,7 +1472,17 @@ static void dl_task(void *arg)
         for (int i = 0; i < 10 && s_run; i++) vTaskDelay(pdMS_TO_TICKS(100));
         if (s_run) recover_run(true);
     }
+}
+
+static void dl_task(void *arg)
+{
+    (void)arg;
+    bool opened = false;
     while (s_run) {
+        if (!opened && sg_files_ready()) {
+            opened = true;
+            store_opened();
+        }
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
         if (s_run && s_rec_req) {
             s_rec_req = false;
