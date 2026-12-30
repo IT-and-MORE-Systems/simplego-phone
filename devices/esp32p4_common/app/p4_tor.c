@@ -18,6 +18,7 @@
 #include "sg_transport.h"
 #include "ui_img_cache.h"
 #include "p4_broker.h"
+#include "p4_board.h"
 #include "nvs.h"
 #include "esp_partition.h"
 
@@ -1720,6 +1721,26 @@ void p4_tor_register(void)
 #endif
 }
 
+#if P4_TOR_LINKED && CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+static volatile bool s_hs_prio = true;  /* "tor hsprio off|on" (until the next boot): to measure with and without */
+#endif
+
+int p4_tor_handshake_priority(void)
+{
+#if P4_TOR_LINKED
+#if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+    if (!s_hs_prio) return 0;
+#endif
+    /* the highest any of Tor's threads takes; its workers and its decoder are
+     * capped at it (components/simplego_tor/Kconfig) */
+    _Static_assert(CONFIG_SIMPLEGO_TOR_TASK_PRIORITY + 1 < P4_BOARD_LVGL_PRIO,
+                   "no priority left between Tor and the display");
+    return s_strict ? CONFIG_SIMPLEGO_TOR_TASK_PRIORITY + 1 : 0;
+#else
+    return 0;
+#endif
+}
+
 void p4_tor_mode(bool strict)
 {
     s_strict = strict;
@@ -1871,6 +1892,11 @@ void p4_tor_console(const char *arg)
     if (strcmp(arg, "refreshrule off") == 0 || strcmp(arg, "refreshrule on") == 0) {
         s_refresh_rule = arg[13] == 'n';
         ESP_LOGW(TAG, "tor: the refresh rule is %s until the next boot", s_refresh_rule ? "on" : "OFF");
+        return;
+    }
+    if (strcmp(arg, "hsprio off") == 0 || strcmp(arg, "hsprio on") == 0) {
+        s_hs_prio = arg[8] == 'n';
+        ESP_LOGW(TAG, "tor: a relay handshake %s", s_hs_prio ? "runs above Tor" : "keeps its task's priority");
         return;
     }
     if (strcmp(arg, "dirclear") == 0) {

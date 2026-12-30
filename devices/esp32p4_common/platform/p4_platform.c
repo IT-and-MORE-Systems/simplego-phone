@@ -53,6 +53,7 @@ static const sg_platform_t s_p4_platform = {
     .sd_check   = p4_sd_check,
     .network_up = P4_NET_UP,
     .transport_mode_changed = p4_transport_mode_changed,
+    .handshake_priority = p4_tor_handshake_priority,
 };
 
 void p4_platform_register(void)

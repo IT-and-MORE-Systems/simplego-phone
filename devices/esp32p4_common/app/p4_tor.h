@@ -102,6 +102,11 @@ void p4_tor_on_stop_wait(void (*fn)(void));
 
 /** After every simplego_core_init(): Tor's transport for TOR_STRICT */
 void p4_tor_register(void);
+/** Phone 39: the priority a relay handshake needs beside Tor
+ *  (sg_platform_t.handshake_priority): one above Tor's highest thread, from
+ *  Tor's own configuration, and below the display. 0 without Tor or in
+ *  DIRECT: nothing is changed. Any task. */
+int p4_tor_handshake_priority(void);
 /** The core's transport mode (sg_platform_t.transport_mode_changed):
  *  TOR_STRICT starts Tor, DIRECT stops it */
 void p4_tor_mode(bool strict);

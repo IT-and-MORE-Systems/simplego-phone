@@ -473,7 +473,7 @@ static esp_err_t lvgl_init(void)
     ESP_RETURN_ON_ERROR(p4_display_init(&io, &panel), TAG, "display");
 
     lvgl_port_cfg_t port = ESP_LVGL_PORT_INIT_CONFIG();
-    port.task_priority = 4;
+    port.task_priority = P4_BOARD_LVGL_PRIO;
     /* 12 KB: a page transition snapshots the whole page in this task;
      * a chat list of 12 rows left 1.6 KB of 8 KB unused */
     port.task_stack = 12 * 1024;

@@ -23,6 +23,10 @@
 #define P4_I2C_ADDR_GT911_ALT   0x14
 #define P4_I2C_ADDR_ES8311      0x18
 
+/* The display's (LVGL's) task: its priority. What has to stay below it, as a
+ * relay handshake beside Tor, is checked against this. */
+#define P4_BOARD_LVGL_PRIO      4
+
 /* The panel, 480 x 800 portrait, RGB888 */
 #define P4_LCD_H_RES            480
 #define P4_LCD_V_RES            800
