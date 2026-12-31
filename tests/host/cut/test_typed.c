@@ -346,11 +346,12 @@ static test_t *T0;
 static void scene_run(const scene_t *s, long p, cut_mode_t mode, long at)
 {
     world_rollback();
+    HE->refused = 0;
     long runs = T->runs, bads = T->bad;
     *T = *T0;
     T->runs = runs + 1;
     T->bad = bads;
-    T->error = at >= 0 && (mode == CUT_ERR_ONE || mode == CUT_ERR_ALL);
+    T->error = at >= 0 && (mode == CUT_ERR_ONE || mode == CUT_ERR_ALL || mode == CUT_ERR_SAME);
     world_boot();
     s->arm();
     HE->pt = 0;
@@ -372,6 +373,7 @@ static void scene_run(const scene_t *s, long p, cut_mode_t mode, long at)
     if (T->verbose) printf("   -- point %ld, %s at write %ld%s\n", p, mode == CUT_WHOLE ? "cut after" : mode == CUT_HALF ? "cut in" : "error", at, cut ? "" : " (goes on)");
     bool goes_on = !cut && !HE->stopping;
     HE->stopping = false;
+    if (!goes_on) HE->refused = 0;              /* after a restart the card takes it again */
     W->relay_up = true;
     W->offline = false;
     W->active = SLOT;
@@ -388,6 +390,9 @@ static void scene_run(const scene_t *s, long p, cut_mode_t mode, long at)
         world_boot();
         look(false);
     }
+    if (mode == CUT_ERR_SAME && goes_on)
+        for (int i = 0; i < 8; i++) { app_turn(); HE->now += 70; }
+    HE->refused = 0;
     app_turn();
     s->after();
     for (int i = 0; i < 12; i++) { app_turn(); HE->now += 70; }
@@ -417,11 +422,11 @@ static int scene(const scene_t *s)
     HE->pt = 0; HE->pt_at = 1000000; HE->second = none; HE->steps = 0; HE->armed = false; HE->mode = CUT_NONE;
     s->app();
     long points = HE->pt, writes_n = HE->steps + 6;
-    static const cut_mode_t MODE[] = { CUT_WHOLE, CUT_HALF, CUT_ERR_ONE, CUT_ERR_ALL };
+    static const cut_mode_t MODE[] = { CUT_WHOLE, CUT_HALF, CUT_ERR_ONE, CUT_ERR_ALL, CUT_ERR_SAME };
     char first[320] = "";
     for (long p = T->part; p <= points; p += T->parts) {
         for (long at = -1; at < writes_n; at++) {
-            for (int m = 0; m < (at < 0 ? 1 : 4); m++) {
+            for (int m = 0; m < (at < 0 ? 1 : 5); m++) {
                 T->why[0] = '\0';
                 scene_run(s, p, MODE[m], at);
                 if (!T->why[0]) continue;
@@ -492,11 +497,11 @@ static void clock_case(const char *what, bool early, bool offline, int *fails)
     char first[300] = "";
     for (int two = 0; two < 2; two++) {
         for (long at = -1; at < 80; at++) {
-            for (int m = 0; m < 4; m++) {
-                static const cut_mode_t MODE[] = { CUT_WHOLE, CUT_HALF, CUT_ERR_ONE, CUT_ERR_ALL };
+            for (int m = 0; m < 5; m++) {
+                static const cut_mode_t MODE[] = { CUT_WHOLE, CUT_HALF, CUT_ERR_ONE, CUT_ERR_ALL, CUT_ERR_SAME };
                 world_rollback();
                 *T = *T0;
-                T->error = MODE[m] == CUT_ERR_ONE || MODE[m] == CUT_ERR_ALL;
+                T->error = MODE[m] == CUT_ERR_ONE || MODE[m] == CUT_ERR_ALL || MODE[m] == CUT_ERR_SAME;
                 HE->unset = true;
                 /* without `early` the RAM goes too, but it is the same start
                  * of the chip, as after a lock */
@@ -531,6 +536,8 @@ static void clock_case(const char *what, bool early, bool offline, int *fails)
                 HE->armed = false;
                 HE->mode = CUT_NONE;
                 HE->wrong = 0;
+                if (!cut) for (int i = 0; i < 8; i++) { app_turn(); HE->now += 35; }
+                HE->refused = 0;
                 T->why[0] = '\0';
                 if (cut) world_boot();
                 for (int i = 0; i < 4; i++) { app_turn(); HE->now += 35; }
@@ -551,7 +558,7 @@ static void clock_case(const char *what, bool early, bool offline, int *fails)
                     if (!first[0]) snprintf(first, sizeof(first), "write %ld, mode %d%s: %s", at, m, two ? ", set twice" : "", T->why);
                 }
                 if (at < 0) break;
-                if (all && m == 3) at = 80;
+                if (all && m == 4) at = 80;
             }
         }
     }
@@ -722,8 +729,8 @@ static int files_all(void)
     *T0 = *T;
     for (int early = 0; early < 2; early++) {
         for (long at = -1; at < 80; at++) {
-            for (int m = 0; m < 4; m++) {
-                static const cut_mode_t MODE[] = { CUT_WHOLE, CUT_HALF, CUT_ERR_ONE, CUT_ERR_ALL };
+            for (int m = 0; m < 5; m++) {
+                static const cut_mode_t MODE[] = { CUT_WHOLE, CUT_HALF, CUT_ERR_ONE, CUT_ERR_ALL, CUT_ERR_SAME };
                 world_rollback();
                 *T = *T0;
                 HE->unset = true;
@@ -748,6 +755,8 @@ static int files_all(void)
                 bool all = HE->steps <= at;
                 HE->armed = false;
                 HE->mode = CUT_NONE;
+                if (!cut) for (int i = 0; i < 8; i++) { app_turn(); HE->now += 35; }
+                HE->refused = 0;
                 T->why[0] = '\0';
                 if (cut) world_boot();
                 app_turn();
@@ -781,7 +790,7 @@ static int files_all(void)
                     if (!first[0]) snprintf(first, sizeof(first), "write %ld, mode %d%s: %s", at, m, early ? ", after a restart" : "", T->why);
                 }
                 if (at < 0) break;
-                if (all && m == 3) at = 80;
+                if (all && m == 4) at = 80;
             }
         }
     }

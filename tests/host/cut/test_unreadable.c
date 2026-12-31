@@ -545,6 +545,50 @@ static void chat_key(void)
     free(s);
 }
 
+/* ---- a write the card refuses every time (Phone 39b) ---- */
+
+static void refused(void)
+{
+    int runs = 0, gone = 0, twice = 0;
+    for (long at = 0; at < 200; at++) {
+        world_new();
+        world_base();
+        world_rollback();
+        world_boot();
+        peer_text("kept", "a message the card does not take");
+        HE->steps = 0;
+        HE->at = at;
+        HE->refused = 0;
+        HE->mode = CUT_ERR_SAME;
+        HE->armed = false;
+        relay_pump();
+        HE->mode = CUT_NONE;
+        const bool hit = HE->refused != 0;
+        const bool over = HE->steps <= at;
+        /* the relay asks again and again while the card goes on refusing */
+        for (int r = 0; r < 8; r++) {
+            for (int i = 0; i < W->qn; i++) W->q[i].tries = 0;
+            relay_pump();
+            app_settle();
+            HE->now += 70;
+        }
+        HE->refused = 0;
+        for (int i = 0; i < W->qn; i++) W->q[i].tries = 0;
+        relay_pump();
+        app_settle();
+        snap_t *s = calloc(1, sizeof(*s));
+        snap_take(s);
+        int i = snap_find(s, "kept", 0);
+        gone += i < 0;
+        twice += i >= 0 && snap_find(s, "kept", i + 1) >= 0;
+        free(s);
+        runs += hit;
+        if (over) break;
+    }
+    CHECK(runs > 2 && !gone && !twice, "a received message, the card refusing one of its writes every time, "
+          "in %d places: it comes, once", runs);
+}
+
 int main(int argc, char **argv)
 {
     env_init();
@@ -557,6 +601,7 @@ int main(int argc, char **argv)
     timed();
     chat_key();
     journal();
+    refused();
     printf("%d ok, %d failed\n%s\n", T->ok, T->failed, T->failed ? "FAIL" : "PASS");
     return T->failed != 0;
 }

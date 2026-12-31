@@ -26,6 +26,8 @@ typedef enum {
     CUT_ERR_ONE,        /* write k fails, the later ones work */
     CUT_ERR_ALL,        /* from write k on every write fails (card and key store) */
     CUT_ERR_CARD,       /* from write k on every write to the card fails */
+    CUT_ERR_SAME,       /* the sector of write k takes no write any more, until "refused" is 0
+                         * again: this write fails every time (Phone 39b) */
     /* no write is touched: record k (in kv0) does not read during the step */
     CUT_RD_ERR,         /* the flash does not answer */
     CUT_RD_MEM,         /* no memory for it */
@@ -59,6 +61,7 @@ typedef struct {
     bool lost, may_init;            /* tells: as devices/esp32p4_common/platform/p4_sd.c */
     bool fresh, mounted;
     uint32_t bad_sec[4];            /* sectors that give an error, 0: none */
+    uint32_t refused;               /* CUT_ERR_SAME: the sector that takes no write, 0: none */
     /* the records */
     kv_t kv[KV_MAX], kv0[KV_MAX];
     uint8_t *va;                    /* their bytes */

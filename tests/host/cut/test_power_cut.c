@@ -615,6 +615,7 @@ static void run_one(cut_mode_t mode, long at, bool go_on, long at2)
 {
     memset(T->hit, 0, sizeof(T->hit));
     world_rollback();
+    HE->refused = 0;
     const bool rd = mode >= CUT_RD_ERR;
     const char *key = rd ? HE->kv0[at].k : "";
     if (rd && mode == CUT_RD_GONE) env_damage(key);
@@ -632,6 +633,17 @@ static void run_one(cut_mode_t mode, long at, bool go_on, long at2)
     env_unread(RD_GOOD, NULL, false);
     W->offline = false;
     T->error = mode != CUT_WHOLE && mode != CUT_HALF;
+    if (go_on && mode == CUT_ERR_SAME) {
+        /* the card goes on refusing that write while the relay is asked again
+         * and again: nothing may be given up */
+        for (int r = 0; r < 8; r++) {
+            for (int i = 0; i < W->qn; i++) W->q[i].tries = 0;
+            relay_pump();
+            app_settle();
+            HE->now += 70;
+        }
+    }
+    HE->refused = 0;
     if (go_on) {
         /* the card works again: the relay is asked once more in the same run */
         for (int i = 0; i < W->qn; i++) W->q[i].tries = 0;
@@ -1965,8 +1977,8 @@ static int run_case(const case_t *c, int group)
         }
         for (long k = 0; k < T->total && group < 4; k++) {
             if (group == 0) { run_one(CUT_WHOLE, k, false, -1); run_one(CUT_HALF, k, false, -1); }
-            else if (group == 1) { run_one(CUT_ERR_ONE, k, true, -1); run_one(CUT_ERR_ALL, k, true, -1); run_one(CUT_ERR_CARD, k, true, -1); }
-            else if (group == 2) { run_one(CUT_ERR_ONE, k, false, -1); run_one(CUT_ERR_ALL, k, false, -1); run_one(CUT_ERR_CARD, k, false, -1); }
+            else if (group == 1) { run_one(CUT_ERR_ONE, k, true, -1); run_one(CUT_ERR_ALL, k, true, -1); run_one(CUT_ERR_CARD, k, true, -1); run_one(CUT_ERR_SAME, k, true, -1); }
+            else if (group == 2) { run_one(CUT_ERR_ONE, k, false, -1); run_one(CUT_ERR_ALL, k, false, -1); run_one(CUT_ERR_CARD, k, false, -1); run_one(CUT_ERR_SAME, k, false, -1); }
             else {
                 int step = T->more ? 1 : 3;
                 for (long j = k % step; j < 60; j += step) run_one(j & 1 ? CUT_HALF : CUT_WHOLE, k, false, j);

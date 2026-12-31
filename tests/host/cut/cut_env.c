@@ -74,7 +74,7 @@ bool env_step(cut_step_t kind, bool *half)
     if (kind == STEP_SECTOR) HE->n_sector++;
     else if (kind == STEP_RECORD) HE->n_record++;
     else HE->n_net++;
-    if (HE->mode == CUT_NONE) return true;
+    if (HE->mode == CUT_NONE || HE->mode == CUT_ERR_SAME) return true;   /* the disk refuses */
     if (HE->mode == CUT_ERR_ONE) return k != HE->at || kind == STEP_NET;
     if (HE->mode == CUT_ERR_ALL) return k < HE->at || kind == STEP_NET;
     if (HE->mode == CUT_ERR_CARD) return k < HE->at || kind != STEP_SECTOR;
@@ -145,6 +145,8 @@ DRESULT ff_disk_write(BYTE d, const BYTE *b, DWORD s, UINT n)
             HE->card_gone = true;           /* pulled at this write */
             return no_answer();
         }
+        if (HE->mode == CUT_ERR_SAME && HE->steps - 1 == HE->at) HE->refused = s + i;
+        if (HE->refused && HE->refused == s + i) return RES_ERROR;
         uint8_t *q = sec(s + i, true);
         if (HE->rec) {
             if (HE->nundo == HE->cundo) HE->undo = realloc(HE->undo, (HE->cundo = HE->cundo ? HE->cundo * 2 : 1024) * sizeof(*HE->undo));
