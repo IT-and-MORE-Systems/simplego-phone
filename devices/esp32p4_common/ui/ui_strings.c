@@ -738,6 +738,7 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
                                     "Er kommt mit dem nächsten Anhang wieder." },
     [S_VAULT_FULL]      = { "The vault is full", "Der Tresor ist voll" },
     [S_VAULT_TOO_DEEP]  = { "Folders go eight levels deep", "Ordner gehen acht Ebenen tief" },
+    [S_VAULT_NOT_SAVED] = { "The memory card could not save that", "Die Speicherkarte konnte das nicht speichern" },
     [S_FS_SHOW]         = { "Show in the vault", "Im Tresor zeigen" },
     [S_FS_SAVE]         = { "Copy to Vault folder", "In Tresorordner kopieren" },
     [S_FS_SPACE]        = { "Add to Space", "Zu Space hinzufügen" },

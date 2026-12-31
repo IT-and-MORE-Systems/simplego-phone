@@ -1082,6 +1082,7 @@ static void op_done(void *arg)
     }
     if (o->rc == SG_FILES_ERR_DEPTH) ui_toast(ui_str(S_VAULT_TOO_DEEP));
     else if (o->rc == SG_FILES_ERR_FULL) ui_toast(ui_str(S_VAULT_FULL));
+    else if (o->rc == SG_FILES_ERR_IO) ui_toast(ui_str(S_VAULT_NOT_SAVED));
     if (o->back_to) ui_nav_pop_to(o->back_to);
     else for (int i = 0; i < o->pops; i++) ui_nav_pop();
     if (s_sel.inplace) {

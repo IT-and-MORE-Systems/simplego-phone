@@ -498,6 +498,7 @@ typedef enum {
     S_DEL_CONTACT_FOLDER_TEXT,
     S_VAULT_FULL,
     S_VAULT_TOO_DEEP,
+    S_VAULT_NOT_SAVED,
     S_FS_SHOW,
     S_FS_SAVE,
     S_FS_SAVE_SUB,
