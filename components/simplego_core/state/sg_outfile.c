@@ -71,6 +71,7 @@ static const char *TAG = "SG_OUT";
 #define F_NO_FILE    0x80                   /* failed: its file was not on the card */
 #define F_WARN_OK    0x02
 #define F_SENT_NEW   0x04
+#define F_NO_LINE    0x08                   /* its chat line is not on the card yet (Phone 39b) */
 
 typedef struct {
     uint8_t slot, state, plan, ftype, categories, kind, flags, parts_sent;
@@ -116,6 +117,7 @@ typedef struct {
     ofq_rec_t r;
     uint32_t ui_seq;
     bool hist;              /* the chat line is written */
+    bool hist_look;         /* it may be on the card: a write of it failed, or the device started anew */
     bool hist_failed;       /* written as failed */
     volatile bool cancel;   /* the user's cancel (the upload reads it) */
     bool cancel_req;
@@ -242,7 +244,7 @@ int sg_outfile_submit(int slot, uint32_t item, const sg_send_info_t *info, bool 
         j->r.categories = info->categories;
         j->r.kind = (uint8_t)n.kind;
         j->r.flags = (info->plan == SG_SEND_CLEAN || info->plan == SG_SEND_RENAME || info->plan == SG_SEND_WARN
-                          ? F_STRIP : 0) | (warn_ok ? F_WARN_OK : 0);
+                          ? F_STRIP : 0) | (warn_ok ? F_WARN_OK : 0) | F_NO_LINE;
         j->r.item = item;
         j->r.duration = n.duration;
         j->r.size = info->size;
@@ -736,7 +738,8 @@ void sg_outfile_load(void)
                     j->start = f->r[k].start;
                 }
             j->look_time = true;                /* a cut may have come between the two (sg_outfile_clock) */
-            j->hist = true;                     /* written when it was queued */
+            j->hist = !(j->r.flags & F_NO_LINE);  /* else written now */
+            j->hist_look = true;
             j->retry_req = j->r.state == SG_OUT_FAILED && (j->r.flags & F_NO_FILE);  /* perhaps its card is in now */
             j->hist_failed = j->r.state == SG_OUT_FAILED;
             j->pause_ms = RETRY_FIRST_MS;
@@ -770,12 +773,22 @@ static void file_record(history_message_t *m, const char *name, uint64_t size, u
     m->text_len = (uint16_t)sg_info_file_record(m->text, sizeof(m->text), &rec);
 }
 
-/* the chat line of a queued file: an outgoing file record, pending (no
- * send record yet: nothing went) */
-static void hist_write(const job_t *j)
+static bool line_look(history_message_t *m, void *ctx)
 {
+    (void)m;
+    (void)ctx;
+    return false;                               /* only whether it is there */
+}
+
+/* the chat line of a queued file: an outgoing file record, pending (no
+ * send record yet: nothing went). False: not on the card, again later
+ * (Phone 39b). A write that failed half-way may have left it: looked for
+ * first, then only (it reads the chat back). */
+static bool hist_write(const job_t *j)
+{
+    if (j->hist_look && smp_history_update_by_id(j->r.slot, j->r.msg_id, line_look, NULL) == ESP_OK) return true;
     history_message_t *m = heap_caps_calloc(1, sizeof(*m), MALLOC_CAP_SPIRAM);
-    if (!m) return;
+    if (!m) return false;
     m->direction = HISTORY_DIR_SENT;
     m->delivery_status = HISTORY_STATUS_PENDING;
     m->timestamp = j->r.ts;
@@ -783,9 +796,10 @@ static void hist_write(const job_t *j)
     m->flags = HISTORY_FLAG_INFO | HISTORY_FLAG_INFO_REC;
     snprintf(m->msg_id, sizeof(m->msg_id), "%s", j->r.msg_id);
     file_record(m, j->r.name, j->r.size, j->r.kind, j->r.duration, SG_INFO_SENT_NONE, 0, 0);
-    smp_history_append(j->r.slot, m);
+    bool ok = smp_history_append(j->r.slot, m) == ESP_OK;
     sodium_memzero(m, sizeof(*m));
     heap_caps_free(m);
+    return ok;
 }
 
 typedef struct {
@@ -824,11 +838,13 @@ static bool hist_remove(history_message_t *m, void *ctx)
 
 /* status; sent: the record again with the size that went and the send
  * record */
-static void hist_set(const job_t *j, uint8_t status, bool sent)
+/* False: not on the card (a line that is gone is not waited for) */
+static bool hist_set(const job_t *j, uint8_t status, bool sent)
 {
     hupd_t u = { status, sent, j->sent_size, j->r.name, j->r.kind, j->r.duration,
                  j->sent_plan, j->sent_mark, j->sent_cats };
-    smp_history_update_by_id(j->r.slot, j->r.msg_id, hist_upd, &u);
+    esp_err_t err = smp_history_update_by_id(j->r.slot, j->r.msg_id, hist_upd, &u);
+    return err == ESP_OK || err == ESP_ERR_NOT_FOUND;
 }
 
 /* x.msg.new, then the description's parts; false: try again later */
@@ -888,13 +904,6 @@ static bool send_messages(job_t *j)
     sodium_memzero(body, BODY_CAP);
     heap_caps_free(body);
     return ok;
-}
-
-static bool line_look(history_message_t *m, void *ctx)
-{
-    (void)m;
-    (void)ctx;
-    return false;                               /* only whether it is there */
 }
 
 /* the card in the device is the one this file was queued on, as far as that
@@ -974,14 +983,23 @@ void sg_outfile_app_work(bool offline)
         if (!used) continue;
         int slot = j->r.slot;
         /* a new one: its chat line */
-        if (!j->hist) {
-            hist_write(j);
-            lock();
-            j->hist = true;
-            bump();
-            unlock();
-            reload[slot] = true;
-            smp_notify_file_out(slot, j->r.msg_id);
+        if (!j->hist && t >= j->next_try_ms) {
+            if (hist_write(j)) {
+                lock();
+                j->hist = true;
+                j->r.flags &= (uint8_t)~F_NO_LINE;
+                s_dirty = true;
+                bump();
+                unlock();
+                j->next_try_ms = 0;
+                j->pause_ms = RETRY_FIRST_MS;
+                reload[slot] = true;
+                smp_notify_file_out(slot, j->r.msg_id);
+            } else {
+                j->hist_look = true;
+                j->next_try_ms = t + j->pause_ms;
+                j->pause_ms = j->pause_ms * 2 > RETRY_MAX_MS ? RETRY_MAX_MS : j->pause_ms * 2;
+            }
         }
         /* cancelled: before the upload (now), or by the upload's end */
         lock();
@@ -1001,6 +1019,7 @@ void sg_outfile_app_work(bool offline)
             smp_notify_file_out(slot, id);
             continue;
         }
+        if (!j->hist) continue;                 /* nothing of it goes without its line */
         if (j->retry_req) {
             lock();
             j->retry_req = false;
@@ -1013,22 +1032,32 @@ void sg_outfile_app_work(bool offline)
             bump();
             unlock();
         }
-        if (j->r.state == SG_OUT_FAILED && !j->hist_failed) {
-            hist_set(j, HISTORY_STATUS_FAILED, false);
-            j->hist_failed = true;
-            reload[slot] = true;
-            smp_notify_file_out(slot, j->r.msg_id);
-            ESP_LOGW(TAG, "a file for contact [%d] failed: %s", slot, sg_xftp_strerror(j->error));
-        } else if (j->r.state != SG_OUT_FAILED && j->hist_failed) {
-            hist_set(j, HISTORY_STATUS_PENDING, false);
-            j->hist_failed = false;
-            reload[slot] = true;
+        if (j->r.state == SG_OUT_FAILED && !j->hist_failed && t >= j->next_try_ms) {
+            if (!hist_set(j, HISTORY_STATUS_FAILED, false)) {
+                j->next_try_ms = t + RETRY_FIRST_MS;
+            } else {
+                j->hist_failed = true;
+                reload[slot] = true;
+                smp_notify_file_out(slot, j->r.msg_id);
+                ESP_LOGW(TAG, "a file for contact [%d] failed: %s", slot, sg_xftp_strerror(j->error));
+            }
+        } else if (j->r.state != SG_OUT_FAILED && j->hist_failed && t >= j->next_try_ms) {
+            if (!hist_set(j, HISTORY_STATUS_PENDING, false)) {
+                j->next_try_ms = t + RETRY_FIRST_MS;
+            } else {
+                j->hist_failed = false;
+                reload[slot] = true;
+            }
         }
         if (j->r.state == SG_OUT_SENDING && !offline && t >= j->next_try_ms && !line_here(j)) {
             j->next_try_ms = t + RETRY_MAX_MS;  /* another card is in: its line could not say "sent" */
         } else if (j->r.state == SG_OUT_SENDING && !offline && t >= j->next_try_ms) {
-            if (send_messages(j)) {
-                hist_set(j, HISTORY_STATUS_SENT, true);
+            bool went = send_messages(j);
+            if (went && !hist_set(j, HISTORY_STATUS_SENT, true)) {
+                /* it went, its line does not say so yet: written again */
+                j->next_try_ms = t + j->pause_ms;
+                j->pause_ms = j->pause_ms * 2 > RETRY_MAX_MS ? RETRY_MAX_MS : j->pause_ms * 2;
+            } else if (went) {
                 if (sg_stamp_unset(j->r.ts)) own_msg_later(slot, j->r.msg_id);
                 if (sg_files_chat_link_sent(slot, j->r.msg_id, j->r.item, j->r.name, j->sent_size) != SG_FILES_OK)
                     ESP_LOGW(TAG, "the sent file's chat reference was not stored");
