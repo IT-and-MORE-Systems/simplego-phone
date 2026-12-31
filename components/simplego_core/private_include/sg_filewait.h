@@ -20,10 +20,13 @@
 #include <stdint.h>
 #include "sg_xftp.h"
 
+/** How a part's storing ended. Not stored: the message must come again;
+ *  CARD: the card did not take the write, and will be asked until it does. */
+enum { SG_FILEWAIT_STORED = 0, SG_FILEWAIT_NOT, SG_FILEWAIT_CARD };
+
 /** Store part no of the file's description (part 0 with what the message
- *  said about the file; preview may be NULL). False: not stored, the
- *  message must come again. */
-bool sg_filewait_part(int contact, const char *msg_id, int no, const char *text, size_t len,
+ *  said about the file; preview may be NULL). */
+int sg_filewait_part(int contact, const char *msg_id, int no, const char *text, size_t len,
                       const sg_xftp_rx_info_t *info, const uint8_t *preview, size_t preview_len);
 
 /** How many parts of this file are stored, 0: it does not wait, -1: that

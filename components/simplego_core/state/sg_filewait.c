@@ -104,10 +104,12 @@ static void drop_at(list_t *l, int i)
     memset(&l->e[--l->n], 0, sizeof(ent_t));
 }
 
-bool sg_filewait_part(int contact, const char *msg_id, int no, const char *text, size_t len,
+int sg_filewait_part(int contact, const char *msg_id, int no, const char *text, size_t len,
                       const sg_xftp_rx_info_t *info, const uint8_t *preview, size_t preview_len)
 {
-    if (len > PART_MAX || preview_len > PREVIEW_MAX || contact < 0 || contact > 255) return true;  /* refused elsewhere */
+    if (len > PART_MAX || preview_len > PREVIEW_MAX || contact < 0 || contact > 255)
+        return SG_FILEWAIT_STORED;                  /* refused elsewhere */
+    bool card = false;                              /* a write the card did not take */
     list_t *l = malloc(sizeof(*l));
     size_t cap = sizeof(head_t) + preview_len + len + 1;
     uint8_t *pt = malloc(cap), *sealed = malloc(cap + SG_SEAL_OVERHEAD);
@@ -118,6 +120,7 @@ bool sg_filewait_part(int contact, const char *msg_id, int no, const char *text,
             files_gone(&l->e[0]);
             drop_at(l, 0);
             ok = list_save(l);
+            card = !ok;
         }
         i = l->n;
         ent_t *e = &l->e[i];
@@ -154,12 +157,14 @@ bool sg_filewait_part(int contact, const char *msg_id, int no, const char *text,
              sg_platform_storage_lock(3000);
         if (ok) {
             ok = sg_cardfile_put(path, sealed, n + SG_SEAL_OVERHEAD);
+            card = !ok;
             sg_platform_storage_unlock();
         }
         if (ok) {
             l->e[i].parts = (uint16_t)(no + 1);
             if (l->n == i) l->n = (uint16_t)(i + 1);
             ok = list_save(l);
+            card = !ok;
         }
     }
     if (!ok) ESP_LOGW(TAG, "a part of a file's description was not stored");
@@ -168,7 +173,7 @@ out:
     free(pt);
     free(sealed);
     free(l);
-    return ok;
+    return ok ? SG_FILEWAIT_STORED : card ? SG_FILEWAIT_CARD : SG_FILEWAIT_NOT;
 }
 
 int sg_filewait_parts(int contact, const char *msg_id)

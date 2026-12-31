@@ -58,7 +58,8 @@ static void rx_unlock(void) {}
 #include "sg_filewait.h"
 #include "smp_storage.h"        /* smp_storage_sd_available */
 #include "simplego_core.h"      /* SG_MAX_CONTACTS */
-#define LATE_MAX 5              /* so often a file's message is kept at the relay when the file cannot be */
+#define LATE_MAX 5              /* so often a file's message is kept at the relay when the file cannot be;
+                                 * a card that did not take a write keeps it until it does (Phone 39b) */
 #endif
 
 typedef struct {
@@ -308,10 +309,10 @@ static bool waiting_back(int contact, const char *msg_id)
 }
 
 /* The file's last part, if it is not stored yet, before its message is
- * acknowledged. False: not stored. */
-static bool waiting_keep(int contact, const char *msg_id)
+ * acknowledged. SG_FILEWAIT_*. */
+static int waiting_keep(int contact, const char *msg_id)
 {
-    if (!msg_id) return true;
+    if (!msg_id) return SG_FILEWAIT_STORED;
     sg_xftp_rx_info_t info;
     char *text = NULL;
     uint8_t *prev = NULL;
@@ -338,16 +339,16 @@ static bool waiting_keep(int contact, const char *msg_id)
     }
     rx_unlock();
     if (gone) sg_filewait_done(contact, msg_id);
-    if (no < 0) return true;
-    bool ok = mem && sg_filewait_part(contact, msg_id, no, text, len, &info, prev, pl);
+    if (no < 0) return SG_FILEWAIT_STORED;
+    int rc = mem ? sg_filewait_part(contact, msg_id, no, text, len, &info, prev, pl) : SG_FILEWAIT_NOT;
     xftp_free(text, len + 1);
     xftp_free(prev, pl);
-    if (!ok) return false;
+    if (rc != SG_FILEWAIT_STORED) return rc;
     rx_lock();
     h = find_locked(contact, msg_id);
     if (h >= 0) s_rx[h]->saved = no + 1;
     rx_unlock();
-    return true;
+    return SG_FILEWAIT_STORED;
 }
 #endif
 
@@ -368,10 +369,12 @@ int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
     if (!ev || contact < 0) return -1;
     int h = -1;
 #if CONFIG_SIMPLEGO_FILES
-    if (ev->type == CHAT_EV_FILE_DESCR && !waiting_back(contact, ev->ref_id)) {
-        /* not for ever: what comes behind this message must get through */
+    if (ev->type == CHAT_EV_FILE_DESCR) {
+        /* not for ever: what comes behind this message must get through;
+         * the tries are counted in a row */
         static uint8_t tries;
-        if (!smp_storage_sd_available() || ++tries < LATE_MAX) return XFTP_RX_KEEP;
+        if (!waiting_back(contact, ev->ref_id) && (!smp_storage_sd_available() || ++tries < LATE_MAX))
+            return XFTP_RX_KEEP;
         tries = 0;
     }
     if (ev->type == CHAT_EV_FILE_CANCEL && ev->ref_id) sg_filewait_done(contact, ev->ref_id);
@@ -465,10 +468,14 @@ int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
     }
     rx_unlock();
 #if CONFIG_SIMPLEGO_FILES
-    if (!text && !waiting_keep(contact, ev->type == CHAT_EV_FILE ? ev->msg_id : ev->ref_id)) {
-        /* not for ever, as below: only a lock right now would cost the file */
+    if (!text) {
+        /* not for ever, as below: only a lock right now would cost the file.
+         * A card that did not take the write is asked until it does. */
         static uint8_t tries;
-        if (!smp_storage_sd_available() || ++tries < LATE_MAX) return XFTP_RX_KEEP;
+        int kept = waiting_keep(contact, ev->type == CHAT_EV_FILE ? ev->msg_id : ev->ref_id);
+        if (kept != SG_FILEWAIT_STORED &&
+            (kept == SG_FILEWAIT_CARD || !smp_storage_sd_available() || ++tries < LATE_MAX))
+            return XFTP_RX_KEEP;
         tries = 0;
     }
 #endif
@@ -483,11 +490,12 @@ int xftp_rx_on_chat_event(int contact, const chat_event_t *ev)
         if (frc == SG_FILES_OK && lt) *lt = 0;
         if (frc != SG_FILES_OK) {
             RLOGW("file not kept for later (%d)", frc);
-            /* a full index stays full; the card and the memory are asked
+            /* a full index stays full; the card is asked until it takes it
+             * (Phone 39b: nothing is lost), the memory and a closed index
              * again, but not for ever: the chat has the file's line, and
              * what comes behind this message must get through */
             bool later = frc == SG_FILES_ERR_IO || frc == SG_FILES_ERR_NOMEM || frc == SG_FILES_ERR_CLOSED;
-            if (later && lt && ++*lt >= LATE_MAX) {
+            if (later && frc != SG_FILES_ERR_IO && lt && ++*lt >= LATE_MAX) {
                 RLOGW("the file cannot be kept, its message is taken without it");
                 *lt = 0;
                 later = false;
