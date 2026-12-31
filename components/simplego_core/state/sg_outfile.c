@@ -786,7 +786,11 @@ static bool line_look(history_message_t *m, void *ctx)
  * first, then only (it reads the chat back). */
 static bool hist_write(const job_t *j)
 {
-    if (j->hist_look && smp_history_update_by_id(j->r.slot, j->r.msg_id, line_look, NULL) == ESP_OK) return true;
+    if (j->hist_look) {
+        /* not read now: asked again, not written a second time */
+        esp_err_t there = smp_history_update_by_id(j->r.slot, j->r.msg_id, line_look, NULL);
+        if (there != ESP_ERR_NOT_FOUND) return there == ESP_OK;
+    }
     history_message_t *m = heap_caps_calloc(1, sizeof(*m), MALLOC_CAP_SPIRAM);
     if (!m) return false;
     m->direction = HISTORY_DIR_SENT;

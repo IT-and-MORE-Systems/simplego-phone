@@ -302,16 +302,29 @@ static bool own_done(int slot, const char *msg_id, bool sent, bool waited)
     return true;
 }
 
-bool own_msg_refused(int slot, const char *text, const outbox_extra_t *x, int64_t written)
+static bool only_look(history_message_t *m, void *ctx)
+{
+    (void)m;
+    (void)ctx;
+    return false;                       /* only whether it is there */
+}
+
+bool own_msg_refused(int slot, const char *text, const outbox_extra_t *x, int64_t written, char *id)
 {
     /* survives a restart with the failed mark */
     if (own_active(slot) <= 0) return true;
-    char id[OUTBOX_ID_MAX] = "";
     int64_t ts = sg_stamp_real(written, sg_stamp_start());
-    /* only a line without a time needs a name, for the time it gets later */
-    if (sg_stamp_unset(ts)) chat_rx_new_msg_id(id);
-    bool ok = line_add(slot, text, id, HISTORY_STATUS_FAILED, ts, sg_stamp_start(), x);
-    if (ok && id[0]) own_msg_later(slot, id);
+    /* written again only when the chat says it is not there: while it cannot
+     * be read, a half-written one would be doubled */
+    esp_err_t there = id[0] ? smp_history_update_by_id((uint8_t)slot, id, only_look, NULL) : ESP_ERR_NOT_FOUND;
+    if (there != ESP_OK && there != ESP_ERR_NOT_FOUND) return false;
+    bool ok = there == ESP_OK;
+    if (!ok) {
+        if (!id[0]) chat_rx_new_msg_id(id);
+        ok = line_add(slot, text, id, HISTORY_STATUS_FAILED, ts, sg_stamp_start(), x);
+    }
+    /* a line without a time gets it later, by its name */
+    if (ok && sg_stamp_unset(ts) && id[0]) own_msg_later(slot, id);
     return ok;
 }
 

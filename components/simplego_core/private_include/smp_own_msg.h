@@ -33,8 +33,10 @@ bool own_msg_lines(void);
 void own_msg_check(int slot, history_message_t *m, int n);
 
 /** Phone 38b: a text the outbox refused, written at `written`: a line that
- *  says failed. False: the line is not on the card, the text is kept. */
-bool own_msg_refused(int slot, const char *text, const outbox_extra_t *x, int64_t written);
+ *  says failed. False: the line is not on the card, the text is kept. id:
+ *  "" at the first try, then the line's name (OUTBOX_ID_MAX bytes); a try
+ *  that failed half-way may have left the line, it is looked for first. */
+bool own_msg_refused(int slot, const char *text, const outbox_extra_t *x, int64_t written, char *id);
 
 /** Phone 38b, once per turn: when the clock is set, the messages that were
  *  written before get their time. True: a chat's times changed (also by

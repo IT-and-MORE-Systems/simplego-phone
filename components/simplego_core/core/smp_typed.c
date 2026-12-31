@@ -149,6 +149,7 @@ void typed_start(void)
 /* A refused text whose failed line the card did not take stays here, and is
  * written again (Phone 39b): it is not lost until a lock wipes it */
 static typed_t s_held;
+static char s_held_id[OUTBOX_ID_MAX];
 static bool s_has_held;
 static int64_t s_again_us;
 
@@ -156,7 +157,7 @@ static void refused_lines(void)
 {
     if (s_has_held) {
         if (esp_timer_get_time() < s_again_us) return;
-        if (!own_msg_refused(s_held.slot, s_held.text, &s_held.extra, s_held.written)) {
+        if (!own_msg_refused(s_held.slot, s_held.text, &s_held.extra, s_held.written, s_held_id)) {
             s_again_us = esp_timer_get_time() + HELD_AGAIN_US;
             return;
         }
@@ -165,8 +166,10 @@ static void refused_lines(void)
     }
     typed_t m;
     while (s_refused && xQueueReceive(s_refused, &m, 0) == pdTRUE) {
-        if (!own_msg_refused(m.slot, m.text, &m.extra, m.written)) {
+        char id[OUTBOX_ID_MAX] = "";
+        if (!own_msg_refused(m.slot, m.text, &m.extra, m.written, id)) {
             s_held = m;
+            memcpy(s_held_id, id, sizeof(s_held_id));
             s_has_held = true;
             s_again_us = esp_timer_get_time() + HELD_AGAIN_US;
             sodium_memzero(&m, sizeof(m));
