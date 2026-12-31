@@ -15,8 +15,9 @@
  *   sd state         the card's state, the writes so far
  *   sd fail N        the next N writes to the card report an error (a card
  *                    that is worn out); 0: they work again
- *   sd stuck N       the next N write commands leave the card waiting for its
- *                    data, as a CRC error on the way does (Phone 39b)
+ *   sd stuck N [m]   the next N write commands (with "m": of several blocks)
+ *                    leave the card waiting for their data, as a CRC error on
+ *                    the way does (Phone 39b)
  *   c6 dead|alive    the C6 is held in reset from now on, also over a
  *                    restart, or let go (then restart)
  *
@@ -75,6 +76,7 @@ static DRAM_ATTR volatile uint32_t s_writes;            /* begun since the start
 static DRAM_ATTR volatile during_t s_during[2];         /* by core */
 static int s_fail;
 static int s_stuck;
+static bool s_stuck_multi;
 
 #ifdef P4_PIN_SD_PWR
 static DRAM_ATTR volatile bool s_reset;                 /* cut, not pull */
@@ -193,7 +195,8 @@ bool p4_sdtest_write_begin(void)
 
 bool p4_sdtest_stuck(int slot, sdmmc_command_t *cmd)
 {
-    if (s_stuck <= 0 || !cmd->data || (cmd->opcode != MMC_WRITE_BLOCK_SINGLE && cmd->opcode != MMC_WRITE_BLOCK_MULTIPLE))
+    if (s_stuck <= 0 || !cmd->data || (cmd->opcode != MMC_WRITE_BLOCK_MULTIPLE &&
+                                       (s_stuck_multi || cmd->opcode != MMC_WRITE_BLOCK_SINGLE)))
         return false;
     s_stuck--;
     /* the command goes, its data never does */
@@ -265,6 +268,7 @@ bool p4_sdtest_line(const char *line)
         ESP_LOGI(TAG, "card: %s, %lu write(s)", S[p4_sd_state()], (unsigned long)s_writes);
     } else if (sscanf(line, "sd stuck %u", &n) == 1) {
         s_stuck = (int)n;
+        s_stuck_multi = strstr(line, " m") != NULL;
         ESP_LOGW(TAG, "%u write(s) will leave the card waiting", n);
     } else if (sscanf(line, "sd fail %u", &n) == 1) {
         s_fail = (int)n;

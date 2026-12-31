@@ -71,6 +71,7 @@ static volatile bool s_look;            /* the next status asks the card */
 static volatile bool s_fresh;           /* the drive was initialised by this p4_sd_mount */
 static int s_bad_writes;                /* the volume's lock is held */
 static bool s_try_write;                /* lost by its writes: a write has to work first */
+static bool s_data_failed;              /* a read or write command of this try failed */
 
 static void lost(sg_sd_state_t why)
 {
@@ -159,14 +160,23 @@ static esp_err_t card_transaction(int slot, sdmmc_command_t *cmd)
         if (err == ESP_OK) err = a.error;
         if (err != ESP_OK) return err;
     }
+    esp_err_t err = ESP_OK;
+    bool failed;
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
     if (p4_sdtest_stuck(slot, cmd)) {
-        end_transfer(slot);
-        return ESP_OK;
-    }
+        failed = true;
+    } else
 #endif
-    esp_err_t err = sdmmc_host_do_transaction(slot, cmd);
-    if (cmd->data && (err != ESP_OK || cmd->error != ESP_OK) && s_card && s_card->rca) end_transfer(slot);
+    {
+        err = sdmmc_host_do_transaction(slot, cmd);
+        failed = err != ESP_OK || cmd->error != ESP_OK;
+    }
+    if (failed && cmd->data) {
+        if (cmd->opcode == MMC_READ_BLOCK_SINGLE || cmd->opcode == MMC_READ_BLOCK_MULTIPLE ||
+            cmd->opcode == MMC_WRITE_BLOCK_SINGLE || cmd->opcode == MMC_WRITE_BLOCK_MULTIPLE)
+            s_data_failed = true;
+        if (s_card && s_card->rca) end_transfer(slot);
+    }
     return err;
 }
 
@@ -207,7 +217,12 @@ static esp_err_t transfer(bool write, unsigned char *buf, uint32_t sector, UINT 
         if (t == FAST_TRIES && full > SLOW_KHZ)
             slow = s_host.set_card_clk(s_host.slot, SLOW_KHZ) == ESP_OK;
         int64_t t0 = esp_timer_get_time();
+        s_data_failed = false;
         err = write ? sdmmc_write_sectors(s_card, buf, sector, n) : sdmmc_read_sectors(s_card, buf, sector, n);
+        /* ESP-IDF 6.1.1 gives back the result of the command after a failed
+         * write of several blocks (how many were written): once the transfer
+         * is ended that one works, and the write looks done */
+        if (err == ESP_OK && s_data_failed) err = ESP_ERR_INVALID_CRC;
         if (err == ESP_OK || esp_timer_get_time() - t0 > LONG_US || !answers()) break;
     }
     if (slow) s_host.set_card_clk(s_host.slot, full);
