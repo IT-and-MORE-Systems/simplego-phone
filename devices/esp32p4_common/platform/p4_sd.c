@@ -50,6 +50,15 @@ static const char *TAG = "P4_SD";
 /* writes in a row that fail although the card answers: it is worn out or
  * read-only, not one bad place */
 #define BAD_WRITES 12
+/* a transfer that fails is done again: at the card's speed, then slowly */
+#define TRIES      4
+#define FAST_TRIES 2
+#define SLOW_KHZ   10000
+#define LONG_US    2000000      /* a try that took this long is not repeated */
+/* the card's states in which it waits for the rest of a transfer, and busy */
+#define STATE_DATA 5
+#define STATE_RCV  6
+#define STATE_PRG  7
 #define PROBE_FILE SG_PLATFORM_SD_MOUNT_POINT "/sg_probe.bin"
 
 static sdmmc_card_t *s_card;            /* set once the drive is there (set_up); stays */
@@ -104,6 +113,35 @@ static esp_err_t card_width(int slot, size_t width)
     return sdmmc_host_set_bus_width(slot, width);
 }
 
+/* the card's state (4: ready for a command), -1 without an answer */
+static int card_state(int slot)
+{
+    sdmmc_command_t c = { .opcode = MMC_SEND_STATUS, .arg = MMC_ARG_RCA(s_card->rca), .flags = SCF_CMD_AC | SCF_RSP_R1,
+                          .timeout_ms = 100 };
+    for (int i = 0; i < 2; i++) {
+        if (sdmmc_host_do_transaction(slot, &c) == ESP_OK && c.error == ESP_OK)
+            return (int)MMC_R1_CURRENT_STATE_STATUS(c.response[0]);
+    }
+    return -1;
+}
+
+/* A block the card did not take, a CRC error on the way (Phone 39b), leaves
+ * the card waiting for the rest of the transfer. ESP-IDF 6.1.1 does not end
+ * it (its development branch does, 891e5b4d): every later command failed until
+ * the card was set up anew, about 20 s later. STOP_TRANSMISSION ends it, here,
+ * before the driver goes on to wait for a card that cannot become ready. */
+static void end_transfer(int slot)
+{
+    int state = card_state(slot);
+    if (state != STATE_DATA && state != STATE_RCV) return;
+    sdmmc_command_t stop = { .opcode = MMC_STOP_TRANSMISSION, .flags = SCF_CMD_AC | SCF_RSP_R1B | SCF_WAIT_BUSY,
+                             .timeout_ms = 1000 };
+    sdmmc_host_do_transaction(slot, &stop);
+    /* the card may still program what it has */
+    for (int64_t t0 = esp_timer_get_time(); card_state(slot) == STATE_PRG && esp_timer_get_time() - t0 < 500000;)
+        vTaskDelay(1);
+}
+
 static esp_err_t card_transaction(int slot, sdmmc_command_t *cmd)
 {
     static uint32_t app_arg;
@@ -121,7 +159,15 @@ static esp_err_t card_transaction(int slot, sdmmc_command_t *cmd)
         if (err == ESP_OK) err = a.error;
         if (err != ESP_OK) return err;
     }
-    return sdmmc_host_do_transaction(slot, cmd);
+#if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+    if (p4_sdtest_stuck(slot, cmd)) {
+        end_transfer(slot);
+        return ESP_OK;
+    }
+#endif
+    esp_err_t err = sdmmc_host_do_transaction(slot, cmd);
+    if (cmd->data && (err != ESP_OK || cmd->error != ESP_OK) && s_card && s_card->rca) end_transfer(slot);
+    return err;
 }
 
 /* FatFs mounts: the card is set up in the place of the one before */
@@ -146,11 +192,36 @@ static DSTATUS drv_init(unsigned char pdrv)
     return 0;
 }
 
+/* One read or write, again when it fails: the card takes the same sectors a
+ * second time (Phone 39b: errors on the lines come and go, and more often at
+ * the faster clock). The last tries run slowly. A card that does not answer,
+ * or a try that hung, ends it at once. */
+static esp_err_t transfer(bool write, unsigned char *buf, uint32_t sector, UINT n)
+{
+    /* the clock the card was set up with */
+    uint32_t full = s_card->max_freq_khz < (uint32_t)s_host.max_freq_khz ? s_card->max_freq_khz : (uint32_t)s_host.max_freq_khz;
+    esp_err_t err = ESP_FAIL;
+    int t;
+    bool slow = false;
+    for (t = 0; t < TRIES; t++) {
+        if (t == FAST_TRIES && full > SLOW_KHZ)
+            slow = s_host.set_card_clk(s_host.slot, SLOW_KHZ) == ESP_OK;
+        int64_t t0 = esp_timer_get_time();
+        err = write ? sdmmc_write_sectors(s_card, buf, sector, n) : sdmmc_read_sectors(s_card, buf, sector, n);
+        if (err == ESP_OK || esp_timer_get_time() - t0 > LONG_US || !answers()) break;
+    }
+    if (slow) s_host.set_card_clk(s_host.slot, full);
+    if (err == ESP_OK && t)
+        ESP_LOGW(TAG, "a %s of %u sector(s) went through at try %d%s", write ? "write" : "read", (unsigned)n, t + 1,
+                 slow ? ", slowly" : "");
+    return err;
+}
+
 static DRESULT drv_read(unsigned char pdrv, unsigned char *buf, uint32_t sector, UINT n)
 {
     (void)pdrv;
     if (s_state != SG_SD_OK && !s_fresh) return RES_NOTRDY;
-    if (sdmmc_read_sectors(s_card, buf, sector, n) == ESP_OK) return RES_OK;
+    if (transfer(false, buf, sector, n) == ESP_OK) return RES_OK;
     if (!answers()) lost(SG_SD_NONE);
     return RES_ERROR;
 }
@@ -160,10 +231,10 @@ static DRESULT drv_write(unsigned char pdrv, const unsigned char *buf, uint32_t 
     (void)pdrv;
     if (s_state != SG_SD_OK && !s_fresh) return RES_NOTRDY;
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
-    bool ok = p4_sdtest_write_begin() && sdmmc_write_sectors(s_card, buf, sector, n) == ESP_OK;
+    bool ok = p4_sdtest_write_begin() && transfer(true, (unsigned char *)buf, sector, n) == ESP_OK;
     p4_sdtest_write_end();
 #else
-    bool ok = sdmmc_write_sectors(s_card, buf, sector, n) == ESP_OK;
+    bool ok = transfer(true, (unsigned char *)buf, sector, n) == ESP_OK;
 #endif
     if (ok) {
         s_bad_writes = 0;

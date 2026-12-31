@@ -23,6 +23,7 @@ sg_sd_state_t p4_sd_state(void);
 void p4_sd_check(void);
 
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+#include "sd_protocol_types.h"
 /** Test builds: the "sd ..." and "c6 ..." console lines (p4_sdtest.c).
  *  False: not one of them. */
 bool p4_sdtest_line(const char *line);
@@ -31,6 +32,8 @@ void p4_sdtest_boot(void);
 /** Around each write to the card; false: it is to fail. */
 bool p4_sdtest_write_begin(void);
 void p4_sdtest_write_end(void);
+/* a write command made to fail as on a CRC error on the way ("sd stuck") */
+bool p4_sdtest_stuck(int slot, sdmmc_command_t *cmd);
 #endif
 
 #endif /* P4_SD_H */

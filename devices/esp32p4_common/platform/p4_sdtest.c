@@ -15,6 +15,8 @@
  *   sd state         the card's state, the writes so far
  *   sd fail N        the next N writes to the card report an error (a card
  *                    that is worn out); 0: they work again
+ *   sd stuck N       the next N write commands leave the card waiting for its
+ *                    data, as a CRC error on the way does (Phone 39b)
  *   c6 dead|alive    the C6 is held in reset from now on, also over a
  *                    restart, or let go (then restart)
  *
@@ -39,6 +41,8 @@
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/gptimer.h"
+#include "driver/sdmmc_host.h"
+#include "sd_protocol_defs.h"
 #include "esp_attr.h"
 #include "esp_cpu.h"
 #include "esp_log.h"
@@ -70,6 +74,7 @@ static RTC_NOINIT_ATTR struct {
 static DRAM_ATTR volatile uint32_t s_writes;            /* begun since the start */
 static DRAM_ATTR volatile during_t s_during[2];         /* by core */
 static int s_fail;
+static int s_stuck;
 
 #ifdef P4_PIN_SD_PWR
 static DRAM_ATTR volatile bool s_reset;                 /* cut, not pull */
@@ -186,6 +191,19 @@ bool p4_sdtest_write_begin(void)
     return false;
 }
 
+bool p4_sdtest_stuck(int slot, sdmmc_command_t *cmd)
+{
+    if (s_stuck <= 0 || !cmd->data || (cmd->opcode != MMC_WRITE_BLOCK_SINGLE && cmd->opcode != MMC_WRITE_BLOCK_MULTIPLE))
+        return false;
+    s_stuck--;
+    /* the command goes, its data never does */
+    sdmmc_command_t c = { .opcode = cmd->opcode, .arg = cmd->arg, .flags = SCF_CMD_AC | SCF_RSP_R1, .timeout_ms = 1000 };
+    esp_err_t err = sdmmc_host_do_transaction(slot, &c);
+    ESP_LOGW(TAG, "a write left the card waiting (%s)", esp_err_to_name(err == ESP_OK ? c.error : err));
+    cmd->error = ESP_ERR_INVALID_CRC;
+    return true;
+}
+
 void p4_sdtest_write_end(void)
 {
     s_during[0] = s_during[1] = DUR_NOTHING;
@@ -245,6 +263,9 @@ bool p4_sdtest_line(const char *line)
     if (strcmp(line, "sd state") == 0) {
         static const char *const S[] = { "there", "none", "does not answer" };
         ESP_LOGI(TAG, "card: %s, %lu write(s)", S[p4_sd_state()], (unsigned long)s_writes);
+    } else if (sscanf(line, "sd stuck %u", &n) == 1) {
+        s_stuck = (int)n;
+        ESP_LOGW(TAG, "%u write(s) will leave the card waiting", n);
     } else if (sscanf(line, "sd fail %u", &n) == 1) {
         s_fail = (int)n;
         ESP_LOGW(TAG, "%u write(s) will fail", n);
