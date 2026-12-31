@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "sodium.h"
 
 #include "smp_chat.h"
@@ -257,6 +258,35 @@ static void act_free(act_t *a)
     sodium_memzero(a, sizeof(*a));
 }
 
+/* Sent, and the card did not take the change of the own line (Phone 39b):
+ * kept here and written again, until it is on the card or a lock wipes it */
+#define LATE_N 8
+#define LATE_AGAIN_US 5000000LL
+static act_t s_late[LATE_N];
+static int s_late_n;
+static int64_t s_late_next;
+
+static void late_drop(int i)
+{
+    act_free(&s_late[i]);
+    memmove(&s_late[i], &s_late[i + 1], (size_t)(--s_late_n - i) * sizeof(act_t));
+    memset(&s_late[s_late_n], 0, sizeof(act_t));
+}
+
+/* takes a's text over */
+static void late_keep(act_t *a)
+{
+    if (s_late_n == LATE_N) {
+        ESP_LOGE(TAG, "a change of a message is lost: too many wait for the card");
+        late_drop(0);
+    }
+    s_late[s_late_n++] = *a;
+    a->text = NULL;
+    s_late_next = esp_timer_get_time() + LATE_AGAIN_US;
+}
+
+static void late_write(void);
+
 static act_t *s_q;          /* ACT_MAX, PSRAM, made by the first request */
 static int s_n;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -343,6 +373,9 @@ void msg_act_drop(void)
         sodium_memzero(texts[i], strlen(texts[i]));
         heap_caps_free(texts[i]);
     }
+    s_late_next = 0;                    /* one last try for what was sent */
+    late_write();
+    while (s_late_n) late_drop(s_late_n - 1);
 }
 
 /* ============================================================
@@ -462,6 +495,7 @@ static bool act_run(act_t *a, bool offline)
         goto out;
     }
     esp_err_t err = smp_history_update_by_id((uint8_t)slot, a->id, apply_change, a);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) late_keep(a);
     ESP_LOGI(TAG, "%s for contact [%d] sent%s", kind_name(a->kind), slot,
              err == ESP_OK ? " and stored" : ", not stored");
     ok = true;
@@ -477,8 +511,25 @@ out:
     return ok;
 }
 
+/* the changes the card did not take, one look in a while; applying one again
+ * changes nothing */
+static void late_write(void)
+{
+    if (!s_late_n || esp_timer_get_time() < s_late_next) return;
+    s_late_next = esp_timer_get_time() + LATE_AGAIN_US;
+    while (s_late_n) {
+        int slot = s_late[0].slot;
+        esp_err_t err = smp_history_update_by_id((uint8_t)slot, s_late[0].id, apply_change, &s_late[0]);
+        if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) return;
+        ESP_LOGI(TAG, "a change of a message for contact [%d] is stored now", slot);
+        late_drop(0);
+        if (smp_get_active_contact() == slot && !smp_history_show_new(slot)) smp_request_load_history(slot);
+    }
+}
+
 void msg_act_process(bool offline)
 {
+    late_write();
     for (;;) {
         act_t a;
         bool got = false;

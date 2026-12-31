@@ -32,6 +32,7 @@ static const char *TAG = "TYPED";
 #define TYPED_PRIO  8           /* above all that computes on core 0: a KEM key (task pq_crypto) takes half a
                                  * second. This one mostly waits for the flash */
 #define TYPED_END_MS 5000
+#define HELD_AGAIN_US 5000000LL   /* a line the card did not take: again after this */
 
 /* Phone 27: the text travels as a PSRAM copy of its own length (up to
  * SG_TEXT_MAX as sent); whoever takes an entry from a queue wipes and frees
@@ -145,11 +146,32 @@ void typed_start(void)
     if (!s_task) ESP_LOGE(TAG, "no task: typed texts are stored by the App Task");
 }
 
+/* A refused text whose failed line the card did not take stays here, and is
+ * written again (Phone 39b): it is not lost until a lock wipes it */
+static typed_t s_held;
+static bool s_has_held;
+static int64_t s_again_us;
+
 static void refused_lines(void)
 {
+    if (s_has_held) {
+        if (esp_timer_get_time() < s_again_us) return;
+        if (!own_msg_refused(s_held.slot, s_held.text, &s_held.extra, s_held.written)) {
+            s_again_us = esp_timer_get_time() + HELD_AGAIN_US;
+            return;
+        }
+        typed_wipe(&s_held);
+        s_has_held = false;
+    }
     typed_t m;
     while (s_refused && xQueueReceive(s_refused, &m, 0) == pdTRUE) {
-        own_msg_refused(m.slot, m.text, &m.extra, m.written);
+        if (!own_msg_refused(m.slot, m.text, &m.extra, m.written)) {
+            s_held = m;
+            s_has_held = true;
+            s_again_us = esp_timer_get_time() + HELD_AGAIN_US;
+            sodium_memzero(&m, sizeof(m));
+            return;
+        }
         typed_wipe(&m);
     }
 }
@@ -174,6 +196,7 @@ void typed_stop(void)
         s_task = false;
     }
     while (typed_step(0)) {}            /* one that came in beside the end */
+    s_again_us = 0;                     /* one last try */
     refused_lines();
 }
 
@@ -184,6 +207,8 @@ bool typed_free(void)
     typed_t m;
     while (s_in && xQueueReceive(s_in, &m, 0) == pdTRUE) typed_wipe(&m);
     while (s_refused && xQueueReceive(s_refused, &m, 0) == pdTRUE) typed_wipe(&m);
+    if (s_has_held) typed_wipe(&s_held);
+    s_has_held = false;
     if (s_in) vQueueDelete(s_in);
     if (s_refused) vQueueDelete(s_refused);
     if (s_ended) vSemaphoreDelete(s_ended);
