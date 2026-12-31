@@ -630,8 +630,11 @@ static smp_agent_result_t handle_agent_msg(const uint8_t *body, size_t body_len,
     chat_rx_out_t out = { 0 };
     if (inner_tag == 'M') {
         // A_MSG: the chat message body (JSON, JSON batch or compressed)
-        if (!chat_rx_msg_body(contact_idx, &body[inner_off + 1], body_len - (size_t)inner_off - 1, rx, &out))
+        if (!chat_rx_msg_body(contact_idx, &body[inner_off + 1], body_len - (size_t)inner_off - 1, rx, &out)) {
+            /* the card is there and did not take it: the user hears why */
+            if (smp_storage_sd_available()) smp_notify_ui_status("The memory card could not save. Trying again.");
             return keep_at_relay("the message was not stored");
+        }
     } else if (inner_tag == 'V') {
         // Session 37: Update delivery high-water mark on SD history
         // SimpleX receipts come in order, so mark all up to current count
