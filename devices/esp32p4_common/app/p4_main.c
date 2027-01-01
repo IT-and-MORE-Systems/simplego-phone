@@ -241,7 +241,8 @@ static bool lock_in_place(void)
      * start), in the reverse order of activation; their hooks and grants go */
     p4_apps_close(ui_lock_closing_is_switch() ? SG_LOCK_PROFILE_SWITCH : SG_LOCK_DEACTIVATED);
     /* Apps 19: and none is in a read or a write of the core's any more */
-    if (!p4_apps_quiet(4000)) return false;
+    /* a card that hesitates can hold a write for seconds: that is waited for */
+    if (!p4_apps_quiet(12000)) return false;
     /* Phone 19d: Tor's start (simulated in test builds) ends; done already
      * when the Tor App runs (its lock_state), needed for the simulator */
     p4_tor_end();

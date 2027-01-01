@@ -39,6 +39,7 @@ static EXT_RAM_BSS_ATTR note_t s_wait[NOTES];     /* PSRAM: as little internal R
 static int s_n;
 static lv_obj_t *s_card;
 static char s_card_app[48];
+static EXT_RAM_BSS_ATTR note_t s_read;             /* what the card says, until it was read or its time is over */
 static lv_timer_t *s_timer;
 
 static void card_y(void *o, int32_t y) { lv_obj_set_style_translate_y(o, y, 0); }
@@ -51,6 +52,7 @@ static void card_drop(void)
     }
     s_card = NULL;
     sodium_memzero(s_card_app, sizeof(s_card_app));
+    sodium_memzero(&s_read, sizeof(s_read));
     if (s_timer) lv_timer_pause(s_timer);
 }
 
@@ -122,6 +124,7 @@ static void card_show(const note_t *n)
     lv_obj_set_width(t, lv_pct(100));
     lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
     memcpy(s_card_app, n->app, sizeof(s_card_app));
+    s_read = *n;
     if (!s_timer) s_timer = lv_timer_create(time_up, SHOW_MS, NULL);
     lv_timer_reset(s_timer);
     lv_timer_resume(s_timer);
@@ -175,6 +178,11 @@ void ui_note_opened(void)
 
 void ui_note_cover(void)
 {
+    /* the lock came before its time was over: it waits again */
+    if (s_card && s_read.app[0] && s_n < NOTES) {
+        s_read.n = 1;
+        s_wait[s_n++] = s_read;
+    }
     card_drop();
 }
 

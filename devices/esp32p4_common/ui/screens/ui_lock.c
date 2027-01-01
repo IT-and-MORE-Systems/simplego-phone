@@ -712,11 +712,12 @@ void ui_lock_wait_closed(void)
  * instead of at the next refresh. */
 static void show_now(void)
 {
-    ui_note_cover();                /* Apps 19: no App's card over the lock */
+    ui_note_cover();                /* Apps 19: no App's card over the lock; one nobody has read waits */
     s_kind = sg_profile_lock_kind();
     ui_go_rest();                   /* a GO tap waiting for a second one is dropped */
     ui_nav_lock_cut();
     surface_build();
+    if (ui_note_waiting() && !s_surface_deact && s_kind != SG_LOCK_KIND_CALC) ui_standby_remind(true);
     p4_board_frame_mark(s_t0);
     lv_refr_now(NULL);
     if (s_app_gone != UI_APP_LOCK_NONE) {

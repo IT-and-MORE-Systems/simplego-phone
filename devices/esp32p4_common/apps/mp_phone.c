@@ -405,16 +405,27 @@ static void tick_cb(lv_timer_t *t)
     if (W.tick && !atomic_load(&W.stop)) W.tick(W.app);
 }
 
-static void task_free(void)
+/* W's task and its end: an App step (Switch off, Remove) and a lock can stop
+ * the worker at the same moment. Held for a look only, never while waiting. */
+static portMUX_TYPE s_w_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* the worker is out: whoever sees it first takes it away. True: none is left. */
+static bool task_done(void)
 {
-    vTaskDeleteWithCaps(W.task);
-    memset(&W, 0, sizeof(W));
+    portENTER_CRITICAL(&s_w_mux);
+    TaskHandle_t t = W.task;
+    bool mine = t && atomic_load(&W.gone);
+    if (mine) W.task = NULL, W.step = NULL, W.tick = NULL, W.app = NULL;
+    portEXIT_CRITICAL(&s_w_mux);
+    if (mine) vTaskDeleteWithCaps(t);
+    return mine || !t;
 }
 
 sg_app_err_t mp_phone_worker_start(bool (*step)(void *app), void (*tick)(void *app), void *app)
 {
-    if (W.task && !atomic_load(&W.gone)) return SG_APP_E_BUSY;
-    if (W.task) task_free();
+    if (!task_done()) return SG_APP_E_BUSY;
+    atomic_store(&W.stop, false);
+    atomic_store(&W.gone, false);
     W.step = step;
     W.tick = tick;
     W.app = app;
@@ -433,18 +444,20 @@ sg_app_err_t mp_phone_worker_start(bool (*step)(void *app), void (*tick)(void *a
 
 sg_app_err_t mp_phone_worker_stop(int ms)
 {
-    if (!W.task) return SG_APP_OK;
-    atomic_store(&W.stop, true);
+    portENTER_CRITICAL(&s_w_mux);
+    bool runs = W.task != NULL;
+    if (runs) atomic_store(&W.stop, true);
+    portEXIT_CRITICAL(&s_w_mux);
+    if (!runs) return SG_APP_OK;
     mp_phone_ui_lock();
     if (W.timer) lv_timer_delete(W.timer);
     W.timer = NULL;
     mp_phone_ui_unlock();
-    xTaskNotifyGive(W.task);
-    for (int64_t until = esp_timer_get_time() + (int64_t)ms * 1000; !atomic_load(&W.gone);) {
+    /* it sleeps 50 ms at most, so it is not woken: its task may be gone already */
+    for (int64_t until = esp_timer_get_time() + (int64_t)ms * 1000; !task_done();) {
         if (esp_timer_get_time() >= until) return SG_APP_E_STOP;
         vTaskDelay(1);
     }
-    task_free();
     return SG_APP_OK;
 }
 
