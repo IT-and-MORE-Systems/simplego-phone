@@ -135,6 +135,18 @@ wire a payload is a chat message of content type `simplego.app` with the
 App ID and the bytes in base64; a simplex-chat bot reads them from
 `chatItem.content.msgContent` (`app`, `data`).
 
+An App may add a readable text to a payload (`sg_app_payload_send_text()`):
+up to `SG_APP_TEXT_MAX` (500) bytes of plain UTF-8, cut between characters,
+for somebody without the App. Text and data share one message, so the room
+for data shrinks (`sg_app_payload_room()`), and data that does not fit is
+refused. Without a text the message is "SimpleGo app data", as before. A
+device where the App takes the payload shows nothing in the chat. Where
+there is no such App, or the App's `valid` says that it cannot use the
+payload, the text stands in the chat as an ordinary received message, drawn
+as it is, without formatting and without links
+(`HISTORY_FLAG_PLAIN`); it stays a text, also when the App is installed
+later. The fixed text is never shown.
+
 ## The check of this build
 
 `D:\SimpleGo\build\27-ext\coretest` (outside the repository, not committed)
