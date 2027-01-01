@@ -116,5 +116,6 @@ bool ui_preview_filter(uint8_t flags, const char *text, size_t len, char *out, s
 {
     if ((flags & HISTORY_FLAG_INFO_REC) && len > 2 && text[0] == 'F' && text[1] == '\x1f')
         return record_filter(text, len, out, cap);
+    if (flags & HISTORY_FLAG_PLAIN) return false;       /* as it is (Apps 19) */
     return ui_md_plain(text, len, UI_PREVIEW_SECRET, out, cap);
 }

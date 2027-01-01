@@ -1039,7 +1039,10 @@ static int32_t cell_fill(conv_ctx_t *c, lv_obj_t *cell, const char *text, bool o
     size_t cut_n = strlen(text) + 1;
     join_ud_t *ud = NULL;
     size_t off = 0, len = 0;
-    if (!deleted && sl_find(text, &off, &len)) {
+    /* Apps 19: the text of an App's payload is shown as it is, without
+     * formatting and without links */
+    bool plain = flags & HISTORY_FLAG_PLAIN;
+    if (!deleted && !plain && sl_find(text, &off, &len)) {
         /* the words around the link; the link itself becomes "Tap to join" */
         ud = lv_malloc_zeroed(sizeof(*ud));
         if (ud) {
@@ -1063,7 +1066,7 @@ static int32_t cell_fill(conv_ctx_t *c, lv_obj_t *cell, const char *text, bool o
         w = LV_MAX(w, 250);
     }
     lv_obj_t *rich = NULL;
-    if (body_txt[0] && !deleted) {
+    if (body_txt[0] && !deleted && !plain) {
         /* Phone 19j: SimpleX's formatting, if the message has any */
         ui_rich_cfg_t rc = {
             .max_w = max_w, .own = false, .fg = 0xF2F2F2, .cached = blk,

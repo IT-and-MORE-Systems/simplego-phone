@@ -182,7 +182,8 @@ static void row_preview(int idx, const sg_chat_summary_t *s, bool have, char *ou
     size_t off = 0, len = 0;
     /* the preview is cut: a long link may end in the middle */
     const char *web = strstr(s->preview, "https://");
-    if (sl_find(s->preview, &off, &len) || strstr(s->preview, "simplex:/") || (web && strchr(web, '#'))) {
+    bool plain = s->flags & HISTORY_FLAG_PLAIN;     /* Apps 19: no links in it */
+    if (!plain && (sl_find(s->preview, &off, &len) || strstr(s->preview, "simplex:/") || (web && strchr(web, '#')))) {
         /* a link in a preview: the long link would fill the row */
         snprintf(out, cap, "%s%s", s->outgoing ? ui_str(S_YOU_PREFIX) : "", ui_str(S_TAP_TO_JOIN));
         return;
