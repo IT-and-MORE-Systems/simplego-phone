@@ -32,14 +32,22 @@ static const char *TAG = "P4_MEM";
 
 static volatile uint32_t s_fail_n;
 static volatile size_t s_fail_size;
+static volatile uint32_t s_fail_caps, s_fail_low;       /* what it had to be, and the lowest internal RAM when one failed */
+static char s_fail_task[configMAX_TASK_NAME_LEN];
 
-/* called inside the allocator: count, nothing more */
+/* called inside the allocator: note it, nothing more */
 static void failed_alloc(size_t size, uint32_t caps, const char *function_name)
 {
-    (void)caps;
     (void)function_name;
     s_fail_n++;
     s_fail_size = size;
+    s_fail_caps = caps;
+    s_fail_low = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    const char *t = xPortInIsrContext() ? "interrupt" : xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED ? "start" : pcTaskGetName(NULL);
+    for (size_t i = 0; i < sizeof(s_fail_task); i++) {
+        s_fail_task[i] = i + 1 < sizeof(s_fail_task) ? t[i] : '\0';
+        if (!t[i]) break;
+    }
 }
 
 uint32_t p4_mem_failures(size_t *last_size)
@@ -391,7 +399,8 @@ void p4_mem_report(void)
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned long)fails);
-    if (fails) ESP_LOGW(TAG, "the last failed allocation asked for %u bytes", (unsigned)last);
+    if (fails) ESP_LOGW(TAG, "the last failed allocation asked for %u bytes (caps 0x%lx, task %s, internal RAM free then %lu)",
+                        (unsigned)last, (unsigned long)s_fail_caps, s_fail_task, (unsigned long)s_fail_low);
 #if CONFIG_SG_MEM_TRACK
     sg_mem_stats_t ms;
     sg_mem_stats(&ms);

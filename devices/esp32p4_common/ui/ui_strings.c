@@ -1558,8 +1558,13 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
                        "Nur zusammen funktioniert sie. Lade und aktiviere diese App zuerst." },
     [S_NEEDS_OPEN] = { "Show %s", "%s zeigen" },
     [S_OFF_T] = { "Switch off %s?", "%s ausschalten?" },
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
     [S_FN_CHECKIN] = { "Check in", "Melden" },
     [S_FN_CHECKIN_SUB] = { "Moneypenny asks for your code", "Moneypenny fragt nach deinem Code" },
+#else
+    [S_FN_CHECKIN] = { "", "" },
+    [S_FN_CHECKIN_SUB] = { "", "" },
+#endif
 };
 
 static const char *const s_wday[UI_LANG_COUNT][7] = {

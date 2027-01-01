@@ -16,8 +16,6 @@
 #include "esp_timer.h"
 #include "sodium.h"
 
-static const char *TAG = "P4_AES";
-
 int p4_app_aes256gcm(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, size_t aad_len, uint8_t *buf,
                      size_t n, uint8_t tag[16])
 {
@@ -36,6 +34,8 @@ int p4_app_aes256gcm(const uint8_t key[32], const uint8_t nonce[12], const uint8
 }
 
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
+
+static const char *TAG = "P4_AES";
 
 static bool is(const uint8_t *b, size_t n, const char *hex)
 {
