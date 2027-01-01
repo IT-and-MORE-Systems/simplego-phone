@@ -41,6 +41,9 @@ endif()
 if(CONFIG_SIMPLEGO_APP_TRADECRAFT)
     p4_app_pictures(tradecraft_1 tradecraft_2 tradecraft_3)
 endif()
+if(CONFIG_SIMPLEGO_APP_MONEYPENNY)
+    p4_app_pictures(moneypenny_1 moneypenny_2 moneypenny_3)
+endif()
 set(DEVICE_INCLUDE_DIRS
     "${P4_COMMON}/app"
     "${P4_COMMON}/apps"

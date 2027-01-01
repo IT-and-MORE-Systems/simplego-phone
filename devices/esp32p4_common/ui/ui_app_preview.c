@@ -46,6 +46,9 @@ static const struct {
 #if CONFIG_SIMPLEGO_APP_TRADECRAFT
     [UI_APP_TRADECRAFT] = { 3, { BOTH(tradecraft_1), BOTH(tradecraft_2), BOTH(tradecraft_3) } },
 #endif
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+    [UI_APP_MONEYPENNY] = { 3, { BOTH(moneypenny_1), BOTH(moneypenny_2), BOTH(moneypenny_3) } },
+#endif
 };
 
 /* an App shows its pictures only as a whole: none if one of them is in the
