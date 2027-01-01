@@ -46,6 +46,7 @@
 #include "sg_transport_core.h" // transport mode, slot generations
 #include "sg_xftp.h"
 #include "sg_app_http_int.h" // Apps 19: an App's requests over Tor
+#include "sg_app_store_int.h" // and its records
 #include "sg_app_files.h"    // Apps 19: the Vault's files for an App
 #include "xftp_client.h"
 #include "sg_transport_test.h" // test builds: the test transport
@@ -268,6 +269,12 @@ int simplego_core_reset(void)
     }
     /* Apps 19: an App's request; its stream is down, its buffers are wiped */
     if (!sg_app_http_end(3000)) return -1;
+    /* and nobody in an App's records: the App host's steps run on a task of
+     * their own that no lock waits for */
+    if (!sg_app_store_end(12000)) {
+        ESP_LOGE(TAG, "reset: an App's record is still being written");
+        return -1;
+    }
     /* a file download ends within one stream wait once its stream is
      * shut down; its keys and buffers are freed when it returns */
     for (int i = 0; i < 60 && xftp_client_busy(); i++) vTaskDelay(pdMS_TO_TICKS(50));

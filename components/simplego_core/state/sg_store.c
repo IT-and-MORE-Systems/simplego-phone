@@ -302,7 +302,9 @@ static int r_next(sg_store_r_t *r)
 {
     if (!sg_platform_storage_lock(LOCK_MS)) return SG_STORE_ERR_IO;
     size_t got = fread(r->ct, 1, SG_STORE_BLOCK, r->f);
+    bool io = got != SG_STORE_BLOCK && ferror(r->f);
     sg_platform_storage_unlock();
+    if (io) return SG_STORE_ERR_IO;                         /* the card did not give it: says nothing about the file */
     if (got != SG_STORE_BLOCK) return SG_STORE_ERR_AUTH;   /* cut off before FINAL */
     size_t hdr = 0;
     if (r->first) {
@@ -331,7 +333,9 @@ static int r_next(sg_store_r_t *r)
         uint8_t extra;
         if (!sg_platform_storage_lock(LOCK_MS)) return SG_STORE_ERR_IO;
         size_t more = fread(&extra, 1, 1, r->f);
+        bool io = more == 0 && ferror(r->f);
         sg_platform_storage_unlock();
+        if (io) return SG_STORE_ERR_IO;
         if (more != 0) return SG_STORE_ERR_AUTH;
         r->done = true;
     }

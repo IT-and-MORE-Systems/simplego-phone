@@ -29,6 +29,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs.h"
@@ -69,7 +70,27 @@ static uint32_t s_looked;
 static SemaphoreHandle_t s_mu;
 static StaticSemaphore_t s_mu_buf;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+/* The App host takes its steps (Get, Remove) on a task no lock waits for. So
+ * the core's reset waits here: who is in a call, and nobody comes in any more
+ * (sg_app_store_end). The reset puts both back. */
+static int s_in;
+static bool s_closed;
 
+/* false: the profile goes, nothing is read or written any more */
+static bool enter(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    bool go = !s_closed;
+    if (go) s_in++;
+    portEXIT_CRITICAL(&s_mux);
+    return go;
+}
+static void leave(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_in--;
+    portEXIT_CRITICAL(&s_mux);
+}
 static void lock(void)
 {
     portENTER_CRITICAL(&s_mux);
@@ -78,6 +99,28 @@ static void lock(void)
     xSemaphoreTake(s_mu, portMAX_DELAY);
 }
 static void unlock(void) { xSemaphoreGive(s_mu); }
+static bool closed(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    bool c = s_closed;
+    portEXIT_CRITICAL(&s_mux);
+    return c;
+}
+
+bool sg_app_store_end(uint32_t ms)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_closed = true;
+    portEXIT_CRITICAL(&s_mux);
+    for (uint32_t t = 0;; t += 5) {
+        portENTER_CRITICAL(&s_mux);
+        int in = s_in;
+        portEXIT_CRITICAL(&s_mux);
+        if (in == 0) return true;
+        if (t >= ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(5) ? pdMS_TO_TICKS(5) : 1);
+    }
+}
 
 static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static uint32_t get32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -276,7 +319,7 @@ static bool large_save(row_t *r, list_t *l, const uint8_t *data, size_t len)
         return false;
     }
     s_looked &= ~(1u << (r - l->r));
-    look(l, r);
+    if (!closed()) look(l, r);          /* a lock waits: the next load does it */
     return true;
 }
 
@@ -295,7 +338,7 @@ static bool large_destroy(const row_t *r)
 
 /* ---- the calls ---- */
 
-int sg_app_store_load(const char *app_id, const char *name, uint8_t *buf, size_t cap, size_t *len)
+static int store_load_in(const char *app_id, const char *name, uint8_t *buf, size_t cap, size_t *len)
 {
     row_t k;
     if (!buf || !cap || !len || !row_key(app_id, name, &k)) return SG_APP_STORE_ARG;
@@ -315,7 +358,15 @@ int sg_app_store_load(const char *app_id, const char *name, uint8_t *buf, size_t
     return rc;
 }
 
-int sg_app_store_save(const char *app_id, const char *name, const uint8_t *buf, size_t len, sg_app_store_kind_t kind)
+int sg_app_store_load(const char *app_id, const char *name, uint8_t *buf, size_t cap, size_t *len)
+{
+    if (!enter()) return SG_APP_STORE_NOT_NOW;
+    int rc = store_load_in(app_id, name, buf, cap, len);
+    leave();
+    return rc;
+}
+
+static int store_save_in(const char *app_id, const char *name, const uint8_t *buf, size_t len, sg_app_store_kind_t kind)
 {
     row_t k;
     const size_t max = kind == SG_APP_STORE_SMALL ? SG_APP_STORE_SMALL_MAX : SG_APP_STORE_MAX;
@@ -362,7 +413,15 @@ int sg_app_store_save(const char *app_id, const char *name, const uint8_t *buf, 
     return rc;
 }
 
-int sg_app_store_wipe(const char *app_id)
+int sg_app_store_save(const char *app_id, const char *name, const uint8_t *buf, size_t len, sg_app_store_kind_t kind)
+{
+    if (!enter()) return SG_APP_STORE_NOT_NOW;
+    int rc = store_save_in(app_id, name, buf, len, kind);
+    leave();
+    return rc;
+}
+
+static int store_wipe_in(const char *app_id)
 {
     row_t k;
     if (!row_key(app_id, "x", &k)) return SG_APP_STORE_ARG;
@@ -372,6 +431,10 @@ int sg_app_store_wipe(const char *app_id)
     bool ok = list_load(l);
     int at = 0, gone = 0;
     for (int i = 0; ok && i < l->n; i++) {
+        if (closed()) {             /* a lock: the rest is done when Remove goes on */
+            ok = false;
+            break;
+        }
         const row_t r = l->r[i];
         if (memcmp(r.app, k.app, sizeof(r.app)) == 0) {
             ok = r.kind == SG_APP_STORE_SMALL ? small_destroy(&r) : large_destroy(&r);
@@ -391,7 +454,15 @@ int sg_app_store_wipe(const char *app_id)
     return ok ? SG_APP_STORE_OK : SG_APP_STORE_NOT_NOW;
 }
 
-int sg_app_store_own_files(char (*out)[13], int cap)
+int sg_app_store_wipe(const char *app_id)
+{
+    if (!enter()) return SG_APP_STORE_NOT_NOW;
+    int rc = store_wipe_in(app_id);
+    leave();
+    return rc;
+}
+
+static int store_own_files_in(char (*out)[13], int cap)
 {
     list_t *l = heap_caps_malloc(sizeof(*l), MALLOC_CAP_SPIRAM);
     if (!l) return -1;
@@ -409,10 +480,19 @@ int sg_app_store_own_files(char (*out)[13], int cap)
     return n;
 }
 
+int sg_app_store_own_files(char (*out)[13], int cap)
+{
+    if (!enter()) return -1;
+    int rc = store_own_files_in(out, cap);
+    leave();
+    return rc;
+}
+
 /* ---- the identity ---- */
 
 static bool identity(uint8_t pk[32], uint8_t sk[64])
 {
+    if (!enter()) return false;
     uint8_t seed[32];
     size_t n = 0;
     lock();
@@ -425,6 +505,7 @@ static bool identity(uint8_t pk[32], uint8_t sk[64])
     bool ok = e == ESP_OK && n == sizeof(seed);
     if (ok) crypto_sign_seed_keypair(pk, sk, seed);
     sodium_memzero(seed, sizeof(seed));
+    leave();
     return ok;
 }
 

@@ -26,6 +26,7 @@
 #include "smp_storage.h"
 #include "smp_timed.h"
 #include "sg_app_store.h"
+#include "sg_app_store_int.h"
 #include "sodium.h"
 #include "sg_transport_mode.h"
 #include "nvs.h"
@@ -677,6 +678,14 @@ static void app_records(void)
     good();
     start();
     CHECK(sg_app_identity(pk2) == 0 && memcmp(pk, pk2, 32) == 0, "and it is there again");
+
+    /* a lock while the App host still takes a step */
+    ok = app_put("big", "5 last", L) == 0 && sg_app_store_end(0);
+    char files[4][13];
+    CHECK(ok && app_is("big") == NOT && app_put("big", "6 late", L) == NOT && sg_app_store_wipe(AP) == NOT && sg_app_identity(pk2) != 0 &&
+          sg_app_store_own_files(files, 4) == -1, "the profile goes: no call begins any more, and none says that nothing is there");
+    start();
+    CHECK(app_is("big") == '5', "opened again: as it was");
 }
 
 int main(int argc, char **argv)

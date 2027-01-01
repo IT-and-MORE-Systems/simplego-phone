@@ -261,8 +261,10 @@ int main(void)
     int rc = once("a.app", 5, 30, 0, NULL, &late);
     CHECK(rc == SG_APP_HTTP_E_STOPPED && late < 50, "stopped while it opens: back within 50 ms");
     rc = once("a.app", 5, 30, 0, NULL, &late);
-    CHECK(rc == SG_APP_HTTP_E_STOPPED && late < 50, "and once more: the other task takes it");
-    CHECK(once("a.app", 5, -1, 0, NULL, NULL) == SG_APP_HTTP_E_BUSY, "both held up: refused, not waited for");
+    CHECK(rc == SG_APP_HTTP_E_STOPPED && late < 50, "and once more: another task takes it");
+    rc = once("a.app", 5, 30, 0, NULL, &late);
+    CHECK(rc == SG_APP_HTTP_E_STOPPED && late < 50, "and a third time");
+    CHECK(once("a.app", 5, -1, 0, NULL, NULL) == SG_APP_HTTP_E_BUSY, "all three held up: refused, not waited for");
     N.open_ms = 0;
     sleep_ms(700);
     CHECK(once("a.app", 5, -1, 0, got, NULL) == 0 && strcmp(got, "hello") == 0, "free again when they have ended");

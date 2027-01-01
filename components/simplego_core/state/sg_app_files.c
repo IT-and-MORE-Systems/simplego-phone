@@ -81,12 +81,16 @@ static void lock(void)
 }
 static void unlock(void) { xSemaphoreGive(s_mu); }
 
+/* what was read does not open: damaged, or read wrongly this once. A file is
+ * given up for good only when a second look says the same (twice()). */
+#define DAMAGED     100
+
 static int res(int files_rc)
 {
     switch (files_rc) {
     case SG_FILES_OK:            return SG_APP_FILE_OK;
-    case SG_FILES_ERR_NOT_FOUND:
-    case SG_FILES_ERR_AUTH:      return SG_APP_FILE_GONE;
+    case SG_FILES_ERR_NOT_FOUND: return SG_APP_FILE_GONE;
+    case SG_FILES_ERR_AUTH:      return DAMAGED;
     default:                     return SG_APP_FILE_NOT_NOW;
     }
 }
@@ -204,7 +208,7 @@ static void close_now(void)
  * in it all the same */
 static bool has_details(const sg_files_node_t *n)
 {
-    if (n->ftype == SG_FT_UNCHECKED) return n->kind == SG_XFTP_KIND_IMAGE || n->kind == SG_XFTP_KIND_VIDEO;
+    if (n->ftype == SG_FT_UNCHECKED) return true;       /* nobody has looked yet: not without a look (clean_res) */
     int a = sg_ftype_area((sg_ftype_t)n->ftype, SG_XFTP_KIND_FILE);
     return (a == SG_AREA_PHOTOS || a == SG_AREA_VIDEOS) && n->mark != SG_MARK_CLEAN;
 }
@@ -283,7 +287,7 @@ static int find(uint32_t id, sg_files_node_t *n)
     return res(rc);
 }
 
-int sg_app_file_size(uint32_t id, bool clean, uint64_t *size, bool (*stop)(void *ctx), void *ctx)
+static int size_once(uint32_t id, bool clean, uint64_t *size, bool (*stop)(void *ctx), void *ctx)
 {
     sg_files_node_t n;
     int rc = size ? find(id, &n) : SG_APP_FILE_NOT_NOW;
@@ -311,7 +315,14 @@ int sg_app_file_size(uint32_t id, bool clean, uint64_t *size, bool (*stop)(void 
     return rc;
 }
 
-int sg_app_file_read(uint32_t id, bool clean, uint64_t off, uint8_t *buf, size_t n, bool (*stop)(void *ctx), void *ctx)
+int sg_app_file_size(uint32_t id, bool clean, uint64_t *size, bool (*stop)(void *ctx), void *ctx)
+{
+    int rc = size_once(id, clean, size, stop, ctx);
+    if (rc == DAMAGED) rc = size_once(id, clean, size, stop, ctx);
+    return rc == DAMAGED ? SG_APP_FILE_GONE : rc;
+}
+
+static int read_once(uint32_t id, bool clean, uint64_t off, uint8_t *buf, size_t n, bool (*stop)(void *ctx), void *ctx)
 {
     sg_files_node_t f;
     int rc = buf || !n ? find(id, &f) : SG_APP_FILE_NOT_NOW;
@@ -354,6 +365,14 @@ int sg_app_file_read(uint32_t id, bool clean, uint64_t off, uint8_t *buf, size_t
     }
     if (rc != SG_APP_FILE_OK) close_now();
     unlock();
+    return rc;
+}
+
+int sg_app_file_read(uint32_t id, bool clean, uint64_t off, uint8_t *buf, size_t n, bool (*stop)(void *ctx), void *ctx)
+{
+    int rc = read_once(id, clean, off, buf, n, stop, ctx);
+    if (rc == DAMAGED) rc = read_once(id, clean, off, buf, n, stop, ctx);      /* from its first byte */
+    if (rc == DAMAGED) rc = SG_APP_FILE_GONE;
     if (rc == SG_APP_FILE_GONE) ESP_LOGW(TAG, "a file of the Vault is gone or cannot be used");
     return rc;
 }

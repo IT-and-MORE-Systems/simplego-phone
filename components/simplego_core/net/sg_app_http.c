@@ -32,10 +32,11 @@
 
 static const char *TAG = "APP_HTTP";
 
-#define SLOTS       2
+#define SLOTS       3
 #define STACK       8192            /* PSRAM: it writes no flash */
 #define PRIO        3
 #define STEP_MS     250u            /* one wait for the stream: a stop is seen within it */
+#define OPEN_MAX_MS 60000u          /* a place is not held longer than this by an opening nobody waits for any more */
 
 typedef struct {
     TaskHandle_t task;
@@ -125,7 +126,7 @@ static int serve(slot_t *s)
     int64_t left = (s->until_us - esp_timer_get_time()) / 1000;
     if (over(s) || left <= 0) return SG_APP_HTTP_E_STOPPED;
     sg_stream_opts_t o = { .isolation = s->iso,
-                           .connect_timeout_ms = left < SG_STREAM_TIMEOUT_MAX_MS ? (uint32_t)left : SG_STREAM_TIMEOUT_MAX_MS };
+                           .connect_timeout_ms = left < OPEN_MAX_MS ? (uint32_t)left : OPEN_MAX_MS };
     /* in direct mode an onion name is never opened, here as anywhere */
     if (net->open(s->host, s->port, &o, &st) != SG_STREAM_OK) return SG_APP_HTTP_E_NO_ANSWER;
     bool ok = send_all(s, net, st, (const uint8_t *)s->head, (size_t)s->head_n);

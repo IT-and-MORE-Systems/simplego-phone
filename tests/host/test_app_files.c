@@ -42,7 +42,7 @@ static int g_fail;
 typedef struct { sg_files_node_t n; const uint8_t *b; size_t stored; } file_t;
 static file_t F[8];
 static int g_files;
-static atomic_int g_open, g_no_card, g_slow_ms;
+static atomic_int g_open, g_no_card, g_slow_ms, g_wrong;   /* g_wrong: as many reads do not open, as after a bit read wrongly */
 struct sg_files_reader { const file_t *f; size_t pos; };
 
 static file_t *by_id(uint32_t id)
@@ -78,6 +78,7 @@ int sg_files_reader_read(sg_files_reader_t *r, uint8_t *b, size_t cap, size_t *g
 {
     if (g_slow_ms) sleep_ms(g_slow_ms);
     if (g_no_card) return SG_FILES_ERR_IO;
+    if (g_wrong && g_wrong-- > 0) return SG_FILES_ERR_AUTH;
     size_t left = r->f->stored - r->pos;
     *got = left < cap ? left : cap;
     if (*got > 4074) *got = 4074;               /* a block of the store */
@@ -191,7 +192,27 @@ int main(void)
     CHECK(sg_app_file_size(3, true, &size, NULL, NULL) == SG_APP_FILE_GONE, "a photo that cannot be cleaned is not given out");
     CHECK(sg_app_file_read(3, true, 0, got, 10, NULL, NULL) == SG_APP_FILE_GONE, "nor a byte of it");
     CHECK(sg_app_file_size(4, true, &size, NULL, NULL) == SG_APP_FILE_NOT_NOW, "not now: nobody looked at it yet");
+    F[3].n.kind = SG_XFTP_KIND_FILE;                /* a photo sent as a file, in a list an older firmware wrote */
+    CHECK(sg_app_file_size(4, true, &size, NULL, NULL) == SG_APP_FILE_NOT_NOW && sg_app_file_read(4, true, 0, got, 100, NULL, NULL) == SG_APP_FILE_NOT_NOW,
+          "whatever it was sent as: never with its place");
     CHECK(sg_app_file_size(5, true, &size, NULL, NULL) == SG_APP_FILE_GONE && sg_app_file_read(5, false, 49000, got, 2000, NULL, NULL) == SG_APP_FILE_GONE, "gone: it is damaged");
+    for (int c = 0; c < 2; c++) {
+        bool same = true;
+        for (int at = 0; at < 3 && same; at++) {
+            sg_app_file_close();
+            if (at) same = sg_app_file_read(1, c, 0, got, 5000, NULL, NULL) == 0;
+            g_wrong = 1;
+            same = same && sg_app_file_read(1, c, 5000, got, 30000, NULL, NULL) == 0 && memcmp(got, (c ? clean : raw) + 5000, 30000) == 0;
+        }
+        CHECK(same, c ? "read wrongly once: a second look, and the clean copy is right" : "read wrongly once: a second look, and every byte is right");
+        g_wrong = 100000;
+        CHECK(sg_app_file_read(1, c, 0, got, 5000, NULL, NULL) == SG_APP_FILE_GONE, "and gone only when the second look says the same");
+        g_wrong = 0;
+    }
+    sg_app_file_close();
+    g_wrong = 1;
+    CHECK(sg_app_file_size(1, true, &size, NULL, NULL) == 0 && size == cn, "so it is with its length");
+    g_wrong = 0;
     CHECK(sg_app_file_read(1, true, 0, got, 100, NULL, NULL) == 0, "(reading)");
     g_no_card = 1;
     CHECK(sg_app_file_read(1, true, 100, got, 40000, NULL, NULL) == SG_APP_FILE_NOT_NOW && sg_app_file_size(1, true, &size, NULL, NULL) == SG_APP_FILE_NOT_NOW, "not now: no card");
