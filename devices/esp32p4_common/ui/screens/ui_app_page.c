@@ -759,6 +759,11 @@ bool ui_app_page_open(const char *id)
     return true;
 }
 
+bool ui_app_page_in_front(void)
+{
+    return top_pg() != NULL;
+}
+
 bool ui_app_page_shown(const char *id)
 {
     const pg_t *c = top_pg();

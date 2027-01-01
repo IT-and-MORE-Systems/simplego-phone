@@ -41,6 +41,7 @@ static const char *TAG = "UI_SBAR";
 #define DONE_MS     1500            /* a tick or a note stays, then the bar goes */
 #define KEEP_MS     4000            /* a step that waited this long unseen is dropped */
 #define STALE_MS    6000            /* GO connected, a working step unchanged: the bar goes */
+#define APP_MS      4000            /* over an App's page, whose lower end it covers: no longer than this */
 #define BREATH_MS   1200            /* the dot .35 .. 1.0 .. .35 */
 #define TICK_MS     50
 #define C_BG        0x000000
@@ -342,6 +343,18 @@ static void tick_cb(lv_timer_t *t)
         return;
     }
     if (!ui_dock_status_bar()) s->f_n = 0;      /* up only for the card's note */
+    /* an App's page reaches down to the Dock: there each text is said once,
+     * and what lasts comes up again when the page is left */
+    static bool said;
+    bool app = ui_app_page_in_front();
+    if (!app) said = false;
+    if (app && !s->f_n) {
+        if (s->up && age >= APP_MS) {
+            said = true;
+            slide(false);
+        }
+        if (said && !s->up) return;
+    }
     if (s->up) {
         if (s->f_n && age >= MIN_MS) {
             fifo_pop(&st);

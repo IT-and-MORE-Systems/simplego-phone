@@ -30,6 +30,8 @@ bool ui_app_page_open(const char *id);
 
 /** The App's page is in front */
 bool ui_app_page_shown(const char *id);
+/** An App's page, whichever, is in front */
+bool ui_app_page_in_front(void);
 
 /** A page whose App lost its hook (Deactivate, Remove) goes */
 void ui_app_page_sync(void);
