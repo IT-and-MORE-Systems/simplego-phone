@@ -615,6 +615,11 @@ static void tz_load(void)
     ESP_LOGI(TAG, "time zone %s", s_tz[s_tz_cur].zone);     // log-ok: a fixed zone name
 }
 
+const char *ui_tz_name(void)
+{
+    return s_tz[s_tz_cur].zone;
+}
+
 int ui_tz_count(void)
 {
     return TZ_COUNT;

@@ -427,7 +427,7 @@ static void pick_build(ui_page_t *p)
                  ui_str(ui_dfn_sub(UI_DFN_DEACTIVATE)), h == UI_HOLD_DEACTIVATE);
         return;
     }
-    static const ui_dfn_t ORDER[] = { UI_DFN_STANDBY, UI_DFN_DEACTIVATE, UI_DFN_MUTE, UI_DFN_NEW_ID,
+    static const ui_dfn_t ORDER[] = { UI_DFN_STANDBY, UI_DFN_DEACTIVATE, UI_DFN_MUTE, UI_DFN_NEW_ID, UI_DFN_CHECKIN,
                                       UI_DFN_MEMORY, UI_DFN_COUNT_HINT, UI_DFN_FREE };
     ui_dfn_t cur = what == PICK_DOUBLE ? ui_dock_double_tap_fn() : ui_dock_slot(side, slot);
     for (size_t i = 0; i < sizeof(ORDER) / sizeof(ORDER[0]); i++) {

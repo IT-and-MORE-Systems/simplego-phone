@@ -31,6 +31,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "lvgl.h"
 
 typedef enum {
     UI_APP_VAULT = 0,
@@ -38,6 +39,7 @@ typedef enum {
     UI_APP_INCOGNITO,
     UI_APP_SOS,                 /* Apps 16: components of their own repositories; */
     UI_APP_TRADECRAFT,          /* absent where the build leaves them out */
+    UI_APP_MONEYPENNY,          /* Apps 19: lab images only */
     UI_APP_COUNT,
 } ui_app_t;
 
@@ -74,6 +76,11 @@ bool ui_apps_section(int sec);
 /** Phone 26: an App's status_line hook has a line now; *tone 2: carried
  *  (Tor: "Connected over Tor"), 1: on its way */
 bool ui_apps_status_line(uint8_t *tone);
+/** Apps 19: what an App other than Tor wants to be read in the header (tone 1
+ *  only: an App that is content says nothing there), or NULL */
+const char *ui_apps_status_word(void);
+/** Apps 19: an App's icon, for its notes; NULL: none */
+const lv_image_dsc_t *ui_apps_icon(const char *id);
 /** The text of an App's i18n key (its name, its warning) */
 const char *ui_apps_text(const char *key);
 

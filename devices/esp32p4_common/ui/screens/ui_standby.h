@@ -68,6 +68,9 @@ lv_obj_t *ui_standby_obj(void);             /* NULL: not there */
 /** The PIN page's pad (NULL without a PIN) */
 lv_obj_t *ui_standby_pad(void);
 void ui_standby_unread(int n);
+/** Apps 19: an App has something to say (ui_note.h): the light comes on and the
+ *  screen says "Reminder" until it goes; whose and what about is not said */
+void ui_standby_remind(bool on);
 /** A drag of the open slide went back: the screen is there again */
 void ui_standby_restored(void);
 /** Tests: the PIN page at once (on) or the clock (off); false: no PIN */

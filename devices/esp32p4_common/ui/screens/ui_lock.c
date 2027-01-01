@@ -55,6 +55,7 @@
 #include "widgets/ui_emoji.h"
 #include "widgets/ui_bcache.h"
 #include "widgets/ui_clip.h"
+#include "widgets/ui_note.h"
 #include "sg_profile.h"
 #include "simplego_core.h"
 #include "p4_board.h"
@@ -646,6 +647,7 @@ static void opened_done(void)
 {
     s_state = LK_OPEN;
     s_profile_goes = false;
+    ui_note_opened();                   /* Apps 19: what an App had to say meanwhile */
     lv_display_trigger_activity(NULL);  /* the auto-lock wait starts now */
     if (s_t0) {
         ESP_LOGI(TAG, "unlock: the chats are in, %lld ms after the lock was answered",
@@ -710,6 +712,7 @@ void ui_lock_wait_closed(void)
  * instead of at the next refresh. */
 static void show_now(void)
 {
+    ui_note_cover();                /* Apps 19: no App's card over the lock */
     s_kind = sg_profile_lock_kind();
     ui_go_rest();                   /* a GO tap waiting for a second one is dropped */
     ui_nav_lock_cut();
@@ -731,6 +734,9 @@ static void show_now(void)
  * to stop, app_main goes on from ui_lock_wait_closed */
 static void close_now(void)
 {
+    /* Apps 19: the Apps that keep a secret hear of it while everything is
+     * still there; they only take note, nothing waits here */
+    p4_apps_closing();
     /* gold again before the profile goes (the pages are hidden; their
      * recoloured images go with them in the teardown) */
     ui_accent_gold();
@@ -840,6 +846,7 @@ void ui_lock_event(const sg_event_t *e)
 static void standby_opened(void)
 {
     s_state = LK_OPEN;
+    ui_note_opened();                   /* Apps 19: what an App had to say meanwhile */
     lv_display_trigger_activity(NULL);  /* the auto-lock wait starts now */
     ESP_LOGI(TAG, "standby: the messenger is in, %lld ms after the lock was answered",
              (long long)((esp_timer_get_time() - s_t0) / 1000));
@@ -885,6 +892,7 @@ static void wipe_async(void *arg)
     ui_calc_pages_wipe();
     ui_settings_wipe();
     ui_apps_wipe();                 /* the Apps page's cell states */
+    ui_note_wipe(NULL);             /* Apps 19: what an App had to say */
     ui_security_wipe();             /* Phone 19e: a new identity's watcher */
     ui_files_wipe();                /* Phone 18: the picture the viewer showed */
     ui_reader_wipe();               /* Phone 24d: the long message read in full */
@@ -958,7 +966,8 @@ const char *ui_autolock_text(int i)
 }
 
 /* Apps 16: a signal holds the automatic lock; it falls due at its end */
-static bool s_lock_held, s_lock_due;
+static unsigned s_lock_held;            /* UI_HOLD_BY_*: who holds it */
+static bool s_lock_due;
 
 static void held_due_async(void *arg)
 {
@@ -968,10 +977,11 @@ static void held_due_async(void *arg)
     ui_lock_now();
 }
 
-void ui_autolock_hold(bool on)
+void ui_autolock_hold(unsigned who, bool on)
 {
-    if (on == s_lock_held) return;
-    s_lock_held = on;
+    unsigned was = s_lock_held;
+    s_lock_held = on ? was | who : was & ~who;
+    if (!was == !s_lock_held) return;
     if (on) {
         s_lock_due = false;
         return;

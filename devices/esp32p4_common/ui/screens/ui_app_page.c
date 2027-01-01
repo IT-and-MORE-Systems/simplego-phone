@@ -20,6 +20,7 @@
 #include "../ui_strings.h"
 #include "../theme/ui_theme.h"
 #include "../widgets/ui_bg.h"
+#include "../widgets/ui_clip.h"
 #include "../widgets/ui_go.h"
 #include "../widgets/ui_keyboard.h"
 #include "../widgets/ui_statusbar.h"
@@ -339,7 +340,7 @@ static sg_app_err_t h_keep_awake(void *ctx)
 {
     pg_t *c = pg_of(ctx);
     if (!c) return SG_APP_E_FAIL;
-    if (!c->awake) ui_autolock_hold(true);
+    if (!c->awake) ui_autolock_hold(UI_HOLD_BY_PAGE, true);
     c->awake = true;
     return SG_APP_OK;
 }
@@ -562,6 +563,16 @@ static bool h_picture(void *ctx, const void *jpeg, size_t len, uint16_t w, uint1
     return ok;
 }
 
+static const char *h_clipboard(void *ctx)
+{
+    return pg_of(ctx) ? ui_clip_get() : NULL;
+}
+
+static bool h_copy(void *ctx, const char *text)
+{
+    return pg_of(ctx) && text && ui_clip_set(text);
+}
+
 static void h_light(void *ctx, bool on)
 {
     pg_t *c = pg_of(ctx);
@@ -600,7 +611,7 @@ static sg_app_err_t h_release(void *ctx)
     c->bg = false;
     c->light_pct = 0;
     /* last: a lock that fell due waits until the signal is over */
-    if (c->awake) ui_autolock_hold(false);
+    if (c->awake) ui_autolock_hold(UI_HOLD_BY_PAGE, false);
     c->awake = false;
     return SG_APP_OK;
 }
@@ -676,7 +687,7 @@ static void build(ui_page_t *p)
         .set_backlight = h_set_backlight, .pause_wifi = h_pause_wifi, .hold_background = h_hold_background,
         .release = h_release, .full_screen = h_full_screen, .light = h_light, .light_at = h_light_at,
         .lamp = h_lamp, .dock_shift = h_dock_shift, .every_frame = h_every_frame, .picture = h_picture,
-        .pixels = h_pixels,
+        .pixels = h_pixels, .clipboard = h_clipboard, .copy = h_copy,
     };
     if (s_open && s_open != p) close_app(s_open);       /* one App open at a time */
     s_open = p;
@@ -726,6 +737,14 @@ bool ui_app_page_offered(const char *id)
     return sg_apphost_active(id) && sg_hooks_of(SG_HOOK_PAGE, id) != NULL;
 }
 
+static pg_t *top_pg(void)
+{
+    ui_page_t *p = ui_nav_top();
+    if (!p || p != s_open) return NULL;
+    pg_t *c = p->ctx;
+    return c->state ? c : NULL;
+}
+
 static bool is_app(const ui_page_def_t *def)
 {
     return def == &ui_pg_app;
@@ -738,6 +757,12 @@ bool ui_app_page_open(const char *id)
     if (ui_nav_find(&ui_pg_app)) ui_nav_drop_from(is_app);
     ui_nav_push(&ui_pg_app, (intptr_t)d, UI_TR_PUSH);
     return true;
+}
+
+bool ui_app_page_shown(const char *id)
+{
+    const pg_t *c = top_pg();
+    return c && strcmp(c->d->id, id) == 0;
 }
 
 void ui_app_page_sync(void)
@@ -772,14 +797,6 @@ bool ui_app_page_full(void)
     return c && (c->full || c->shift);
 }
 
-static pg_t *top_pg(void)
-{
-    ui_page_t *p = ui_nav_top();
-    if (!p || p != s_open) return NULL;
-    pg_t *c = p->ctx;
-    return c->state ? c : NULL;
-}
-
 bool ui_app_page_go(sg_app_go_t ev)
 {
     pg_t *c = top_pg();
@@ -789,5 +806,8 @@ bool ui_app_page_go(sg_app_go_t ev)
 bool ui_app_page_hold_claimed(void)
 {
     pg_t *c = top_pg();
-    return c && (c->ops->flags & SG_APP_PAGE_GO_HOLD);
+    if (!c) return false;
+    /* SDK 4: the App is asked, its pages are not all the same */
+    const sg_app_more_t *m = c->d->more;
+    return m && m->page_holds ? m->page_holds(c->state, m->ctx) : (c->ops->flags & SG_APP_PAGE_GO_HOLD) != 0;
 }

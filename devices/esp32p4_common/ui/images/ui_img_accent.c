@@ -288,4 +288,12 @@ lv_image_dsc_t *const ui_img_accent[UI_IMG_ACCENT_N] = {
     &ui_img_m20_verify,
     &ui_img_lr_file_36,
     &ui_img_sheen,
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+    &ui_img_dk_checkin,
+    &ui_img_dk_checkin_dark,
+    &ui_img_c18_moneypenny,
+    &ui_img_c18_moneypenny_off,
+    &ui_img_app84_moneypenny,
+    &ui_img_app84_moneypenny_off,
+#endif
 };

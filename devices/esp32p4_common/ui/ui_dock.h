@@ -38,6 +38,7 @@ typedef enum {
     UI_DFN_MEMORY,          /* "simplego.incognito/memory_hint" */
     UI_DFN_COUNT_HINT,      /* "simplego.incognito/count_hint" */
     UI_DFN_NEW_ID,          /* "host/new_identity" */
+    UI_DFN_CHECKIN,         /* "simplego.moneypenny/checkin" (Apps 19) */
     UI_DFN_N,
 } ui_dfn_t;
 

@@ -56,6 +56,7 @@ typedef struct {
     bool pulled;                /* this press opened the row by pulling */
     lv_point_t press;
     int status;                 /* what the lines show (-1: nothing yet) */
+    const char *word;           /* Apps 19: an App's line in the place of the first, or NULL */
 } home_t;
 
 static home_t s_h;
@@ -82,8 +83,19 @@ void ui_home_status_sync(void)
     home_t *h = &s_h;
     if (!h->head) return;
     int st = status_now();
-    if (st == h->status) return;
+    /* Apps 19: what an App wants to be read comes before how the phone is
+     * connected, as long as it is connected */
+    const char *word = st == ST_OFF ? NULL : ui_apps_status_word();
+    if (st == h->status && word == h->word) return;
     h->status = st;
+    h->word = word;
+    if (word) {
+        lv_label_set_text(h->st_line1, word);
+        lv_obj_set_style_bg_color(h->st_dot, UI_COL(C_WAIT_DOT), 0);
+        lv_obj_set_style_shadow_opa(h->st_dot, 0, 0);
+        ESP_LOGI(TAG, "header: an App has something to read");
+        return;
+    }
     static const ui_str_t text[] = { S_HEAD_TOR, S_HEAD_DIRECT, S_HEAD_TOR_WAIT, S_HEAD_WAIT, S_HEAD_OFFLINE };
     static const uint32_t dot[] = { C_TOR_DOT, C_DIRECT_DOT, C_WAIT_DOT, C_WAIT_DOT, C_OFF_DOT };
     lv_label_set_text(h->st_line1, ui_str(text[st]));

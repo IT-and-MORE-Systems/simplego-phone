@@ -109,7 +109,9 @@ void ui_lock_opened(void);
 void ui_lock_now(void);
 /** Apps 16: a signal holds the automatic lock; if it fell due meanwhile,
  *  it locks when the hold ends */
-void ui_autolock_hold(bool on);
+#define UI_HOLD_BY_PAGE     1u      /* an App's page: a signal */
+#define UI_HOLD_BY_SERVICE  2u      /* Apps 19: an App waits for an answer somebody waits for */
+void ui_autolock_hold(unsigned who, bool on);
 /** Apps 16: a Deactivated lock takes the profile down; false again once one
  *  is open */
 bool ui_lock_profile_goes(void);
@@ -201,6 +203,9 @@ const char *ui_tz_city(int i);
 
 /** The chosen zone (Europe/Berlin on a new device) */
 int ui_tz_current(void);
+
+/** Its IANA name ("Europe/Berlin") */
+const char *ui_tz_name(void);
 
 /** Choose zone i: stored, in effect at once (every time shown is local) */
 void ui_tz_set(int i);

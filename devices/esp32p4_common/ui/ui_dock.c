@@ -10,6 +10,7 @@
 #include "ui_main.h"
 #include "ui_strings.h"
 #include "ui_apps.h"
+#include "screens/ui_app_page.h"
 #include "screens/ui_screens.h"
 #include "widgets/ui_go.h"
 #include "widgets/ui_statusbar.h"
@@ -169,6 +170,7 @@ static const struct {
     [UI_DFN_MEMORY] = { P4_APP_INCOGNITO_ID "/memory_hint", S_FN_MEMORY, S_FN_MEMORY_SUB },
     [UI_DFN_COUNT_HINT] = { P4_APP_INCOGNITO_ID "/count_hint", S_FN_COUNT, S_FN_COUNT_SUB },
     [UI_DFN_NEW_ID] = { "host/new_identity", S_FN_NEWID, S_FN_NEWID_SUB },
+    [UI_DFN_CHECKIN] = { P4_APP_MONEYPENNY_ID "/checkin", S_FN_CHECKIN, S_FN_CHECKIN_SUB },
 };
 
 bool ui_dfn_offered(ui_dfn_t f)
@@ -179,6 +181,8 @@ bool ui_dfn_offered(ui_dfn_t f)
         return ui_app_active(UI_APP_INCOGNITO);     /* the calculator shows them */
     case UI_DFN_NEW_ID:
         return ui_app_active(UI_APP_TOR) && p4_tor_rebuild_supported();
+    case UI_DFN_CHECKIN:
+        return ui_app_active(UI_APP_MONEYPENNY);
     default:
         return f < UI_DFN_N;
     }
@@ -206,6 +210,9 @@ const lv_image_dsc_t *ui_dfn_icon(ui_dfn_t f, bool dark, bool on)
     case UI_DFN_MEMORY: return dark ? &ui_img_dk_m_dark : &ui_img_dk_m;
     case UI_DFN_COUNT_HINT: return dark ? &ui_img_dk_count_dark : &ui_img_dk_count;
     case UI_DFN_NEW_ID: return dark ? &ui_img_dk_onion_dark : &ui_img_dk_onion;
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+    case UI_DFN_CHECKIN: return dark ? &ui_img_dk_checkin_dark : &ui_img_dk_checkin;
+#endif
     default: return NULL;
     }
 }
@@ -219,6 +226,19 @@ static ui_dfn_t fn_of(const char *token)
     return UI_DFN_FREE;
 }
 
+/* an App's own function (SDK 4: one that opens the App's page where it says) */
+static void app_fn(const char *token)
+{
+    const sg_quickfn_t *q = sg_apphost_quickfn(token);
+    const char *slash = strrchr(token, '/');
+    char id[SG_TOKEN_MAX];
+    if (!q || !q->run || !slash) return;
+    snprintf(id, sizeof(id), "%.*s", (int)(slash - token), token);
+    const sg_app_desc_t *d = sg_apphost_find(id);
+    if (q->run(q->ctx) != SG_APP_OK || !d->more || !(d->more->flags & SG_APP_QUICK_OPENS_PAGE)) return;
+    ui_app_page_open(id);           /* one that is open opens anew, at that place */
+}
+
 void ui_dfn_run(ui_dfn_t f)
 {
     switch (f) {
@@ -228,6 +248,7 @@ void ui_dfn_run(ui_dfn_t f)
     case UI_DFN_MEMORY: ui_dock_quick_hint(UI_HINT_MEMORY); break;
     case UI_DFN_COUNT_HINT: ui_dock_quick_hint(UI_HINT_COUNT); break;
     case UI_DFN_NEW_ID: ui_security_new_identity(); break;
+    case UI_DFN_CHECKIN: app_fn(s_fn[f].token); break;
     default: break;
     }
 }

@@ -1546,6 +1546,20 @@ static const char *const s_text[S_COUNT][UI_LANG_COUNT] = {
     [S_AI_PL_KEPT] = { "Your places stay as they are", "Deine Plätze bleiben, wie sie sind" },
     [S_GO_ROW_SUB] = { "Double tap: %s · %s", "Doppeltipp: %s · %s" },
     [S_AI_PL_NOTE] = { "You can change both in Settings at any time.", "Beides kannst du jederzeit in den Einstellungen ändern." },
+    /* Apps 19 */
+    [S_SB_REMIND] = { "Reminder", "Erinnerung" },
+    [S_NOTE_MORE] = { "and %d more", "und %d weitere" },
+    [S_PICK_CHAT_T] = { "Send to", "Senden an" },
+    [S_PICK_DONE] = { "Sent to %s", "An %s gesendet" },
+    [S_COPIED] = { "Copied", "Kopiert" },
+    [S_NEEDS_APP] = { "Needs %s", "Braucht %s" },
+    [S_NEEDS_T] = { "%s needs the App %s", "%s braucht die App %s" },
+    [S_NEEDS_TEXT] = { "It works only together with it. Get and switch on that App first.",
+                       "Nur zusammen funktioniert sie. Lade und aktiviere diese App zuerst." },
+    [S_NEEDS_OPEN] = { "Show %s", "%s zeigen" },
+    [S_OFF_T] = { "Switch off %s?", "%s ausschalten?" },
+    [S_FN_CHECKIN] = { "Check in", "Melden" },
+    [S_FN_CHECKIN_SUB] = { "Moneypenny asks for your code", "Moneypenny fragt nach deinem Code" },
 };
 
 static const char *const s_wday[UI_LANG_COUNT][7] = {

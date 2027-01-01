@@ -28,6 +28,9 @@ bool ui_app_page_offered(const char *id);
 /** Open the App's page; false: the App has none now */
 bool ui_app_page_open(const char *id);
 
+/** The App's page is in front */
+bool ui_app_page_shown(const char *id);
+
 /** A page whose App lost its hook (Deactivate, Remove) goes */
 void ui_app_page_sync(void);
 

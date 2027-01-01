@@ -328,6 +328,7 @@ static struct {
     ui_go_face_t go_kind;
     int go_design;
     bool dark;
+    bool remind;                /* Apps 19: an App has something to say */
     lv_timer_t *dark_t;
     /* the finger */
     bool pressed, moved, dragging_open, on_go;
@@ -376,9 +377,14 @@ static void go_paint(void)
 
 /* ---- the texts ---- */
 
+static bool unread_shown(void)
+{
+    return !s_sb.cfg.deactivated && ui_standby_waiting() && s_sb.cfg.unread > 0;
+}
+
 static bool line_shown(bool known)
 {
-    return !known || (!s_sb.cfg.deactivated && ui_standby_waiting() && s_sb.cfg.unread > 0);
+    return !known || s_sb.remind || unread_shown();
 }
 
 static void texts(const now_t *n)
@@ -393,11 +399,14 @@ static void texts(const now_t *n)
     if (strcmp(lv_label_get_text(s_sb.date), t) != 0) lv_label_set_text(s_sb.date, t);
     bool has = line_shown(n->known);
     lv_obj_set_hidden(s_sb.pill, !has);
-    lv_obj_set_hidden(s_sb.pill_ic, !n->known);
+    lv_obj_set_hidden(s_sb.pill_ic, !n->known || (s_sb.remind && !unread_shown()));   /* a bubble: messages */
     if (has) {
-        if (!n->known) snprintf(t, sizeof(t), "%s", ui_str(S_SB_COMES));
-        else if (s_sb.cfg.unread == 1) snprintf(t, sizeof(t), "%s", ui_str(S_SB_NEW_1));
-        else snprintf(t, sizeof(t), ui_str(S_SB_NEW_N), (unsigned)s_sb.cfg.unread);
+        size_t at = 0;
+        if (s_sb.remind) at = (size_t)snprintf(t, sizeof(t), "%s%s", ui_str(S_SB_REMIND), n->known && unread_shown() ? ", " : "");
+        if (!n->known && !at) snprintf(t, sizeof(t), "%s", ui_str(S_SB_COMES));
+        else if (!n->known || !unread_shown()) t[at] = '\0';
+        else if (s_sb.cfg.unread == 1) snprintf(t + at, sizeof(t) - at, "%s", ui_str(S_SB_NEW_1));
+        else snprintf(t + at, sizeof(t) - at, ui_str(S_SB_NEW_N), (unsigned)s_sb.cfg.unread);
         if (strcmp(lv_label_get_text(s_sb.pill_text), t) != 0) lv_label_set_text(s_sb.pill_text, t);
     }
     s_sb.t0 = has ? SG_CLOCK_T0_LINE : SG_CLOCK_T0;
@@ -986,6 +995,23 @@ void ui_standby_unread(int n)
     if (!s_mv.on) layout();
 }
 
+void ui_standby_remind(bool on)
+{
+    if (!s_sb.root) return;
+    bool was = s_sb.remind;
+    s_sb.remind = on;
+    if (on && s_sb.dark) {
+        s_sb.dark = false;
+        lv_obj_t *c = s_sb.cover;
+        s_sb.cover = NULL;
+        if (c) lv_obj_delete(c);
+        p4_backlight_set(ui_brightness());
+        ESP_LOGI(TAG, "dark: a reminder, the light is on");
+    }
+    if (on) lv_display_trigger_activity(NULL);      /* dark again after the usual time */
+    if (was != on && !s_mv.on) layout();
+}
+
 void ui_standby_restored(void)
 {
     if (s_sb.root) lv_obj_set_style_opa(s_sb.root, LV_OPA_COVER, 0);
@@ -1012,8 +1038,8 @@ void ui_standby_state(char *out, size_t cap)
         snprintf(out, cap, "standby: not shown");
         return;
     }
-    snprintf(out, cap, "standby: %s%s%s, t0 %d, %02d:%02d %s, unread %d, rows %lu us", s_sb.v >= 0.5f ? "pin page" : "clock",
-             s_sb.dark ? ", dark" : "", s_sb.cfg.deactivated ? ", deactivated" : "", s_sb.t0, s_rows.hh, s_rows.mm,
+    snprintf(out, cap, "standby: %s%s%s%s, t0 %d, %02d:%02d %s, unread %d, rows %lu us", s_sb.v >= 0.5f ? "pin page" : "clock",
+             s_sb.dark ? ", dark" : "", s_sb.cfg.deactivated ? ", deactivated" : "", s_sb.remind ? ", reminder" : "", s_sb.t0, s_rows.hh, s_rows.mm,
              s_rows.known ? "known" : "unknown", s_sb.cfg.unread, (unsigned long)s_rows.us);
 }
 

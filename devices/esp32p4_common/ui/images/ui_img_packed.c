@@ -391,6 +391,14 @@ extern const uint8_t ui_img_lr_file_36_z[3172];
 extern const uint8_t ui_img_setup_glow_z[4462];
 extern const uint8_t ui_img_setup_glow_420_z[2715];
 extern const uint8_t ui_img_sheen_z[359];
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+extern const uint8_t ui_img_dk_checkin_z[1119];
+extern const uint8_t ui_img_dk_checkin_dark_z[325];
+extern const uint8_t ui_img_c18_moneypenny_z[684];
+extern const uint8_t ui_img_c18_moneypenny_off_z[220];
+extern const uint8_t ui_img_app84_moneypenny_z[7554];
+extern const uint8_t ui_img_app84_moneypenny_off_z[2414];
+#endif
 
 const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N] = {
     { &ui_img_lr_wifi_72, ui_img_lr_wifi_72_z, 5775 },
@@ -783,4 +791,12 @@ const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N] = {
     { &ui_img_setup_glow, ui_img_setup_glow_z, 4462 },
     { &ui_img_setup_glow_420, ui_img_setup_glow_420_z, 2715 },
     { &ui_img_sheen, ui_img_sheen_z, 359 },
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+    { &ui_img_dk_checkin, ui_img_dk_checkin_z, 1119 },
+    { &ui_img_dk_checkin_dark, ui_img_dk_checkin_dark_z, 325 },
+    { &ui_img_c18_moneypenny, ui_img_c18_moneypenny_z, 684 },
+    { &ui_img_c18_moneypenny_off, ui_img_c18_moneypenny_off_z, 220 },
+    { &ui_img_app84_moneypenny, ui_img_app84_moneypenny_z, 7554 },
+    { &ui_img_app84_moneypenny_off, ui_img_app84_moneypenny_off_z, 2414 },
+#endif
 };

@@ -10,6 +10,7 @@
 #define UI_IMAGES_H
 
 #include "lvgl.h"
+#include "sdkconfig.h"
 
 extern lv_image_dsc_t ui_img_lr_wifi_72;   /* 100x100, Setup3Wifi: header icon (accent) */
 extern lv_image_dsc_t ui_img_lr_wifi_44;   /* 72x72, Setup3Wifi, Settings: rows (accent) */
@@ -382,6 +383,8 @@ extern lv_image_dsc_t ui_img_dk_ring_44;   /* 72x72, Settings lists: a function 
 extern lv_image_dsc_t ui_img_dk_free_44;   /* 44x44, Settings lists: a free slot */
 extern lv_image_dsc_t ui_img_dk_onion;   /* 40x40, Dock: New identity (accent) */
 extern lv_image_dsc_t ui_img_dk_onion_dark;   /* 40x40, Dock: New identity, chosen (accent) */
+extern lv_image_dsc_t ui_img_dk_checkin;   /* 40x40, Dock: Check in (accent) */
+extern lv_image_dsc_t ui_img_dk_checkin_dark;   /* 40x40, Dock: Check in, chosen (accent) */
 extern lv_image_dsc_t ui_img_fold_22;   /* 34x34, Header bar: the fold chevron (accent) */
 extern lv_image_dsc_t ui_img_ring50_back;   /* 78x78, Section row: a tile that steps back (accent) */
 extern lv_image_dsc_t ui_img_ring40_on;   /* 68x68, Level-2 cell: Leuchtring 40 (accent) */
@@ -445,6 +448,10 @@ extern lv_image_dsc_t ui_img_app84_sos_light;   /* 108x108, App page: sos_light 
 extern lv_image_dsc_t ui_img_app84_sos_light_off;   /* 112x112, App page: sos_light, off (accent) */
 extern lv_image_dsc_t ui_img_app84_tradecraft;   /* 108x108, App page: tradecraft (accent) */
 extern lv_image_dsc_t ui_img_app84_tradecraft_off;   /* 112x112, App page: tradecraft, off (accent) */
+extern lv_image_dsc_t ui_img_c18_moneypenny;   /* 30x30, Level-2 cell icon: moneypenny (accent) */
+extern lv_image_dsc_t ui_img_c18_moneypenny_off;   /* 30x30, Level-2 cell icon: moneypenny, off (accent) */
+extern lv_image_dsc_t ui_img_app84_moneypenny;   /* 108x108, App page: moneypenny (accent) */
+extern lv_image_dsc_t ui_img_app84_moneypenny_off;   /* 112x112, App page: moneypenny, off (accent) */
 extern lv_image_dsc_t ui_img_a20_card;   /* 32x32, App page, what it may use: card (accent) */
 extern lv_image_dsc_t ui_img_a20_net;   /* 32x32, App page, what it may use: net (accent) */
 extern lv_image_dsc_t ui_img_a20_lock;   /* 32x32, App page, what it may use: lock (accent) */
@@ -484,7 +491,11 @@ typedef struct {
     const uint8_t *z;
     uint32_t z_size;
 } ui_img_packed_t;
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+#define UI_IMG_PACKED_N 396
+#else
 #define UI_IMG_PACKED_N 390
+#endif
 extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 
 /** Make every packed image and every accent image one that is unpacked
@@ -493,7 +504,11 @@ extern const ui_img_packed_t ui_img_packed[UI_IMG_PACKED_N];
 void ui_images_unpack(void);
 
 /* the images drawn in gold, recoloured for the accent (ui_accent.c) */
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+#define UI_IMG_ACCENT_N 291
+#else
 #define UI_IMG_ACCENT_N 285
+#endif
 extern lv_image_dsc_t *const ui_img_accent[UI_IMG_ACCENT_N];
 
 #endif /* UI_IMAGES_H */

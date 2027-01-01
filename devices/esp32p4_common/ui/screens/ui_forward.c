@@ -32,6 +32,7 @@ static const char *TAG = "UI_FWD";
 #define TEXT_MAX    (HISTORY_MAX_TEXT + 1)  /* Phone 27: a stored message's text (NUL included) */
 
 static char *s_text;            /* PSRAM, TEXT_MAX, zeroed when it goes */
+static bool s_own;              /* Apps 19: a text an App made, not a message: it goes as a typed one */
 static int s_from = -1;
 
 static void text_drop(void)
@@ -51,15 +52,16 @@ static void back(lv_event_t *e)
 static void forward_to(int slot)
 {
     if (ui_nav_busy() || !s_text || !s_text[0]) return;
-    int rc = simplego_core_send_msg(slot, s_text, 0, NULL, true);
+    int rc = simplego_core_send_msg(slot, s_text, 0, NULL, !s_own);
     if (rc != SG_SEND_OK) {
         ui_toast(ui_str(rc == SG_SEND_E_TOO_LONG ? S_FWD_TOO_LONG : S_ST_FAILED));
         return;
     }
-    ESP_LOGI(TAG, "a message of [%d] forwarded to [%d]", s_from, slot);
+    if (s_own) ESP_LOGI(TAG, "a text of an App sent to [%d]", slot);
+    else ESP_LOGI(TAG, "a message of [%d] forwarded to [%d]", s_from, slot);
     char name[40], t[96];
     ui_contact_name(slot, name, sizeof(name));
-    snprintf(t, sizeof(t), ui_str(S_FWD_DONE), name);
+    snprintf(t, sizeof(t), ui_str(s_own ? S_PICK_DONE : S_FWD_DONE), name);
     text_drop();
     ui_toast(t);
     ui_nav_pop();
@@ -104,7 +106,7 @@ static int order(int *slots)
 
 static void fwd_build(ui_page_t *p)
 {
-    ui_topbar(p->root, ui_str(S_FWD_T), back, NULL);
+    ui_topbar(p->root, ui_str(s_own ? S_PICK_CHAT_T : S_FWD_T), back, NULL);
     lv_obj_t *col = ui_box(p->root);
     lv_obj_set_pos(col, 0, UI_TOPBAR_H);
     lv_obj_set_size(col, UI_W, UI_H - UI_TOPBAR_H - UI_DOCK_H);
@@ -157,7 +159,7 @@ const ui_page_def_t ui_pg_forward = {
     .destroy = fwd_destroy,
 };
 
-void ui_forward_open(int from, const char *text)
+static void pick_open(int from, const char *text, bool own)
 {
     if (!text || !text[0] || strlen(text) >= TEXT_MAX || ui_nav_busy()) {
         ui_toast(ui_str(S_ST_FAILED));
@@ -177,5 +179,16 @@ void ui_forward_open(int from, const char *text)
     }
     memcpy(s_text, text, strlen(text) + 1);
     s_from = from;
+    s_own = own;
     ui_nav_push(&ui_pg_forward, 0, UI_TR_PUSH);
+}
+
+void ui_forward_open(int from, const char *text)
+{
+    pick_open(from, text, false);
+}
+
+void ui_forward_own(const char *text)
+{
+    pick_open(-1, text, true);
 }

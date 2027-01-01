@@ -88,6 +88,9 @@ const char *ui_conv_react_utf8(size_t i);
 /** Phone 23b (ui_forward.c): the page "Forward to": text goes to the
  *  contact tapped, marked forwarded; from: the chat it comes from */
 void ui_forward_open(int from, const char *text);
+/** Apps 19: a text an App made (an invitation), into a chat the user picks; it
+ *  goes as a typed one, not as a forwarded message */
+void ui_forward_own(const char *text);
 
 /* ---- Phone 24: what the quick row and the swipe do with a message ---- */
 #define UI_MQ_CAP_REPLY     0x01

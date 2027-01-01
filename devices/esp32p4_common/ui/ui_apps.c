@@ -33,6 +33,7 @@
 #include "p4_tor.h"
 #include "p4_files.h"
 #include "p4_apps.h"
+#include "mp_phone_fw.h"
 #include "p4_app_sizes.h"
 #include "sg_profile.h"
 
@@ -80,6 +81,10 @@ static const char *TAG = "UI_APPS";
 #define TC_DESC     NULL
 #endif
 
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+extern const sg_app_desc_t mp_app_moneypenny;
+#endif
+
 static const struct {
     const sg_app_desc_t *d;
     const lv_image_dsc_t *icon, *icon_off;
@@ -96,6 +101,10 @@ static const struct {
                      &ui_img_app84_sos_light_off, P4_APP_SIZE_SOS_LIGHT },
     [UI_APP_TRADECRAFT] = { TC_DESC, &ui_img_c18_tradecraft, &ui_img_c18_tradecraft_off, &ui_img_app84_tradecraft,
                             &ui_img_app84_tradecraft_off, P4_APP_SIZE_TRADECRAFT },
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+    [UI_APP_MONEYPENNY] = { &mp_app_moneypenny, &ui_img_c18_moneypenny, &ui_img_c18_moneypenny_off,
+                            &ui_img_app84_moneypenny, &ui_img_app84_moneypenny_off, P4_APP_SIZE_MONEYPENNY },
+#endif
 };
 
 /* the descriptors' i18n keys */
@@ -131,7 +140,7 @@ const char *ui_apps_text(const char *key)
     for (size_t i = 0; key && i < sizeof(KEYS) / sizeof(KEYS[0]); i++) {
         if (strcmp(KEYS[i].key, key) == 0) return ui_str(KEYS[i].s);
     }
-    return NULL;
+    return mp_phone_text(key);          /* Apps 19: an App that brings its words itself */
 }
 
 static const char *app_name(const sg_app_desc_t *d)
@@ -201,7 +210,9 @@ bool ui_apps_status_line(uint8_t *tone)
 {
     for (int i = 0; i < sg_hooks_count(SG_HOOK_STATUS_LINE); i++) {
         const sg_hook_t *h;
-        if (!sg_hooks_at(SG_HOOK_STATUS_LINE, i, NULL, &h)) break;
+        const sg_app_desc_t *d;
+        if (!sg_hooks_at(SG_HOOK_STATUS_LINE, i, &d, &h)) break;
+        if (d != &p4_app_tor) continue;         /* the line is about the connection */
         const sg_hook_status_ops_t *o = h->ops;
         const char *key = NULL;
         uint8_t t = 0;
@@ -211,6 +222,26 @@ bool ui_apps_status_line(uint8_t *tone)
         }
     }
     return false;
+}
+
+const char *ui_apps_status_word(void)
+{
+    for (int i = 0; i < sg_hooks_count(SG_HOOK_STATUS_LINE); i++) {
+        const sg_hook_t *h;
+        const sg_app_desc_t *d;
+        if (!sg_hooks_at(SG_HOOK_STATUS_LINE, i, &d, &h)) break;
+        const sg_hook_status_ops_t *o = h->ops;
+        const char *key = NULL;
+        uint8_t t = 0;
+        if (d != &p4_app_tor && o && o->line && o->line(&key, &t, h->ctx) && t == 1) return ui_apps_text(key);
+    }
+    return NULL;
+}
+
+const lv_image_dsc_t *ui_apps_icon(const char *id)
+{
+    int i = app_index(sg_apphost_find(id));
+    return i < 0 ? NULL : APP[i].icon;
 }
 
 /* the UI shows what the hooks changed (LVGL task) */
@@ -705,6 +736,44 @@ static void conflict_yes(void *user)
     own_confirm(user, true, true);
 }
 
+/* ---- an App that cannot work without another one (Apps 19) ---- */
+
+/* what this image carries: Tor only where it is linked in */
+static bool has_it(const sg_app_desc_t *d)
+{
+    return d && (d != &p4_app_tor || p4_tor_linked());
+}
+
+/* the first App it needs that is not active; NULL: nothing is missing */
+static const sg_app_desc_t *missing(const sg_app_desc_t *d)
+{
+    for (const char *const *n = d->more ? d->more->needs : NULL; n && *n; n++) {
+        const sg_app_desc_t *o = sg_apphost_find(*n);
+        if (o && !sg_apphost_active(*n)) return o;
+    }
+    return NULL;
+}
+
+typedef enum { V_APPS = 0, V_STORE, V_APP, V_SET, V_LIST } view_t;      /* the pages of the section, below */
+static void page_to(view_t v, const sg_app_desc_t *d);
+
+static void needs_yes(void *user) { page_to(V_APP, user); }
+
+/* said, and the way there; true: something is missing */
+static bool ask_needed(const sg_app_desc_t *d)
+{
+    const sg_app_desc_t *o = missing(d);
+    ui_page_t *top = ui_nav_top();
+    if (!o || !top) return o != NULL;
+    char t[80], b[48];
+    snprintf(t, sizeof(t), ui_str(S_NEEDS_T), app_name(d), app_name(o));
+    snprintf(b, sizeof(b), ui_str(S_NEEDS_OPEN), app_name(o));
+    ui_sheet(top->root, &ui_img_lr_info_44, t, ui_str(S_NEEDS_TEXT), b, false, needs_yes, (void *)o);
+    return true;
+}
+
+static void off_yes(void *user) { job_start(OP_DEACT, user, false, false); }
+
 static void set_active(const sg_app_desc_t *d, bool on)
 {
     if (!sg_apphost_installed(d->id) || sg_apphost_active(d->id) == on) return;
@@ -712,6 +781,18 @@ static void set_active(const sg_app_desc_t *d, bool on)
     if (d == &p4_app_tor && !p4_tor_linked()) {
         ui_toast(ui_str(S_APP_NOT_BUILT));
         return;
+    }
+    if (on && ask_needed(d)) return;
+    if (!on && d->more && d->more->off_warning) {
+        /* Apps 19: something of it goes on without this device */
+        const char *w = ui_apps_text(d->more->off_warning(d->more->ctx));
+        ui_page_t *top = ui_nav_top();
+        if (w && top) {
+            char t[64];
+            snprintf(t, sizeof(t), ui_str(S_OFF_T), app_name(d));
+            ui_sheet(top->root, &ui_img_lr_warning_72, t, w, ui_str(S_APP_DEACTIVATE), true, off_yes, (void *)d);
+            return;
+        }
     }
     if (on) {
         /* 1. conflicts, explained before anything else */
@@ -729,7 +810,7 @@ static void set_active(const sg_app_desc_t *d, bool on)
 
 static void app_get(const sg_app_desc_t *d)
 {
-    if (cell_state(d) != CS_NONE || sg_apphost_installed(d->id)) return;
+    if (cell_state(d) != CS_NONE || sg_apphost_installed(d->id) || ask_needed(d)) return;
     ESP_LOGI(TAG, "%s: get", d->id);  // log-ok: an App ID
     /* Incognito: its calculation first (after the PIN, if there is one).
      * The App follows once it is set (ui_apps_calculator_changed); Cancel
@@ -759,6 +840,13 @@ static void ask_remove(const sg_app_desc_t *d)
     char t[64];
     snprintf(t, sizeof(t), ui_str(S_APP_REMOVE_T), app_name(d));
     const char *lost = ui_apps_text(d->remove_warning_key);
+    /* Apps 19: a plan that runs on is said first */
+    const char *on = d->more && d->more->off_warning ? ui_apps_text(d->more->off_warning(d->more->ctx)) : NULL;
+    char both[420];
+    if (on) {
+        snprintf(both, sizeof(both), "%s\n\n%s", on, lost ? lost : "");
+        lost = both;
+    }
     ui_sheet(top->root, &ui_img_lr_warning_72, t, lost ? lost : "", ui_str(S_APP_REMOVE), true, remove_yes, (void *)d);
 }
 
@@ -766,8 +854,6 @@ static void ask_remove(const sg_app_desc_t *d)
  * the pages of the section (Phone 37): the Apps, the Store, one App, its
  * settings, the list of all settings; Back leads to the one before
  * ====================================================================*/
-
-typedef enum { V_APPS = 0, V_STORE, V_APP, V_SET, V_LIST } view_t;
 
 #define BACK_MAX 6
 static struct {
@@ -1039,7 +1125,10 @@ static int page_apps(const sg_app_desc_t **out, int max)
 /* what this image carries: Tor only where it is linked in */
 static bool in_image(const sg_app_desc_t *d)
 {
-    return d != &p4_app_tor || p4_tor_linked();
+    for (const char *const *n = d->more ? d->more->needs : NULL; n && *n; n++) {
+        if (!has_it(sg_apphost_find(*n))) return false;         /* it could never work here */
+    }
+    return has_it(d);
 }
 
 /* the order: a tap moves an App to the top */
@@ -1203,10 +1292,23 @@ static void toggle_clicked(lv_event_t *e)
     set_active(d, !sg_apphost_active(d->id));
 }
 
+/* an App's settings are a page of the host's, or a place on its own page */
+static void settings_open(const sg_app_desc_t *d)
+{
+    const sg_hook_t *h = sg_app_hook(d, SG_HOOK_SETTINGS_PAGE);
+    const sg_hook_settings_ops_t *o = h ? h->ops : NULL;
+    if (d->more && (d->more->flags & SG_APP_SETTINGS_ON_PAGE) && o && o->open && ui_app_page_offered(d->id)) {
+        o->open(h->ctx);
+        ui_app_page_open(d->id);
+        return;
+    }
+    page_to(V_SET, d);
+}
+
 static void settings_clicked(lv_event_t *e)
 {
     const sg_app_desc_t *d = lv_event_get_user_data(e);
-    if (!ui_nav_busy() && cell_state(d) == CS_NONE) page_to(V_SET, d);
+    if (!ui_nav_busy() && cell_state(d) == CS_NONE) settings_open(d);
 }
 
 static void remove_clicked(lv_event_t *e)
@@ -1639,7 +1741,9 @@ static void set_build(ui_l2_t *l, const sg_app_desc_t *d)
 static void list_clicked(lv_event_t *e)
 {
     const sg_app_desc_t *d = lv_event_get_user_data(e);
-    if (!ui_nav_busy()) page_to(sg_apphost_active(d->id) ? V_SET : V_APP, d);
+    if (ui_nav_busy()) return;
+    if (sg_apphost_active(d->id)) settings_open(d);
+    else page_to(V_APP, d);
 }
 
 static void list_build(ui_l2_t *l)

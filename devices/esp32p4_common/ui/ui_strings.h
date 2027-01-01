@@ -754,6 +754,9 @@ typedef enum {
     S_RIGHT_SIDE, S_TAP_ORDER, S_TAP_CHOOSE, S_SLOT_LEFT, S_SLOT_RIGHT, S_HINTS_NOTE, S_AI_PL_T,
     S_AI_PL_TEXT, S_AI_PL_DT, S_AI_PL_DT_SUB, S_AI_PL_LEFT, S_AI_PL_LEFT_SUB, S_AI_PL_YES,
     S_AI_PL_KEEP, S_AI_PL_NOTE, S_GO_ROW_SUB, S_AI_PL_DONE, S_AI_PL_KEPT,
+    /* Apps 19: an App's notes, a text of an App into a chat, an App that needs another */
+    S_SB_REMIND, S_NOTE_MORE, S_PICK_CHAT_T, S_PICK_DONE, S_COPIED, S_NEEDS_APP, S_NEEDS_T, S_NEEDS_TEXT, S_NEEDS_OPEN,
+    S_OFF_T, S_FN_CHECKIN, S_FN_CHECKIN_SUB,
     S_COUNT
 } ui_str_t;
 
