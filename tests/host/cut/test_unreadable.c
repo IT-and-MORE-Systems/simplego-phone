@@ -627,7 +627,7 @@ static void app_records(void)
     HE->no_card = true;
     start();
     CHECK(app_is("big") == NOT && app_is("new") == NONE && app_is("keys") == '1', "no card: not readable now, and what never was is still never");
-    CHECK(app_put("big", "3 third", L) == NOT && sg_app_store_wipe(AP) == NOT, "no card: nothing is stored, and no wipe is called done");
+    CHECK(app_put("big", "3 third", L) == NOT, "no card: nothing is stored");
     HE->no_card = false;
     start();
     CHECK(app_is("big") == '2' && app_is("keys") == '1', "the card is back: as it was");
@@ -665,6 +665,17 @@ static void app_records(void)
     CHECK(app_is("keys") == NOT, "a small one, both dropped: not readable, never \"never there\"");
     CHECK(app_put("keys", "4 anew", S) == 0 && app_is("keys") == '4', "and the App may store it anew");
     CHECK(sg_app_store_wipe(AP) == 0 && app_is("big") == NONE && app_is("keys") == NONE, "removed: never there");
+    ok = app_put("big", "1 first", L) == 0 && app_put("big", "2 second", L) == 0 && app_put("keys", "1 first", S) == 0;
+    HE->no_card = true;
+    start();
+    CHECK(ok && sg_app_store_wipe(AP) == NOT && app_is("big") == NONE && app_is("keys") == NONE, "removed without a card: not called done, but nothing of it is there any more");
+    CHECK(app_put("big", "6 new", L) == NOT, "and nothing new takes its place before it is destroyed");
+    HE->no_card = false;
+    start();
+    CHECK(app_is("big") == NONE && app_put("big", "7 new", L) == 0 && app_is("big") == '7' && app_put("keys", "7 new", L) == 0 && app_is("keys") == '7',
+          "the card is back: the App begins anew, a record may be of the other kind");
+    start();
+    CHECK(app_is("big") == '7' && sg_app_store_wipe(AP) == 0 && app_is("big") == NONE, "and is removed for good");
 
     uint8_t pk[32], pk2[32], sig[64];
     ok = sg_app_identity(pk) == 0 && sg_app_identity_sign((const uint8_t *)"list", 4, sig) == 0;

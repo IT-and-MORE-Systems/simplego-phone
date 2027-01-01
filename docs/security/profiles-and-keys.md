@@ -176,7 +176,7 @@ An App that is compiled in keeps records by name through `sg_app_store.h`. They 
 - **Large ones** (up to 16 KiB) are on the card in two files that take turns. A new version goes whole into the file that does not count, is read back, and then the list `app_recs` (NVS, twice) says in one write that it counts. The file with the version before is made unreadable afterwards, and once more at the next load, so a cut in between leaves none that could be read later.
 - A file is `nonce (24) || XChaCha20-Poly1305` under a key of the profile, bound to the App, the record's name and its generation, and filled up to a multiple of 4 KiB. So neither another App's record nor an older one can be put in its place.
 - "There is none" and "it cannot be read now" are two answers. Nothing is written over a record that could not be read.
-- Removing the App erases its records and says so only when they are gone; the cleaning of section 8.2 knows their files.
+- Removing the App is one write to that list: from then on none of its records is there for anybody, whatever comes between. Then they are destroyed, and only when all are gone does Remove say that it is done. What a lock or a missing card left goes with the next Remove, or before the App, begun anew, stores something. The cleaning of section 8.2 knows their files.
 - **The profile's signing identity** (`id_seed`, Ed25519, NVS, twice) is made when an App first needs it. An App gets the public key and signatures, never the secret one.
 
 ### After a power cut (Phone 38)

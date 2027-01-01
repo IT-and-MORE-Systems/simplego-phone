@@ -51,6 +51,7 @@ static const char *TAG = "APP_STORE";
 #define HEAD        9
 #define BLOCK       4096u
 #define ROW         17
+#define GOING       0x80u       /* in kind: its App was removed. It is there for nobody; its bytes go now or with the next wipe or save */
 #define FILE_MAX    ((HEAD + SG_APP_STORE_MAX + SG_SEAL_OVERHEAD + BLOCK - 1) / BLOCK * BLOCK)
 
 typedef struct {
@@ -336,6 +337,11 @@ static bool large_destroy(const row_t *r)
     return ok;
 }
 
+static bool destroy(const row_t *r)
+{
+    return (r->kind & ~GOING) == SG_APP_STORE_SMALL ? small_destroy(r) : large_destroy(r);
+}
+
 /* ---- the calls ---- */
 
 static int store_load_in(const char *app_id, const char *name, uint8_t *buf, size_t cap, size_t *len)
@@ -349,7 +355,7 @@ static int store_load_in(const char *app_id, const char *name, uint8_t *buf, siz
     int rc = SG_APP_STORE_NOT_NOW;
     if (list_load(l)) {
         row_t *r = row_find(l, &k);
-        rc = !r || !r->no ? SG_APP_STORE_NONE
+        rc = !r || !r->no || (r->kind & GOING) ? SG_APP_STORE_NONE
              : r->kind == SG_APP_STORE_SMALL ? small_load(r, buf, cap, len) : large_load(r, buf, cap, len);
         if (rc == SG_APP_STORE_OK && r->kind == SG_APP_STORE_LARGE) look(l, r);
     }
@@ -386,7 +392,15 @@ static int store_save_in(const char *app_id, const char *name, const uint8_t *bu
             *r = k;
             ok = list_save(l);
         }
-        if (!r || r->kind != kind) {
+        if (r && (r->kind & GOING)) {       /* begun anew: what an earlier Remove left goes first */
+            ok = destroy(r);
+            if (ok) {
+                *r = k;
+                r->kind = (uint8_t)kind;
+                ok = list_save(l);
+            }
+        }
+        if (ok && (!r || r->kind != kind)) {
             rc = SG_APP_STORE_ARG;
             ok = false;
         }
@@ -428,8 +442,15 @@ static int store_wipe_in(const char *app_id)
     list_t *l = heap_caps_malloc(sizeof(*l), MALLOC_CAP_SPIRAM);
     if (!l) return SG_APP_STORE_NOT_NOW;
     lock();
-    bool ok = list_load(l);
+    bool ok = list_load(l), mark = false;
     int at = 0, gone = 0;
+    /* one write decides: from here on none of them is there, whatever comes between */
+    for (int i = 0; ok && i < l->n; i++) {
+        if (memcmp(l->r[i].app, k.app, sizeof(k.app)) != 0 || (l->r[i].kind & GOING)) continue;
+        l->r[i].kind |= GOING;
+        mark = true;
+    }
+    if (ok && mark) ok = list_save(l);
     for (int i = 0; ok && i < l->n; i++) {
         if (closed()) {             /* a lock: the rest is done when Remove goes on */
             ok = false;
@@ -437,7 +458,7 @@ static int store_wipe_in(const char *app_id)
         }
         const row_t r = l->r[i];
         if (memcmp(r.app, k.app, sizeof(r.app)) == 0) {
-            ok = r.kind == SG_APP_STORE_SMALL ? small_destroy(&r) : large_destroy(&r);
+            ok = destroy(&r);
             gone++;
         } else {
             l->r[at++] = r;
@@ -469,7 +490,7 @@ static int store_own_files_in(char (*out)[13], int cap)
     lock();
     int n = list_load(l) ? 0 : -1;
     for (int i = 0; n >= 0 && i < l->n; i++) {
-        if (l->r[i].kind != SG_APP_STORE_LARGE) continue;
+        if ((l->r[i].kind & ~GOING) != SG_APP_STORE_LARGE) continue;
         for (unsigned w = 0; w < 2 && n < cap; w++) {
             char path[64];
             if (file_path(&l->r[i], w, path, out[n])) n++;
