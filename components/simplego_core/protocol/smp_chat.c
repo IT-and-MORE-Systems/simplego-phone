@@ -272,16 +272,66 @@ int smp_chat_b64_decode(const char *s, size_t n, uint8_t *out, size_t cap)
 #define APP_HEAD_1 "{\"v\":\"1-16\",\"msgId\":"
 #define APP_HEAD_2 ",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"" CHAT_APP_CTYPE "\",\"app\":\""
 #define APP_HEAD_3 "\",\"data\":\""
-#define APP_TAIL   "\",\"text\":\"" CHAT_APP_FALLBACK "\"}}}"
+#define APP_TAIL_1 "\",\"text\":"
+#define APP_TAIL_2 "}}}"
 
-size_t smp_chat_app_msg_len(size_t id_len, size_t len)
+/* the bytes of the character at s, 0: no UTF-8 (too long, a surrogate, cut) */
+static size_t utf8_len(const unsigned char *s)
+{
+    if (s[0] < 0x80) return 1;
+    size_t n = s[0] >= 0xC2 && s[0] < 0xE0 ? 2 : s[0] >= 0xE0 && s[0] < 0xF0 ? 3 : s[0] >= 0xF0 && s[0] < 0xF5 ? 4 : 0;
+    for (size_t i = 1; i < n; i++) {
+        if ((s[i] & 0xC0) != 0x80) return 0;
+    }
+    if ((s[0] == 0xE0 && s[1] < 0xA0) || (s[0] == 0xED && s[1] >= 0xA0) ||
+        (s[0] == 0xF0 && s[1] < 0x90) || (s[0] == 0xF4 && s[1] >= 0x90))
+        return 0;
+    return n;
+}
+
+size_t smp_chat_app_text(const char *text, char out[CHAT_APP_TEXT_MAX + 1])
+{
+    size_t o = 0;
+    bool words = false;
+    for (const unsigned char *s = (const unsigned char *)(text ? text : ""); *s;) {
+        size_t n = utf8_len(s);
+        if (n == 0) { s++; continue; }
+        if (o + n > CHAT_APP_TEXT_MAX) break;
+        if (n == 1 && ((*s < 0x20 && *s != '\n') || *s == 0x7F)) {
+            out[o++] = ' ';
+        } else {
+            memcpy(out + o, s, n);
+            o += n;
+            words |= *s > 0x20;
+        }
+        s += n;
+    }
+    out[o] = '\0';
+    if (words && strcmp(out, CHAT_APP_FALLBACK) != 0) return o;
+    out[0] = '\0';
+    return 0;
+}
+
+static const char *app_text_or_fixed(const char *text)
+{
+    return text && text[0] ? text : CHAT_APP_FALLBACK;
+}
+
+size_t smp_chat_app_msg_len(size_t id_len, size_t len, const char *text)
 {
     return sizeof(APP_HEAD_1) - 1 + 18 + sizeof(APP_HEAD_2) - 1 + id_len + sizeof(APP_HEAD_3) - 1 +
-           (len + 2) / 3 * 4 + sizeof(APP_TAIL) - 1;
+           (len + 2) / 3 * 4 + sizeof(APP_TAIL_1) - 1 + 2 + smp_chat_json_escaped_len(app_text_or_fixed(text)) +
+           sizeof(APP_TAIL_2) - 1;
+}
+
+size_t smp_chat_app_room(size_t id_len, const char *text, size_t body_max)
+{
+    size_t bare = smp_chat_app_msg_len(id_len, 0, text);
+    return bare < body_max ? (body_max - bare) / 4 * 3 : 0;
 }
 
 int smp_chat_app_msg_json(char *out, size_t cap, const char *msg_id, const char *app_id,
-                          const uint8_t *data, size_t len)
+                          const uint8_t *data, size_t len, const char *text)
 {
     if (!out || !cap) return -1;
     out[0] = '\0';
@@ -298,7 +348,9 @@ int smp_chat_app_msg_json(char *out, size_t cap, const char *msg_id, const char 
         if (e < 0) j.bad = true;
         else j.n += (size_t)e;
     }
-    jb_raw(&j, APP_TAIL);
+    jb_raw(&j, APP_TAIL_1);
+    jb_str(&j, app_text_or_fixed(text));
+    jb_raw(&j, APP_TAIL_2);
     return jb_end(&j);
 }
 
@@ -649,10 +701,11 @@ static void emit_json(const cJSON *msg, chat_event_cb cb, void *ctx)
         ev.forwarded = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(params, "forward"));
         const char *ct = content ? jstr(content, "type") : NULL;
         if (!file && ct && strcmp(ct, CHAT_APP_CTYPE) == 0) {
-            /* Phone 27: an App's payload, never shown as text */
+            /* Phone 27: an App's payload. Its text is shown only where no App
+             * takes it (Apps 19) */
             const char *app = jstr(content, "app");
             const char *data = jstr(content, "data");
-            ev.text = "";
+            ev.app_content = true;
             if (smp_chat_app_id_ok(app) && data) {
                 ev.type = CHAT_EV_APP;
                 ev.app_id = app;
@@ -707,8 +760,10 @@ static void emit_json(const cJSON *msg, chat_event_cb cb, void *ctx)
         const char *text = content ? jstr(content, "text") : NULL;
         ev.ref_id = jstr(params, "msgId");
         if (ev.ref_id && text) {
+            const char *ct = jstr(content, "type");
             ev.type = CHAT_EV_UPDATE;
             ev.text = text;
+            ev.app_content = ct && strcmp(ct, CHAT_APP_CTYPE) == 0;
         }
     } else if (strcmp(event, "x.msg.del") == 0) {
         ev.ref_id = jstr(params, "msgId");

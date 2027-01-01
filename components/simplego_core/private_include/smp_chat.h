@@ -47,9 +47,9 @@ typedef enum {
                             * the XFTP description of the file of ref_id) */
     CHAT_EV_FILE_CANCEL,   /* x.file.cancel: ref_id (the sender cancelled) */
     CHAT_EV_APP,           /* Phone 27: x.msg.new of type CHAT_APP_CTYPE: app_id,
-                            * app_data (base64, app_data_len characters); a
-                            * malformed one (no valid App ID or data) is
-                            * CHAT_EV_IGNORED */
+                            * app_data (base64, app_data_len characters) and
+                            * text as it came; a malformed one (no valid App
+                            * ID or data) is CHAT_EV_IGNORED */
 } chat_ev_type_t;
 
 /* Reactions the apps allow, as one code letter each */
@@ -96,6 +96,7 @@ typedef struct {
     bool forwarded;
 
     /* Phone 27, CHAT_EV_APP */
+    bool app_content;         /* also CHAT_EV_UPDATE: the content is of type CHAT_APP_CTYPE */
     const char *app_id;
     const char *app_data;     /* base64 as it came */
     size_t app_data_len;
@@ -152,22 +153,37 @@ size_t smp_chat_fit_escaped(const char *s, size_t max, size_t budget);
  * appId: 1..SG_APP_ID_MAX characters of [a-z0-9._-] (the App's catalog
  * ID, "simplego.track"); data: standard base64 with padding (RFC 4648 4).
  * The decoder takes the standard and the URL alphabet, with or without
- * padding, and nothing else. */
+ * padding, and nothing else.
+ *
+ * Apps 19: the App may give the "text" (sg_app_payload.h): up to
+ * CHAT_APP_TEXT_MAX bytes of plain text. It stands in the chat where no App
+ * takes the payload. */
 #define CHAT_APP_CTYPE       "simplego.app"
 #define CHAT_APP_FALLBACK    "SimpleGo app data"
 #define CHAT_APP_ID_MAX      48        /* characters, without the NUL */
+#define CHAT_APP_TEXT_MAX    500       /* bytes, without the NUL */
 
 /** True if id is a valid App ID */
 bool smp_chat_app_id_ok(const char *id);
 
-/** The body's length for a payload of len bytes with an App ID of id_len
- *  characters (msg_id: 16 characters). */
-size_t smp_chat_app_msg_len(size_t id_len, size_t len);
+/** A payload's text as it is sent and shown: at most CHAT_APP_TEXT_MAX
+ *  bytes, cut between characters, control characters but the line feed as
+ *  spaces, bytes that are no UTF-8 left out. Returns the length; 0: there is
+ *  nothing to show (none, only spaces, or the fixed CHAT_APP_FALLBACK). */
+size_t smp_chat_app_text(const char *text, char out[CHAT_APP_TEXT_MAX + 1]);
 
-/** The x.msg.new of an App payload. Returns the length, or -1 if it does
- *  not fit or an argument is wrong (out is then empty). */
+/** The body's length for a payload of len bytes with an App ID of id_len
+ *  characters (msg_id: 16 characters). text: as smp_chat_app_text wrote it,
+ *  NULL or "": the fixed one. */
+size_t smp_chat_app_msg_len(size_t id_len, size_t len, const char *text);
+
+/** The largest payload that fits a body of body_max bytes beside the text */
+size_t smp_chat_app_room(size_t id_len, const char *text, size_t body_max);
+
+/** The x.msg.new of an App payload (text as above). Returns the length, or
+ *  -1 if it does not fit or an argument is wrong (out is then empty). */
 int smp_chat_app_msg_json(char *out, size_t cap, const char *msg_id, const char *app_id,
-                          const uint8_t *data, size_t len);
+                          const uint8_t *data, size_t len, const char *text);
 
 /** Base64 (standard alphabet, padded) of len bytes into out: 4*ceil(len/3)
  *  characters and a NUL. Returns the length, or -1 if cap is too small. */

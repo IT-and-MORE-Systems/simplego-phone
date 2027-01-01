@@ -193,6 +193,25 @@ static void p_mixed(int m)
              "{\"v\":\"1-16\",\"msgId\":\"b2\",\"event\":\"x.call.inv\",\"params\":{\"callId\":\"Y2FsbA==\",\"invitation\":{\"callType\":{}}}}]", 2900, 2, ids);
 }
 
+/* Apps 19: an App's payload that no App here takes: its text stands in the chat, plain */
+static void p_app_text(int m)
+{
+    (void)m;
+    const char *id = "new";
+    peer_say("{\"v\":\"1-16\",\"msgId\":\"new\",\"event\":\"x.msg.new\",\"params\":{\"content\":{\"type\":\"simplego.app\","
+             "\"app\":\"nobody.here\",\"data\":\"AAEC\",\"text\":\"*What* the App has to say\"}}}", 2900, 1, &id);
+}
+static int v_app_text(char *why, size_t cap, bool last)
+{
+    static snap_t s;
+    snap_take(&s);
+    int i = snap_find(&s, "new", 0);
+    if (i < 0 && !last) return 0;
+    if (i >= 0 && s.l[i].flags == HISTORY_FLAG_PLAIN) return 0;
+    snprintf(why, cap, i < 0 ? "the payload's text is not in the chat" : "the payload's text is not marked plain");
+    return 1;
+}
+
 static void p_timed(int m)
 {
     (void)m;
@@ -433,6 +452,7 @@ static const case_t CASES[] = {
     { "edits",   "an edit, shorter",               p_edit_short, op_rx,          RX,  NULL, NULL, SECRET, { 3, 9 } },
     { "delete",  "a deletion",                     p_delete,     op_rx,          RX,  NULL, NULL, SECRET, { 3, 9 } },
     { "react",   "a reaction",                     p_react,      op_rx,          RX,  NULL, NULL, NULL, { 3, 9 } },
+    { "apptext", "the text of an App's payload",   p_app_text,   op_rx,          RX,  NULL, v_app_text, NULL, { 2, 9 } },
     { "timed",   "a disappearing message",         p_timed,      op_timed,       RX,  s_timed, NULL, "TIMEDTEXT", { 2, 9 } },
     { "clear",   "clearing the chat",              p_none,       op_clear,       ALL_OR_NONE, NULL, NULL, SECRET, { 3, 9 } },
     { "direct",  "an own message, sent at once",   p_none,       op_direct,      OWN, NULL, NULL, NULL, { -1, 2, 9 } },

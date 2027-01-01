@@ -6,6 +6,7 @@
  * Wire format (one chat message per payload, nothing split or joined):
  *   x.msg.new  params {"content":{"type":"simplego.app","app":<App ID>,
  *              "data":<base64>,"text":"SimpleGo app data"}}
+ * or with a text of the App's own (Apps 19, below).
  * The App ID is the App's catalog ID ("simplego.track"): 1..SG_APP_ID_MAX
  * characters of [a-z0-9._-]. data is standard base64 with padding (RFC
  * 4648 section 4); the receiver also takes the URL alphabet and no
@@ -21,11 +22,24 @@
  * that fits the post-quantum ratchet's message. Received payloads are taken
  * up to SG_APP_PAYLOAD_RX_MAX (a peer without post-quantum can send more).
  *
+ * The text (Apps 19): an App may say in words what its payload is, for
+ * somebody without the App: up to SG_APP_TEXT_MAX bytes of plain UTF-8, cut
+ * between characters, no links and no markup. It shares the message with
+ * the data, so the room for data shrinks by what it costs
+ * (sg_app_payload_room()); data that does not fit is refused, never cut.
+ * Without one the message is byte for byte what it was before. Received:
+ *  - the App takes the payload: nothing in the chat;
+ *  - there is no App of that ID, or it says the payload is not valid, and
+ *    the text is not the fixed one: the text stands in the chat as an
+ *    ordinary received message, drawn as it is. It stays a text, also when
+ *    the App is installed later;
+ *  - nobody takes it and the text is the fixed one: dropped.
+ *
  * Routes: an App registers its App ID once (while it is active: the App
  * host registers the route with the App's payload hook and removes it at
  * Deactivate). Only that App receives payloads of its ID, and an App sends
- * only under an ID registered on this device. A payload for an ID nobody
- * registered is dropped (its receipt still goes, as for any message).
+ * only under an ID registered on this device. A payload nobody takes still
+ * gets its receipt, as any message.
  *
  * Nothing of a payload, no App ID per contact and no size per contact is
  * logged (test builds log a hash for the lab).
@@ -48,10 +62,11 @@ extern "C" {
 #define SG_APP_PAYLOAD_MAX      9885    /* bytes one payload carries (sent) */
 #define SG_APP_PAYLOAD_RX_MAX   12288   /* bytes a received payload may have */
 #define SG_APP_ROUTES_MAX       8       /* registered App IDs */
+#define SG_APP_TEXT_MAX         500     /* bytes of a payload's readable text */
 
 typedef enum {
     SG_APP_PAY_OK = 0,              /* registered; or queued for the App Task */
-    SG_APP_PAY_E_TOO_LARGE = -1,    /* over SG_APP_PAYLOAD_MAX: nothing queued */
+    SG_APP_PAY_E_TOO_LARGE = -1,    /* over SG_APP_PAYLOAD_MAX, or with its text: nothing queued */
     SG_APP_PAY_E_NOT_READY = -2,    /* no such contact, or its connection is not complete */
     SG_APP_PAY_E_QUEUE_FULL = -3,   /* SG_APP_PAY_QUEUE_MAX wait: try again */
     SG_APP_PAY_E_ARG = -4,          /* a malformed App ID, no data, no route ops */
@@ -80,6 +95,11 @@ typedef struct {
     /* the result of sg_app_payload_send's seq; optional (NULL) */
     void (*on_status)(int slot, uint32_t seq, sg_app_pay_status_t st, void *ctx);
     void *ctx;
+    /* Apps 19, optional: is this a payload the App can use? Asked right
+     * before on_payload, same rules. False: on_payload is not called and the
+     * message counts as one nobody takes (its text stands in the chat). NULL:
+     * the App takes everything. */
+    bool (*valid)(int slot, const uint8_t *data, size_t len, void *ctx);
 } sg_app_route_t;
 
 /** Register the route of app_id (the ops are copied). Any task.
@@ -102,6 +122,15 @@ bool sg_app_route_registered(const char *app_id);
  *  The App Task sends it on its next turn; without a relay connection it
  *  fails (on_status SG_APP_PAY_FAILED) and is not kept. */
 int sg_app_payload_send(int slot, const char *app_id, const uint8_t *data, size_t len, uint32_t *seq);
+
+/** The same with a readable text (see above; NULL or only spaces: the fixed
+ *  one, as sg_app_payload_send). SG_APP_PAY_E_TOO_LARGE also when the data
+ *  does not fit beside the text. */
+int sg_app_payload_send_text(int slot, const char *app_id, const uint8_t *data, size_t len, const char *text,
+                             uint32_t *seq);
+
+/** The bytes of data that fit beside this text, at most SG_APP_PAYLOAD_MAX */
+size_t sg_app_payload_room(const char *app_id, const char *text);
 
 /** A short English name of a result, for logs and tests */
 const char *sg_app_pay_err_name(int rc);

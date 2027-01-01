@@ -22,6 +22,7 @@
 #include "smp_chat_local.h"
 #include "sg_card.h"
 #include "smp_chat_rx.h"
+#include "sg_app_payload_int.h"
 #include "smp_contact_hs.h"
 #include "smp_contacts.h"
 #include "smp_handshake.h"
@@ -131,7 +132,7 @@ void xftp_client_cancel_all(void) {}
 void xftp_client_resume(void) {}
 int xftp_download(const xftp_descr_t *d, const xftp_get_opts_t *o, const sg_xftp_sink_t *s, sg_xftp_stats_t *e) { (void)d; (void)o; (void)s; (void)e; return -1; }
 
-bool app_payload_received(int slot, const char *id, const char *b, size_t n) { (void)slot; (void)id; (void)b; (void)n; W->payloads++; return true; }
+app_rx_t app_payload_received(int slot, const char *id, const char *b, size_t n) { (void)slot; (void)b; (void)n; W->payloads++; return strcmp(id, "nobody.here") == 0 ? APP_RX_NOBODY : APP_RX_TAKEN; }
 
 void sg_timed_boot_run(void)
 {

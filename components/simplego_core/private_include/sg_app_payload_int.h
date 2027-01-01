@@ -18,8 +18,13 @@ void app_payload_process(bool offline);
 /** The core stops: queued payloads are dropped (wiped) */
 void app_payload_drop(void);
 
-/** A received payload (CHAT_EV_APP) of contact slot: to its route. False:
- *  no memory, the message has to come again (Phone 38). */
-bool app_payload_received(int slot, const char *app_id, const char *b64, size_t n);
+typedef enum {
+    APP_RX_AGAIN = 0,   /* no memory: the message has to come again (Phone 38) */
+    APP_RX_TAKEN,       /* the App has it */
+    APP_RX_NOBODY,      /* no App, or not valid: its text may stand in the chat (Apps 19) */
+} app_rx_t;
+
+/** A received payload (CHAT_EV_APP) of contact slot: to its route. */
+app_rx_t app_payload_received(int slot, const char *app_id, const char *b64, size_t n);
 
 #endif /* SG_APP_PAYLOAD_INT_H */

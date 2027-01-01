@@ -108,9 +108,10 @@ int app_route_deliver(int slot, const char *app_id, const char *b64, size_t n, u
         app_route_release(h);
         return -2;
     }
-    r.on_payload(slot, buf, (size_t)len, r.ctx);
+    bool valid = !r.valid || r.valid(slot, buf, (size_t)len, r.ctx);
+    if (valid) r.on_payload(slot, buf, (size_t)len, r.ctx);
     app_route_release(h);
-    return 0;
+    return valid ? 0 : -3;
 }
 
 void app_route_clear(void)

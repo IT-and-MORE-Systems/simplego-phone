@@ -35,6 +35,7 @@
 static const char *TAG = "APP_PAY";
 
 _Static_assert(SG_APP_ID_MAX == CHAT_APP_ID_MAX, "App ID length");
+_Static_assert(SG_APP_TEXT_MAX == CHAT_APP_TEXT_MAX, "text length");
 
 /* ---- the routes' lock (sg_app_route.h) ---- */
 
@@ -80,8 +81,9 @@ typedef struct {
     int16_t slot;
     uint32_t seq;
     char app_id[SG_APP_ID_MAX + 1];
-    uint8_t *data;          /* PSRAM, len bytes */
+    uint8_t *data;          /* PSRAM, len bytes, then the text with its zero ("": the fixed one) */
     size_t len;
+    size_t cap;
 } pay_t;
 
 static pay_t s_q[SG_APP_PAY_QUEUE_MAX];
@@ -92,7 +94,7 @@ static portMUX_TYPE s_q_mux = portMUX_INITIALIZER_UNLOCKED;
 static void pay_free(pay_t *p)
 {
     if (p->data) {
-        sodium_memzero(p->data, p->len);
+        sodium_memzero(p->data, p->cap);
         heap_caps_free(p->data);
     }
     memset(p, 0, sizeof(*p));
@@ -100,16 +102,33 @@ static void pay_free(pay_t *p)
 
 int sg_app_payload_send(int slot, const char *app_id, const uint8_t *data, size_t len, uint32_t *seq)
 {
+    return sg_app_payload_send_text(slot, app_id, data, len, NULL, seq);
+}
+
+size_t sg_app_payload_room(const char *app_id, const char *text)
+{
+    char t[SG_APP_TEXT_MAX + 1];
+    smp_chat_app_text(text, t);
+    size_t room = smp_chat_app_room(app_id ? strlen(app_id) : SG_APP_ID_MAX, t, SG_CHAT_BODY_MAX);
+    sodium_memzero(t, sizeof(t));
+    return room < SG_APP_PAYLOAD_MAX ? room : SG_APP_PAYLOAD_MAX;
+}
+
+int sg_app_payload_send_text(int slot, const char *app_id, const uint8_t *data, size_t len, const char *text,
+                             uint32_t *seq)
+{
     if (!smp_chat_app_id_ok(app_id) || !data || len == 0) return SG_APP_PAY_E_ARG;
-    if (len > SG_APP_PAYLOAD_MAX) return SG_APP_PAY_E_TOO_LARGE;
+    if (len > sg_app_payload_room(app_id, text)) return SG_APP_PAY_E_TOO_LARGE;
     if (slot < 0 || slot >= SG_MAX_CONTACTS || sg_contact_state(slot) != SG_CONTACT_READY)
         return SG_APP_PAY_E_NOT_READY;
     if (!app_route_has(app_id)) return SG_APP_PAY_E_NO_ROUTE;
     pay_t p = { .slot = (int16_t)slot, .len = len };
     memcpy(p.app_id, app_id, strlen(app_id) + 1);
-    p.data = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    p.cap = len + SG_APP_TEXT_MAX + 1;
+    p.data = heap_caps_malloc(p.cap, MALLOC_CAP_SPIRAM);
     if (!p.data) return SG_APP_PAY_E_NO_MEMORY;
     memcpy(p.data, data, len);
+    smp_chat_app_text(text, (char *)p.data + len);
     int rc = SG_APP_PAY_E_QUEUE_FULL;
     portENTER_CRITICAL(&s_q_mux);
     if (s_n < SG_APP_PAY_QUEUE_MAX) {
@@ -145,11 +164,12 @@ static bool send_one(pay_t *p, bool offline)
     if (offline || !c || !c->active) return false;
     char id[OUTBOX_ID_MAX];
     if (!chat_rx_new_msg_id(id)) return false;
-    size_t cap = smp_chat_app_msg_len(strlen(p->app_id), p->len) + 1;
-    if (cap > SG_CHAT_BODY_MAX + 1) return false;       /* SG_APP_PAYLOAD_MAX keeps it within */
+    const char *text = (const char *)p->data + p->len;
+    size_t cap = smp_chat_app_msg_len(strlen(p->app_id), p->len, text) + 1;
+    if (cap > SG_CHAT_BODY_MAX + 1) return false;       /* sg_app_payload_room keeps it within */
     char *body = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!body) return false;
-    int n = smp_chat_app_msg_json(body, cap, id, p->app_id, p->data, p->len);
+    int n = smp_chat_app_msg_json(body, cap, id, p->app_id, p->data, p->len, text);
     peer_send_result_t r = n > 0 ? peer_send_chat_json_as(c, body, (size_t)n, id) : PEER_SEND_FAILED;
     sodium_memzero(body, cap);
     heap_caps_free(body);
@@ -202,14 +222,14 @@ void app_payload_drop(void)
     for (int i = 0; i < n; i++) pay_free(&q[i]);
 }
 
-bool app_payload_received(int slot, const char *app_id, const char *b64, size_t n)
+app_rx_t app_payload_received(int slot, const char *app_id, const char *b64, size_t n)
 {
     size_t cap = n / 4 * 3 + 3;
     if (cap > SG_APP_PAYLOAD_RX_MAX) cap = SG_APP_PAYLOAD_RX_MAX;
     uint8_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!buf) {
         ESP_LOGE(TAG, "no memory for an App payload");
-        return false;
+        return APP_RX_AGAIN;
     }
     int rc = app_route_deliver(slot, app_id, b64, n, buf, cap);
 #if CONFIG_SIMPLEGO_TEST_LINK_PASTE
@@ -220,12 +240,12 @@ bool app_payload_received(int slot, const char *app_id, const char *b64, size_t 
         ESP_LOGI(TAG, "TEST: payload from [%d] for %s delivered len %d sha256 %s", slot, app_id, len, hex);
     } else {
         ESP_LOGI(TAG, "TEST: payload from [%d] for %s %s", slot, app_id,
-                 rc == -1 ? "dropped: no route" : "dropped: malformed or too large");
+                 rc == -1 ? "not taken: no route" : rc == -3 ? "not taken: not valid" : "not taken: malformed or too large");
     }
 #else
-    if (rc == -2) ESP_LOGW(TAG, "a malformed App payload was dropped");
+    if (rc == -2) ESP_LOGW(TAG, "a malformed App payload was not taken");
 #endif
     sodium_memzero(buf, cap);
     heap_caps_free(buf);
-    return true;
+    return rc == 0 ? APP_RX_TAKEN : APP_RX_NOBODY;
 }

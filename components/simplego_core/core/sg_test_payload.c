@@ -144,14 +144,16 @@ static bool apptest(const char *a)
     }
     int slot = -1;
     unsigned len = 0, seed = 1;
-    if (sscanf(a, "send %d %49s %u %u", &slot, id, &len, &seed) >= 3 && strncmp(a, "send ", 5) == 0) {
+    /* "send SLOT ID LEN [SEED [the readable text]]" */
+    int text_at = 0;
+    if (sscanf(a, "send %d %49s %u %u %n", &slot, id, &len, &seed, &text_at) >= 3 && strncmp(a, "send ", 5) == 0) {
         uint8_t *d = heap_caps_malloc(len ? len : 1, MALLOC_CAP_SPIRAM);
         if (!d) return true;
         stream(seed, d, len);
         char hex[65];
         hex32(d, len, hex);
         uint32_t seq = 0;
-        int rc = sg_app_payload_send(slot, id, d, len, &seq);
+        int rc = sg_app_payload_send_text(slot, id, d, len, text_at ? a + text_at : NULL, &seq);
         ESP_LOGI(TAG, "TEST: apptest send to [%d] %s len %u sha256 %s: %s seq %lu", slot, id, len, hex,
                  sg_app_pay_err_name(rc), (unsigned long)seq);
         sodium_memzero(d, len);

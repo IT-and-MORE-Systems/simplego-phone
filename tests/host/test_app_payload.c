@@ -12,6 +12,9 @@
  *    alphabet), App IDs, a round trip through the decoder (also as
  *    simplex-chat re-encodes it, keys sorted), malformed ones ignored,
  *    the receipt;
+ *  - a payload's readable text (Apps 19): the bytes without one are those
+ *    of before, the cut at 500 bytes, what it costs the data, the fixed
+ *    text is none;
  *  - the routes (util/sg_app_route.c): only the App that registered an ID
  *    gets its payloads; taken, full, removed, malformed.
  *
@@ -44,6 +47,8 @@ void app_route_yield(void) {}
 
 static chat_ev_type_t g_type;
 static char g_app[64];
+static char g_text[1200];
+static bool g_app_content;
 static uint8_t g_data[16384];
 static int g_len;
 static int g_events;
@@ -54,6 +59,8 @@ static void cb(const chat_event_t *e, void *ctx)
     g_events++;
     g_type = e->type;
     g_app[0] = '\0';
+    g_app_content = e->app_content;
+    snprintf(g_text, sizeof(g_text), "%s", e->text);
     g_len = -1;
     if (e->type == CHAT_EV_APP) {
         snprintf(g_app, sizeof(g_app), "%s", e->app_id);
@@ -80,6 +87,14 @@ static void on_pay(int slot, const uint8_t *data, size_t len, void *ctx)
     g_got_slot = slot;
     g_got_len = (int)len;
     g_got_first = len ? data[0] : 0;
+}
+
+static int g_asked;
+static bool first_is_42(int slot, const uint8_t *data, size_t len, void *ctx)
+{
+    (void)slot, (void)ctx;
+    g_asked++;
+    return len && data[0] == 0x42;
 }
 
 static void fill(uint8_t *d, size_t n, unsigned seed)
@@ -214,11 +229,11 @@ int main(void)
         char id48[49];
         memset(id48, 'z', 48); id48[48] = '\0';
         fill(data, SG_APP_PAYLOAD_MAX + 3, 7);
-        size_t want = smp_chat_app_msg_len(48, SG_APP_PAYLOAD_MAX);
-        n = smp_chat_app_msg_json(big, 40000, id16, id48, data, SG_APP_PAYLOAD_MAX);
+        size_t want = smp_chat_app_msg_len(48, SG_APP_PAYLOAD_MAX, NULL);
+        n = smp_chat_app_msg_json(big, 40000, id16, id48, data, SG_APP_PAYLOAD_MAX, NULL);
         CHECK(n > 0 && (size_t)n == want, "payload body: length formula is exact");
         CHECK(want <= SG_CHAT_BODY_MAX, "SG_APP_PAYLOAD_MAX with a 48-character ID fits SG_CHAT_BODY_MAX");
-        CHECK(smp_chat_app_msg_len(48, SG_APP_PAYLOAD_MAX + 1) > SG_CHAT_BODY_MAX,
+        CHECK(smp_chat_app_msg_len(48, SG_APP_PAYLOAD_MAX + 1, NULL) > SG_CHAT_BODY_MAX,
               "one byte more does not fit: SG_APP_PAYLOAD_MAX is the largest");
         printf("     body at SG_APP_PAYLOAD_MAX (%d bytes, 48-character ID): %lu of %d bytes\n",
                SG_APP_PAYLOAD_MAX, (unsigned long)want, SG_CHAT_BODY_MAX);
@@ -227,12 +242,61 @@ int main(void)
               "payload round trip at the maximum: same bytes, same ID");
         CHECK(strstr(big, "\"type\":\"simplego.app\"") && strstr(big, "\"text\":\"SimpleGo app data\""),
               "payload body: the content type and the text SimpleX apps show");
-        n = smp_chat_app_msg_json(big, 40000, id16, "track", data, 0);
+        n = smp_chat_app_msg_json(big, 40000, id16, "track", data, 0, NULL);
         CHECK(n > 0 && decode(big) == 1 && g_type == CHAT_EV_APP && g_len == 0, "an empty payload round trips");
-        CHECK(smp_chat_app_msg_json(big, 40000, id16, "Bad ID", data, 3) < 0 && big[0] == '\0',
+        CHECK(smp_chat_app_msg_json(big, 40000, id16, "Bad ID", data, 3, NULL) < 0 && big[0] == '\0',
               "a bad App ID is not encoded");
-        CHECK(smp_chat_app_msg_json(big, 100, id16, "track", data, 300) < 0, "no room: refused, nothing written");
+        CHECK(smp_chat_app_msg_json(big, 100, id16, "track", data, 300, NULL) < 0, "no room: refused, nothing written");
         CHECK(smp_chat_wants_receipt(CHAT_EV_APP), "a payload gets a receipt, as any x.msg.new");
+    }
+    /* ---- the readable text (Apps 19) ---- */
+    {
+        static const char before[] = "{\"v\":\"1-16\",\"msgId\":\"AAAAAAAAAAAAAAAA\",\"event\":\"x.msg.new\",\"params\":{\"content\":"
+                                     "{\"type\":\"simplego.app\",\"app\":\"lab.payload\",\"data\":\"AAEC/w==\",\"text\":\"SimpleGo app data\"}}}";
+        static const uint8_t four[] = { 0, 1, 2, 0xFF };
+        char x[SG_APP_TEXT_MAX + 1];
+        n = smp_chat_app_msg_json(big, 40000, id16, "lab.payload", four, 4, NULL);
+        CHECK(n == (int)sizeof(before) - 1 && strcmp(big, before) == 0, "text: without one the bytes are those of before");
+        n = smp_chat_app_msg_json(big, 40000, id16, "lab.payload", four, 4, "");
+        CHECK(n == (int)sizeof(before) - 1 && strcmp(big, before) == 0, "text: an empty one is none");
+
+        CHECK(smp_chat_app_text(NULL, x) == 0 && smp_chat_app_text("", x) == 0 && smp_chat_app_text(" \n\t ", x) == 0 && !x[0],
+              "text: none, empty, only spaces");
+        CHECK(smp_chat_app_text("SimpleGo app data", x) == 0 && !x[0], "text: the fixed one is none");
+        CHECK(smp_chat_app_text("Two\nlines\r\x01!\x7F", x) == 13 && strcmp(x, "Two\nlines  ! ") == 0,
+              "text: a line feed stays, other control characters are spaces");
+        CHECK(smp_chat_app_text("a\xFF\xC3\xA4\xE2\x82z\xC0\x80\xED\xA0\x80.", x) == 5 && strcmp(x, "a\xC3\xA4z.") == 0,
+              "text: bytes that are no UTF-8 are left out");
+        char *lg = malloc(1100);
+        memset(lg, 'a', 1000); lg[1000] = '\0';
+        CHECK(smp_chat_app_text(lg, x) == 500, "text: cut at 500 bytes");
+        memcpy(lg + 499, "\xE2\x82\xAC", 3);
+        CHECK(smp_chat_app_text(lg, x) == 499 && x[498] == 'a', "text: never cut inside a character");
+        memcpy(lg + 497, "\xE2\x82\xAC", 3);
+        CHECK(smp_chat_app_text(lg, x) == 500 && memcmp(x + 497, "\xE2\x82\xAC", 3) == 0, "text: a character that just fits stays");
+
+        /* the room for data: exact, for a cheap text and for one that is escaped */
+        static const char *const kind[] = { "a", "\"", "\n" };
+        for (int k = 0; k < 3; k++) {
+            for (int i = 0; i < 500; i++) lg[i] = kind[k][0];
+            lg[0] = 'x'; lg[500] = '\0';
+            smp_chat_app_text(lg, x);
+            size_t room = smp_chat_app_room(11, x, SG_CHAT_BODY_MAX);
+            size_t at = smp_chat_app_msg_len(11, room, x), over = smp_chat_app_msg_len(11, room + 1, x);
+            fill(data, room, 3);
+            n = smp_chat_app_msg_json(big, 40000, id16, "lab.payload", data, room, x);
+            CHECK(at <= SG_CHAT_BODY_MAX && over > SG_CHAT_BODY_MAX && n == (int)at, "text: the room for data is exact");
+            CHECK(decode(big) == 1 && g_type == CHAT_EV_APP && g_app_content && g_len == (int)room &&
+                  memcmp(g_data, data, room) == 0 && strcmp(g_text, x) == 0, "text: data and text come back as they went");
+        }
+        CHECK(smp_chat_app_room(48, NULL, SG_CHAT_BODY_MAX) == SG_APP_PAYLOAD_MAX, "text: without one the room is SG_APP_PAYLOAD_MAX");
+        CHECK(decode("{\"v\":\"1-16\",\"msgId\":\"AAAA\",\"event\":\"x.msg.update\",\"params\":{\"msgId\":\"BBBB\",\"content\":"
+                     "{\"type\":\"simplego.app\",\"app\":\"ok\",\"data\":\"AAAA\",\"text\":\"x\"}}}") == 1 &&
+                  g_type == CHAT_EV_UPDATE && g_app_content, "text: a change of a payload is known as one");
+        CHECK(decode("{\"v\":\"1-16\",\"msgId\":\"AAAA\",\"event\":\"x.msg.update\",\"params\":{\"msgId\":\"BBBB\",\"content\":"
+                     "{\"type\":\"text\",\"text\":\"x\"}}}") == 1 && g_type == CHAT_EV_UPDATE && !g_app_content,
+              "text: a change of a text is none");
+        free(lg);
     }
     /* as the simplex-chat CLI stores and sends it again: keys sorted */
     CHECK(decode("{\"event\":\"x.msg.new\",\"msgId\":\"AAAA\",\"params\":{\"content\":{\"app\":\"lab.payload\","
@@ -275,6 +339,14 @@ int main(void)
               "route: malformed data, nothing delivered");
         CHECK(app_route_deliver(5, "simplego.track", b64, strlen(b64), buf, 2) == -2 && g_got[0] == 1,
               "route: over the buffer, nothing delivered");
+        sg_app_route_t r2 = { .on_payload = on_pay, .ctx = (void *)(intptr_t)2, .valid = first_is_42 };
+        CHECK(app_route_add("simplego.picky", &r2) == SG_APP_PAY_OK &&
+              app_route_deliver(5, "simplego.picky", b64, strlen(b64), buf, sizeof(buf)) == 0 && g_got[2] == 1 && g_asked == 1,
+              "route: a payload the App calls valid reaches it");
+        smp_chat_b64_encode((const uint8_t *)"\x41", 1, b64, sizeof(b64));
+        CHECK(app_route_deliver(5, "simplego.picky", b64, strlen(b64), buf, sizeof(buf)) == -3 && g_got[2] == 1 && g_asked == 2,
+              "route: one it calls not valid does not");
+        app_route_remove("simplego.picky");
         app_route_remove("simplego.track");
         CHECK(!app_route_has("simplego.track") &&
               app_route_deliver(5, "simplego.track", b64, strlen(b64), buf, sizeof(buf)) == -1 && g_got[0] == 1,

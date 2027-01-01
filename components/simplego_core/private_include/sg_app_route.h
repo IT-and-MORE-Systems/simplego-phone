@@ -29,7 +29,8 @@ void app_route_release(int handle);
 
 /** A received payload: base64 (n characters) decoded into buf (cap bytes)
  *  and given to the App that registered app_id. 0 delivered, -1 no route,
- *  -2 malformed or over cap (nothing delivered). */
+ *  -2 malformed or over cap, -3 the App says it is not valid (nothing
+ *  delivered). */
 int app_route_deliver(int slot, const char *app_id, const char *b64, size_t n, uint8_t *buf, size_t cap);
 
 /** Forget every route (the core resets) */

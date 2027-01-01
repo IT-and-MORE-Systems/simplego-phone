@@ -367,6 +367,8 @@ bool sl_find(const char *text, size_t *off, size_t *len);
 #define HISTORY_FLAG_REMOVED  0x10   /* removed from the chat on this device ("Delete from
                                       * this chat"): text and reactions wiped, never loaded */
 #define HISTORY_FLAG_FORWARDED 0x20  /* Phone 23b: sent or received marked forwarded */
+#define HISTORY_FLAG_PLAIN    0x40   /* Apps 19: the readable text of an App's payload no App took:
+                                      * shown as it is, without formatting and without links */
 
 #define HISTORY_MSG_ID_MAX    32     /* the chat message id (base64url text) + NUL */
 #define HISTORY_REACT_MAX     32     /* the peer's reactions: emoji, space separated + NUL */

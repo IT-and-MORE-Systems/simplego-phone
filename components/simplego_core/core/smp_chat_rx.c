@@ -205,11 +205,18 @@ static bool apply_update(history_message_t *m, void *ctx)
     if (m->direction != HISTORY_DIR_RECEIVED ||
         (m->flags & (HISTORY_FLAG_DELETED | HISTORY_FLAG_FORWARDED | HISTORY_FLAG_REMOVED)))
         return false;
-    size_t len = strlen(c->text);
+    const char *text = c->text;
+    char plain[CHAT_APP_TEXT_MAX + 1];
+    if (m->flags & HISTORY_FLAG_PLAIN) {
+        /* it stays what it is: short and plain (Apps 19) */
+        if (!smp_chat_app_text(text, plain)) return false;
+        text = plain;
+    }
+    size_t len = strlen(text);
     if (len > HISTORY_MAX_TEXT - 1) len = HISTORY_MAX_TEXT - 1;
-    if ((m->flags & HISTORY_FLAG_EDITED) && len == m->text_len && memcmp(m->text, c->text, len) == 0) return false;
+    if ((m->flags & HISTORY_FLAG_EDITED) && len == m->text_len && memcmp(m->text, text, len) == 0) return false;
     sodium_memzero(m->text, sizeof(m->text));
-    memcpy(m->text, c->text, len);
+    memcpy(m->text, text, len);
     m->text_len = (uint16_t)len;
     m->flags |= HISTORY_FLAG_EDITED;
     return true;
@@ -403,9 +410,19 @@ static bool one_event(const chat_event_t *ev, rx_ctx_t *rx)
         return ok && xftp_rx_on_chat_event(idx, ev) != XFTP_RX_KEEP;
     }
 
-    case CHAT_EV_APP:
-        /* Phone 27: to the App that registered the ID; never in the chat */
-        return rx->handshake || app_payload_received(idx, ev->app_id, ev->app_data, ev->app_data_len);
+    case CHAT_EV_APP: {
+        /* Phone 27: to the App that registered the ID, and then nothing of
+         * it is in the chat. Apps 19: nobody takes it: its own text stands
+         * there instead, the fixed one never */
+        if (rx->handshake) return true;
+        app_rx_t got = app_payload_received(idx, ev->app_id, ev->app_data, ev->app_data_len);
+        if (got != APP_RX_NOBODY) return got == APP_RX_TAKEN;
+        char text[CHAT_APP_TEXT_MAX + 1];
+        bool ok = smp_chat_app_text(ev->text, text) == 0 ||
+                  store_received(p, text, ev->msg_id, HISTORY_FLAG_PLAIN, ev->ttl, ev);
+        sodium_memzero(text, sizeof(text));
+        return ok;
+    }
 
     case CHAT_EV_FILE_DESCR:
     case CHAT_EV_FILE_CANCEL:
@@ -416,6 +433,7 @@ static bool one_event(const chat_event_t *ev, rx_ctx_t *rx)
         int r = change_stored(idx, ev->ref_id, apply_update, &c, "Edit");
         /* the message is not here (the chat was cleared, or it could not be
          * read): its new text comes as a message, as simplex-chat has it */
+        if (r == 0 && ev->app_content) return true;     /* an App took it, or it had nothing to show */
         if (r == 0) return store_received(p, ev->text, ev->ref_id, HISTORY_FLAG_EDITED, 0, NULL);
         return r > 0;
     }
