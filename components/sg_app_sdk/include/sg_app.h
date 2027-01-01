@@ -20,6 +20,8 @@
  *    host's Dock, GO's events, and what the host does for it (sg_app_page_host_t);
  *    since SDK 3 also the screen as a lamp with nothing on it, the Dock out of
  *    the way, pictures and frames at the display's rate;
+ *  - SDK 4: what it adds to all this (sg_app_more_t): the Apps it needs, a
+ *    word before it is switched off, the first moment of a lock;
  *  - the remove warning: what Remove deletes;
  *  - the deactivate policy.
  *
@@ -45,8 +47,11 @@ extern "C" {
 /** This header's version; a descriptor built against another major version
  *  is refused by the host.
  *
- *  An App written for SDK 2 builds with SDK 3 as it is: everything of it is
- *  there and does the same, what is new stands at the end of the structures.
+ *  An App written for SDK 2 or 3 builds with SDK 4 as it is: everything of it
+ *  is there and does the same. What is new stands at the end of what the host
+ *  fills in, and for what the App fills in, in a structure of its own
+ *  (sg_app_more_t): a field more in one of the old ones would leave an App's
+ *  initialisers incomplete, and a build that treats that as an error ends.
  *  An App that needs a version says so where it includes this header, so that
  *  an older Phone's build ends with a clear message:
  *
@@ -54,7 +59,7 @@ extern "C" {
  *      #error "This App needs the Phone's App SDK 3 (sg_app.h)"
  *      #endif
  */
-#define SG_APP_SDK_VERSION  3
+#define SG_APP_SDK_VERSION  4
 
 /* ======================================================================
  * results
@@ -464,6 +469,45 @@ typedef struct {
 } sg_app_info_t;
 
 /* ======================================================================
+ * SDK 4
+ * ====================================================================*/
+
+/** flags: a quick function only says where the App is to open; when its run()
+ *  gave SG_APP_OK, the host opens the App's page */
+#define SG_APP_QUICK_OPENS_PAGE     0x01u
+/** flags: the App's settings are on its own page; after settings_page.open()
+ *  the host opens it */
+#define SG_APP_SETTINGS_ON_PAGE     0x02u
+
+/** What an App adds to its descriptor since SDK 4. Everything is optional.
+ *  New fields will stand at the end: use designated initialisers. */
+typedef struct {
+    uint32_t flags;
+    /* App IDs it cannot work without, NULL-terminated. The Store says what is
+     * missing and leads there; the App is offered only in an image that has
+     * all of them. It stays active when one of them is switched off later. */
+    const char *const *needs;
+    /* Asked before the App is switched off or removed: the i18n key of what
+     * the user has to know now (something goes on without this device), or
+     * NULL. On the UI task. */
+    const char *(*off_warning)(void *ctx);
+    /* A lock that closes the profile has just begun, before anything of the
+     * host goes: network, storage and keys are still there. The services hear
+     * it in the order of the lock afterwards (svc_on_lock). On the UI task,
+     * for a moment only: nothing that waits. */
+    void (*closing)(void *ctx);
+    /* GO is pressed on the App's page: is its hold the App's now? Instead of
+     * SG_APP_PAGE_GO_HOLD, which claims it for the whole page. state: what
+     * open() gave. */
+    bool (*page_holds)(void *state, void *ctx);
+    /* Is this a payload of the App's (the payload hook)? Asked right before
+     * on_payload, on the same task. False: on_payload is not called, and if
+     * the sender gave the payload a readable text, it stands in the chat. */
+    bool (*payload_valid)(int slot, const uint8_t *data, size_t len, void *ctx);
+    void *ctx;
+} sg_app_more_t;
+
+/* ======================================================================
  * the descriptor
  * ====================================================================*/
 
@@ -482,6 +526,7 @@ typedef struct sg_app_desc {
     const char *conflict_reason_key;    /* the plain explanation */
     const char *remove_warning_key;     /* what Remove deletes */
     const sg_app_info_t *info;          /* what the Store says about it, or NULL */
+    const sg_app_more_t *more;          /* SDK 4, or NULL */
 } sg_app_desc_t;
 
 #define SG_APP_COUNT_OF(a) ((uint8_t)(sizeof(a) / sizeof((a)[0])))

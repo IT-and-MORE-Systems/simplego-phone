@@ -619,24 +619,30 @@ static const sg_apphost_port_t PORT = {
  * its ID reach it only while the hook is registered (the App is active) */
 static void pay_payload(int slot, const uint8_t *data, size_t len, void *ctx)
 {
-    const sg_hook_t *h = ctx;
+    const sg_hook_t *h = sg_app_hook(ctx, SG_HOOK_PAYLOAD);
     const sg_hook_payload_ops_t *o = h->ops;
     o->on_payload(slot, data, len, h->ctx);
 }
 
 static void pay_status(int slot, uint32_t seq, sg_app_pay_status_t st, void *ctx)
 {
-    const sg_hook_t *h = ctx;
+    const sg_hook_t *h = sg_app_hook(ctx, SG_HOOK_PAYLOAD);
     const sg_hook_payload_ops_t *o = h->ops;
     if (o->on_status) o->on_status(slot, seq, st == SG_APP_PAY_SENT ? 0 : 1, h->ctx);
+}
+
+static bool pay_valid(int slot, const uint8_t *data, size_t len, void *ctx)
+{
+    const sg_app_more_t *m = ((const sg_app_desc_t *)ctx)->more;
+    return !m || !m->payload_valid || m->payload_valid(slot, data, len, m->ctx);
 }
 
 static sg_app_err_t pay_route_add(const sg_app_desc_t *d, const sg_hook_t *h)
 {
     const sg_hook_payload_ops_t *o = h->ops;
     if (!o || !o->on_payload) return SG_APP_E_ARG;
-    /* the descriptor and its hooks are static: h stays valid while registered */
-    sg_app_route_t r = { .on_payload = pay_payload, .on_status = pay_status, .ctx = (void *)h };
+    /* the descriptor and its hooks are static: d stays valid while registered */
+    sg_app_route_t r = { .on_payload = pay_payload, .on_status = pay_status, .ctx = (void *)d, .valid = pay_valid };
     int rc = sg_app_route_register(d->id, &r);
     if (rc != SG_APP_PAY_OK) {
         ESP_LOGE(TAG, "payload route of %s refused: %s", d->id, sg_app_pay_err_name(rc));  // log-ok: an App ID
