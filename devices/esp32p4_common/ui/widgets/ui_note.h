@@ -23,9 +23,10 @@
 #include <stdbool.h>
 #include "lvgl.h"
 
-/** An App's words (one or two lines). A note of the same App that is still
- *  waiting or showing gives way to it. */
-void ui_note_app(const char *app_id, const char *name, const lv_image_dsc_t *icon, const char *text);
+/** An App's words (one or two lines). Together with one of the same App that
+ *  is still waiting or showing it is one card: the words of the later one, but
+ *  never in place of an urgent one (something ends soon), and how many there are. */
+void ui_note_app(const char *app_id, const char *name, const lv_image_dsc_t *icon, const char *text, bool urgent);
 
 /** The profile is in front again (ui_lock.c): what waited */
 void ui_note_opened(void);

@@ -32,6 +32,7 @@ static const char *TAG = "UI_NOTE";
 typedef struct {
     char app[48], name[24], text[160];
     const lv_image_dsc_t *icon;
+    bool urgent;
     int n;                      /* how many of this App's came since the last one was read */
 } note_t;
 
@@ -97,6 +98,14 @@ static void tapped(lv_event_t *e)
 
 static void card_show(const note_t *n)
 {
+    bool there = s_card != NULL;            /* another word on a card that shows: it stays where it is, or a tap would miss it */
+    char t_all[200];
+    snprintf(t_all, sizeof(t_all), "%s", n->text);
+    if (n->n > 1) {
+        size_t l = strlen(t_all);
+        t_all[l++] = '\n';
+        snprintf(t_all + l, sizeof(t_all) - l, ui_str(S_NOTE_MORE), n->n - 1);
+    }
     card_drop();
     s_card = ui_box(lv_layer_top());
     lv_obj_set_pos(s_card, 16, CARD_Y);
@@ -120,7 +129,8 @@ static void card_show(const note_t *n)
     lv_obj_set_style_pad_row(c, 2, 0);
     lv_obj_set_clickable(c, false);
     ui_label(c, UI_F_LABEL, UI_C_TEXT, 20, n->name);
-    lv_obj_t *t = ui_label(c, UI_F_SUB, UI_C_TEXT_SECONDARY, 20, n->text);
+    lv_obj_t *t = ui_label(c, UI_F_SUB, UI_C_TEXT_SECONDARY, 20, t_all);
+    sodium_memzero(t_all, sizeof(t_all));
     lv_obj_set_width(t, lv_pct(100));
     lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
     memcpy(s_card_app, n->app, sizeof(s_card_app));
@@ -128,10 +138,10 @@ static void card_show(const note_t *n)
     if (!s_timer) s_timer = lv_timer_create(time_up, SHOW_MS, NULL);
     lv_timer_reset(s_timer);
     lv_timer_resume(s_timer);
-    slide(-200, 0, NULL);
+    if (!there) slide(-200, 0, NULL);
 }
 
-void ui_note_app(const char *app_id, const char *name, const lv_image_dsc_t *icon, const char *text)
+void ui_note_app(const char *app_id, const char *name, const lv_image_dsc_t *icon, const char *text, bool urgent)
 {
     if (!app_id || !text || !text[0] || ui_lock_profile_goes()) return;
     int i = 0;
@@ -139,13 +149,16 @@ void ui_note_app(const char *app_id, const char *name, const lv_image_dsc_t *ico
     if (i == s_n) {
         if (s_n == NOTES) return;
         memset(&s_wait[s_n++], 0, sizeof(s_wait[0]));
+        /* its card shows and nobody has read it: the two are one */
+        if (s_card && strcmp(s_read.app, app_id) == 0) s_wait[i] = s_read;
     }
     note_t *n = &s_wait[i];
+    n->n++;
     snprintf(n->app, sizeof(n->app), "%s", app_id);
     snprintf(n->name, sizeof(n->name), "%s", name ? name : "");
-    snprintf(n->text, sizeof(n->text), "%s", text);
+    if (urgent || !n->urgent) snprintf(n->text, sizeof(n->text), "%s", text);
+    n->urgent = n->urgent || urgent;
     n->icon = icon;
-    n->n++;
     if (ui_lock_is_open()) {
         ui_note_opened();
         return;
@@ -159,16 +172,13 @@ void ui_note_app(const char *app_id, const char *name, const lv_image_dsc_t *ico
 void ui_note_opened(void)
 {
     if (s_n == 0) return;
-    note_t n = s_wait[0];
-    int all = 0;
-    for (int i = 0; i < s_n; i++) all += s_wait[i].n;
-    /* several as one: the last words, and how many there are */
-    if (all > 1) {
-        char more[40];
-        snprintf(more, sizeof(more), ui_str(S_NOTE_MORE), all - 1);
-        size_t l = strlen(n.text);
-        if (l + strlen(more) + 2 < sizeof(n.text)) snprintf(n.text + l, sizeof(n.text) - l, "\n%s", more);
+    int all = 0, at = 0;
+    for (int i = s_n - 1; i >= 0; i--) {
+        all += s_wait[i].n;
+        if (s_wait[i].urgent || !s_wait[at].urgent) at = i;
     }
+    note_t n = s_wait[at];
+    n.n = all;                  /* several as one */
     sodium_memzero(s_wait, sizeof(s_wait));
     s_n = 0;
     card_show(&n);
@@ -180,7 +190,6 @@ void ui_note_cover(void)
 {
     /* the lock came before its time was over: it waits again */
     if (s_card && s_read.app[0] && s_n < NOTES) {
-        s_read.n = 1;
         s_wait[s_n++] = s_read;
     }
     card_drop();

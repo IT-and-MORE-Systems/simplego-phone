@@ -347,7 +347,7 @@ static void h_notify(void *user, mp_note_t note, int minutes)
     const char *w = mp_host_text(mp_phone_lang(), key[note]);
     if (counts) span(minutes, s, sizeof(s));
     snprintf(t, sizeof(t), w ? w : "", s);
-    ui_note_app(APP_ID, mp_host_text(mp_phone_lang(), "mp_name"), ui_apps_icon(APP_ID), t);
+    ui_note_app(APP_ID, mp_host_text(mp_phone_lang(), "mp_name"), ui_apps_icon(APP_ID), t, counts);
 }
 
 static void h_send_in_chat(void *user, const char *text) { (void)user; ui_forward_own(text); }
