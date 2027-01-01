@@ -178,6 +178,9 @@ static int h_http(void *user, const char *method, const char *path, int (*body)(
     stop_t st = { user };
     sg_app_http_req_t r = { .app_id = APP_ID, .onion = s_srv->onion, .port = SERVER_PORT, .method = method, .path = path,
                             .body = body, .ctx = ctx, .len = len, .resp = resp, .resp_cap = resp_cap,
+                            /* a check-in or a question is answered at once: a server that says nothing holds
+                             * up the next one for two minutes, not for five */
+                            .timeout_ms = len <= 512 ? 120000 : 0,
                             .resp_len = resp_len ? resp_len : &none, .status = status, .stop = http_stop, .stop_ctx = &st };
     atomic_store(&s_hurry, false);              /* it was for the request before this one */
     atomic_store(&s_asks, true);
@@ -320,6 +323,13 @@ static bool h_tor_ready(void *user)
     return st.state == SG_TRANSPORT_STATE_READY;
 }
 
+/* not "starting": the Phone is direct, and stays so until the user changes it */
+static bool h_tor_off(void *user)
+{
+    (void)user;
+    return simplego_core_transport_mode() != SG_TRANSPORT_TOR_STRICT;
+}
+
 static void tor_app_async(void *arg) { (void)arg; ui_apps_show(UI_APP_TOR); }
 static void h_open_tor_app(void *user) { (void)user; lv_async_call(tor_app_async, NULL); }
 
@@ -369,7 +379,7 @@ static const mp_host k_host = {
     .no_tickets = true,             /* the way to the server has no client authorization yet: nobody else can be let in */
     .load = h_load, .store = h_store, .now_ms = h_now_ms, .random = h_random, .mem_get = h_mem_get, .mem_put = h_mem_put,
     .hurry = h_hurry, .hold_lock = h_hold_lock, .to_local = h_to_local, .from_local = h_from_local, .zone = h_zone,
-    .vault_list = h_vault_list, .tor_ready = h_tor_ready, .open_tor_app = h_open_tor_app, .show = mp_phone_show,
+    .vault_list = h_vault_list, .tor_ready = h_tor_ready, .tor_off = h_tor_off, .open_tor_app = h_open_tor_app, .show = mp_phone_show,
     .close = mp_phone_close, .notify = h_notify, .send_in_chat = h_send_in_chat, .copy = h_copy,
 };
 

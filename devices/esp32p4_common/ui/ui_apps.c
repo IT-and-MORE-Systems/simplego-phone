@@ -933,10 +933,10 @@ static void page_show(view_t v, const sg_app_desc_t *d)
     s_pg.d = d;
     s_pg.keep = true;
     ui_home_open_section(UI_SEC_APPS);
-    if (ui_home_section_active() == UI_SEC_APPS && s_pg.keep) {
-        s_pg.keep = false;              /* it was open under another page */
-        ui_home_section_turn(0);
-    }
+    /* it was open under another page: what comes up is the page asked for, and
+     * keep stays for the section, which opens once more when it is in front
+     * (ui_home_shown) */
+    if (ui_home_section_active() == UI_SEC_APPS && s_pg.keep) ui_home_section_turn(0);
 }
 
 void ui_apps_show(ui_app_t a)
