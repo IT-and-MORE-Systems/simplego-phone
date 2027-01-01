@@ -53,6 +53,7 @@ set(DEVICE_INCLUDE_DIRS
 )
 set(DEVICE_REQUIRES
     hal
+    mbedtls
     esp_timer
     esp_partition
     nvs_flash
