@@ -43,6 +43,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -396,13 +397,17 @@ mp_lang_t mp_phone_lang(void)
 void *mp_phone_psram(size_t n) { return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM); }
 void mp_phone_psram_free(void *p, size_t n) { (void)n; heap_caps_free(p); }
 
+/* wakes the worker; a semaphore and not its task, which may be gone by then */
+static SemaphoreHandle_t s_wake;
+static StaticSemaphore_t s_wake_buf;
+
 static void work_task(void *arg)
 {
     (void)arg;
     while (!atomic_load(&W.stop)) {
         if (W.step(W.app)) continue;
         mp_phone_test_idle();
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(WORK_SLEEP_MS));
+        xSemaphoreTake(s_wake, pdMS_TO_TICKS(WORK_SLEEP_MS));
     }
     sg_app_file_close();                /* the Vault file it was reading */
     atomic_store(&W.gone, true);
@@ -434,6 +439,7 @@ static bool task_done(void)
 sg_app_err_t mp_phone_worker_start(bool (*step)(void *app), void (*tick)(void *app), void *app)
 {
     if (!task_done()) return SG_APP_E_BUSY;
+    if (!s_wake) s_wake = xSemaphoreCreateBinaryStatic(&s_wake_buf);
     atomic_store(&W.stop, false);
     atomic_store(&W.gone, false);
     W.step = step;
@@ -463,7 +469,7 @@ sg_app_err_t mp_phone_worker_stop(int ms)
     if (W.timer) lv_timer_delete(W.timer);
     W.timer = NULL;
     mp_phone_ui_unlock();
-    /* it sleeps 50 ms at most, so it is not woken: its task may be gone already */
+    xSemaphoreGive(s_wake);
     for (int64_t until = esp_timer_get_time() + (int64_t)ms * 1000; !task_done();) {
         if (esp_timer_get_time() >= until) return SG_APP_E_STOP;
         vTaskDelay(1);
