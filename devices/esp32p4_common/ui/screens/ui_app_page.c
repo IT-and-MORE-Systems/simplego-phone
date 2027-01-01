@@ -264,7 +264,7 @@ static void kb_done(void *user)
 /* the keys do not take the focus from the field they type into */
 static void no_focus(lv_obj_t *o)
 {
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_set_click_focusable(o, false);
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) no_focus(lv_obj_get_child(o, (int32_t)i));
 }
 
@@ -428,7 +428,7 @@ static void full_on(void *ctx, bool bare, bool lit)
         cover_sync(c, ctx);
         ui_bg_freeze(true);
     } else {
-        lv_obj_remove_flag(c->strip, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(c->strip, false);
         ui_go_lamp(true);
         ui_statusbar_front();           /* hidden while ui_app_page_full() */
     }
@@ -452,7 +452,7 @@ static void full_off(void *ctx)
         cover_sync(c, ctx);
         ui_bg_freeze(false);
     } else {
-        lv_obj_add_flag(c->strip, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(c->strip, true);
         ui_go_lamp(false);
     }
     if (c->why != SG_APP_PAGE_LOCK) {
@@ -659,7 +659,7 @@ static void build(ui_page_t *p)
     c->why = SG_APP_PAGE_CLOSED;
     lv_obj_set_style_bg_color(p->root, lv_color_hex(UI_C_BACKGROUND), 0);
     lv_obj_set_style_bg_opa(p->root, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(p->root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(p->root, false);
     const sg_hook_t *h = sg_hooks_of(SG_HOOK_PAGE, c->d->id);
     if (!h || !h->ops) {
         leave(p);
@@ -673,12 +673,12 @@ static void build(ui_page_t *p)
     lv_obj_set_size(c->strip, UI_W, UI_H - SG_APP_PAGE_H);
     lv_obj_set_style_bg_color(c->strip, lv_color_hex(C_WHITE), 0);
     lv_obj_set_style_bg_opa(c->strip, LV_OPA_COVER, 0);
-    lv_obj_add_flag(c->strip, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(c->strip, true);
 
     c->app = ui_box(p->root);
     lv_obj_set_pos(c->app, 0, 0);
     lv_obj_set_size(c->app, SG_APP_PAGE_W, SG_APP_PAGE_H);
-    lv_obj_remove_flag(c->app, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(c->app, false);
 
     c->host = (sg_app_page_host_t){
         .ctx = p, .lang = ui_lang() == UI_LANG_DE ? SG_APP_LANG_DE : SG_APP_LANG_EN,

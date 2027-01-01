@@ -441,7 +441,7 @@ void ui_statusbar_sticky(const char *en, void (*tap)(void))
     if (!en) {
         s_sticky.on = false;
         s_sticky.tap = NULL;
-        lv_obj_remove_flag(s->bar, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(s->bar, false);
         return;
     }
     step_t st;
@@ -450,7 +450,7 @@ void ui_statusbar_sticky(const char *en, void (*tap)(void))
     s_sticky.st = st;
     s_sticky.tap = tap;
     s_sticky.on = true;
-    lv_obj_add_flag(s->bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(s->bar, true);
     fifo_push(&st);
 }
 
@@ -534,7 +534,7 @@ void ui_statusbar_init(lv_obj_t *screen, lv_obj_t *dock)
     lv_obj_set_style_border_width(bar, 1, 0);
     lv_obj_set_style_border_color(bar, lv_color_hex(C_LINE), 0);
     lv_obj_set_hidden(bar, true);
-    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(bar, false);
     lv_obj_add_event_cb(bar, sticky_tap, LV_EVENT_CLICKED, NULL);
     s->bar = bar;
     s->y = SB_H;

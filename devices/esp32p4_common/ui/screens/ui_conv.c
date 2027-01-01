@@ -553,24 +553,6 @@ void ui_sheet_update(lv_obj_t *sheet, const char *title, const char *text, const
  * bubbles
  * ====================================================================*/
 
-static const char *status_text(int s, bool live)
-{
-    if (live) {
-        switch (s) {
-        case MSG_STATUS_SENDING:   return ui_str(S_ST_SENDING);
-        case MSG_STATUS_SENT:      return ui_str(S_ST_SENT);
-        case MSG_STATUS_DELIVERED: return ui_str(S_ST_DELIVERED);
-        default:                   return ui_str(S_ST_FAILED);
-        }
-    }
-    switch (s) {
-    case HISTORY_STATUS_SENT:      return ui_str(S_ST_SENT);
-    case HISTORY_STATUS_DELIVERED: return ui_str(S_ST_DELIVERED);
-    case HISTORY_STATUS_PENDING:   return ui_str(S_ST_SENDING);
-    default:                       return ui_str(S_ST_FAILED);
-    }
-}
-
 /* The peer's reactions are emoji; the fonts have none. The reference
  * draws SimpleX's reaction set as gold line icons (gen_ui_images.py). */
 static const struct {
@@ -1081,7 +1063,7 @@ static int32_t cell_fill(conv_ctx_t *c, lv_obj_t *cell, const char *text, bool o
             s_cell_cut = ui_rich_cut(rich);
             if (card) lv_obj_set_style_margin_hor(rich, 9, 0);
             /* a press on a link or a secret still swipes and holds */
-            lv_obj_add_flag(rich, LV_OBJ_FLAG_EVENT_BUBBLE);
+            lv_obj_set_event_bubble(rich, true);
             /* the width ui_rich_create set: lv_obj_get_width() is still 0
              * before the next layout, and the bubble cut the text */
             w = LV_MAX(w, lv_obj_get_style_width(rich, LV_PART_MAIN) + (card ? 18 : 0));
@@ -1121,7 +1103,7 @@ static int32_t cell_fill(conv_ctx_t *c, lv_obj_t *cell, const char *text, bool o
         lv_obj_t *j = ui_label(cell, UI_F_LABEL, UI_C_ACC, 22, ui_str(S_TAP_TO_JOIN));
         lv_obj_set_style_text_decor(j, LV_TEXT_DECOR_UNDERLINE, 0);
         lv_obj_set_clickable(j, true);
-        lv_obj_add_flag(j, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_set_event_bubble(j, true);
         lv_obj_add_event_cb(j, bubble_tapped, LV_EVENT_CLICKED, ud);
         lv_obj_add_event_cb(j, bubble_deleted, LV_EVENT_DELETE, ud);
         w = LV_MAX(w, label_w(ui_str(S_TAP_TO_JOIN), UI_F_LABEL, LV_COORD_MAX));
@@ -2229,12 +2211,12 @@ static void parts_walk(lv_obj_t *o, int mask, int *n)
         bool img = lv_obj_check_type(ch, &lv_image_class);
         bool lbl = lv_obj_check_type(ch, &lv_label_class) || lv_obj_check_type(ch, &lv_spangroup_class);
         if (img) {
-            if (mask & UI_CONV_PART_PICS) lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_remove_flag(ch, LV_OBJ_FLAG_HIDDEN);
+            if (mask & UI_CONV_PART_PICS) lv_obj_set_hidden(ch, true);
+            else lv_obj_set_hidden(ch, false);
             (*n)++;
         } else if (lbl) {
-            if (mask & UI_CONV_PART_TEXT) lv_obj_add_flag(ch, LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_remove_flag(ch, LV_OBJ_FLAG_HIDDEN);
+            if (mask & UI_CONV_PART_TEXT) lv_obj_set_hidden(ch, true);
+            else lv_obj_set_hidden(ch, false);
             (*n)++;
         } else {
             lv_obj_remove_style(ch, &s_parts_style, 0);
@@ -2259,8 +2241,8 @@ bool ui_conv_test_parts(int mask)
         s_parts_style_ok = true;
     }
     if (c->sky) {
-        if (mask & UI_CONV_PART_SKY) lv_obj_add_flag(c->sky, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(c->sky, LV_OBJ_FLAG_HIDDEN);
+        if (mask & UI_CONV_PART_SKY) lv_obj_set_hidden(c->sky, true);
+        else lv_obj_set_hidden(c->sky, false);
     }
     int n = 0;
     parts_walk(c->list, mask, &n);

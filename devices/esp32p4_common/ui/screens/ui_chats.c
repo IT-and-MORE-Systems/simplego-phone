@@ -452,9 +452,7 @@ void ui_chats_view_changed(void)
 }
 static int s_mode;              /* the segment survives the page */
 
-static void show_tab(ui_page_t *p, int mode);
 
-static void show_tab(ui_page_t *p, int mode);
 
 static void list_fill(ui_page_t *p)
 {
@@ -529,15 +527,6 @@ static void list_fill(ui_page_t *p)
              c->mode == 1 ? "unread" : az ? "contacts A-Z" : "contacts by the last message", n,
              (esp_timer_get_time() - t0) / 1000,
              ui_nav_rows_running(p) ? " (its rows were still coming in)" : "");
-}
-
-static void show_tab(ui_page_t *p, int mode)
-{
-    chats_ctx_t *c = p->ctx;
-    c->mode = s_mode = mode;
-    lv_obj_scroll_to_y(c->list, 0, LV_ANIM_OFF);
-    list_fill(p);
-    ui_nav_rows_play(p, c->list);
 }
 
 
