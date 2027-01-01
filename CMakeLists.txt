@@ -50,6 +50,22 @@ if(IDF_TARGET STREQUAL "esp32p4" AND _sg_defaults MATCHES "sdkconfig\\.defaults\
     idf_build_set_property(SIMPLEGO_TOR 1)
 endif()
 
+# Apps 19: Moneypenny's repository is not public yet, so main/idf_component.yml
+# does not name it: whoever has it gives its folder, as a CMake or environment
+# variable, and switches CONFIG_SIMPLEGO_APP_MONEYPENNY on. Without the folder
+# nothing of it is looked for.
+if(NOT SIMPLEGO_MONEYPENNY_DIR AND DEFINED ENV{SIMPLEGO_MONEYPENNY_DIR})
+    set(SIMPLEGO_MONEYPENNY_DIR "$ENV{SIMPLEGO_MONEYPENNY_DIR}")
+endif()
+if(IDF_TARGET STREQUAL "esp32p4" AND SIMPLEGO_MONEYPENNY_DIR)
+    file(TO_CMAKE_PATH "${SIMPLEGO_MONEYPENNY_DIR}/app/phone/esp-idf/simplego-app-moneypenny" _sg_mp)
+    if(NOT EXISTS "${_sg_mp}/CMakeLists.txt")
+        message(FATAL_ERROR "SIMPLEGO_MONEYPENNY_DIR is not the folder of simplego-app-moneypenny: ${SIMPLEGO_MONEYPENNY_DIR}")
+    endif()
+    list(APPEND EXTRA_COMPONENT_DIRS "${_sg_mp}")
+    idf_build_set_property(SIMPLEGO_MONEYPENNY 1)
+endif()
+
 # Apps 16: the host's Inter fonts an App component may link instead of its
 # own copies (the same file, size and characters, but fewer kerning pairs:
 # lines can get a few pixels wider). SOS Light uses them, its pages look the

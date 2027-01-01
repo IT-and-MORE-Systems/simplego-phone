@@ -14,6 +14,10 @@
 #if CONFIG_SIMPLEGO_APP_TRADECRAFT
 #include "tc_phone.h"
 #endif
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+#include "mp_phone.h"
+#endif
+#include "mp_phone_fw.h"
 #include "p4_broker.h"
 #include "p4_tor.h"
 #include "ui_dock.h"
@@ -69,15 +73,15 @@ static apps_t s_apps = APPS_DEFAULT;
  * record of their own, so that "ui_apps" stays as the firmware before reads
  * it (it keeps the order of its three) */
 #define APPS2_KEY       "ui_apps2"
-enum { A_SOS = A_COUNT, A_TRADECRAFT, A_ALL };
+enum { A_SOS = A_COUNT, A_TRADECRAFT, A_MONEYPENNY, A_ALL };
 _Static_assert(A_ALL == P4_APPS_ALL, "the Apps");
 
 /* the record (p4_apps_record.h): it survives a firmware with more Apps and
  * one with fewer */
 _Static_assert(A_ALL <= P4_APPS_REC_MAX, "a bit per App");
-static p4_apps_recx_t s_apps2 = { { P4_APPS_REC_VERSION, 0, 0, 0, { A_VAULT, A_TOR, A_INCOGNITO, A_SOS, A_TRADECRAFT } },
+static p4_apps_recx_t s_apps2 = { { P4_APPS_REC_VERSION, 0, 0, 0, { A_VAULT, A_TOR, A_INCOGNITO, A_SOS, A_TRADECRAFT, A_MONEYPENNY } },
                                   A_ALL };
-static uint8_t s_order[A_ALL] = { A_VAULT, A_TOR, A_INCOGNITO, A_SOS, A_TRADECRAFT };
+static uint8_t s_order[A_ALL] = { A_VAULT, A_TOR, A_INCOGNITO, A_SOS, A_TRADECRAFT, A_MONEYPENNY };
 /* its order without the Apps this firmware does not know */
 static bool s_tor_required;     /* tests: Tor marked required (a Pro device's tor_required) */
 
@@ -182,6 +186,9 @@ static int bit2_of(const sg_app_desc_t *d)
 #endif
 #if CONFIG_SIMPLEGO_APP_TRADECRAFT
     if (d == &simplego_tradecraft_app) return A_TRADECRAFT;
+#endif
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+    if (d == &mp_app_moneypenny) return A_MONEYPENNY;
 #endif
     (void)d;
     return -1;
@@ -751,6 +758,9 @@ void p4_apps_init(void)
 #if CONFIG_SIMPLEGO_APP_TRADECRAFT
     if (e == SG_APP_OK) e = sg_apphost_add(&simplego_tradecraft_app);
 #endif
+#if CONFIG_SIMPLEGO_APP_MONEYPENNY
+    if (e == SG_APP_OK) e = sg_apphost_add(&mp_app_moneypenny);
+#endif
     app_tor_init();
     if (e != SG_APP_OK) ESP_LOGE(TAG, "an App's descriptor was refused: %s", sg_apphost_err_name(e));
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
@@ -767,6 +777,7 @@ void p4_apps_open(void)
 #if CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE
     memset(s_lab_rec_set, 0, sizeof(s_lab_rec_set));
 #endif
+    mp_phone_open();
     sg_apphost_open();
     sg_files_set_vault(sg_apphost_active(P4_APP_VAULT_ID));
     ui_dock_keys_load();
@@ -780,10 +791,25 @@ void p4_apps_open(void)
              p4_tor_linked() ? "" : " (not in this build)", (unsigned)(li / 1024), (unsigned)(lp / 1024), n);  // log-ok: flags and numbers
 }
 
+void p4_apps_closing(void)
+{
+    mp_phone_closing();
+    for (int i = 0; i < sg_apphost_count(); i++) {
+        const sg_app_desc_t *d = sg_apphost_at(i);
+        if (d->more && d->more->closing && sg_apphost_running(d->id)) d->more->closing(d->more->ctx);
+    }
+}
+
 void p4_apps_close(sg_lock_state_t why)
 {
+    mp_phone_closing();
     sg_apphost_close(why);
     p4_apps_dirty_take();
+}
+
+bool p4_apps_quiet(uint32_t ms)
+{
+    return mp_phone_quiet(ms);
 }
 
 void p4_apps_lock_state(sg_lock_state_t s)

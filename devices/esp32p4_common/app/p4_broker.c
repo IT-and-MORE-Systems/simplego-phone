@@ -239,7 +239,7 @@ int p4_broker_grant(const char *who, size_t internal, size_t psram, bool region,
     size_t fi = heap_caps_get_free_size(INTERNAL_CAPS), fp = heap_caps_get_free_size(PSRAM_CAPS);
     bool fit_int = internal + P4_BROKER_INTERNAL_FLOOR <= fi;
     bool fit_ps = psram == 0 || region || psram <= fp;
-    bool ok = resume || (fit_int && fit_ps);
+    bool ok = resume || (fit_int && fit_ps) || !p4_broker_enabled();     /* tests: "broker off" */
     int h = -1;
     if (ok) {
         portENTER_CRITICAL(&s_g_mux);

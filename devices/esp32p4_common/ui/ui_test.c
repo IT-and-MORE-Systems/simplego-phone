@@ -129,6 +129,7 @@
 #include "widgets/ui_fx.h"
 #include "p4_memwatch.h"
 #include "p4_files.h"
+#include "mp_phone_test.h"
 #include "p4_scrub.h"
 #include "ui_img_cache.h"
 #include "p4_board.h"
@@ -2867,6 +2868,8 @@ bool ui_test_line(const char *line)
         p4_mem_trace(a, true);
     } else if (sscanf(line, "htrace %d", &a) == 1) {
         p4_mem_trace(a, false);
+    } else if (mp_phone_test_line(line)) {
+        /* Apps 19: "mp ...", "aes" (mp_phone_test.c) */
     } else if (p4_sdtest_line(line)) {
         /* Phone 38: "sd ...", "c6 ..." (p4_sdtest.c) */
     } else if (strcmp(line, "wifi-drop") == 0) {

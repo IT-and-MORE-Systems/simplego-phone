@@ -33,6 +33,9 @@ APPS = {
     # Apps 16: components of their own repositories: their whole library
     'SOS_LIGHT': (r'^(ui_img_(app84|c18)_sos_light\w*|pv_sos\w*)\.', r'^libsimplego-app-sos-light'),
     'TRADECRAFT': (r'^(ui_img_(app84|c18)_tradecraft\w*|pv_tradecraft\w*)\.', r'^libsimplego-app-tradecraft'),
+    # Apps 19: only in a lab image
+    'MONEYPENNY': (r'^(ui_img_(app84|c18)_moneypenny\w*|ui_img_dk_checkin\w*|mp_phone|p4_app_aes|pv_moneypenny\w*)\.',
+                   r'^libsimplego-app-moneypenny'),
 }
 SECTION = re.compile(r'^ (\.\S+)?\s+0x([0-9a-f]+)\s+0x([0-9a-f]+) (\S.*\.a)\((\S+?)\)\s*$', re.M)
 NOT_IN_IMAGE = ('.debug', '.comment', '.riscv', '.bss', '.sbss', '.noinit', '.note')
@@ -79,7 +82,7 @@ def main() -> int:
             old = {k: int(v) for k, v in re.findall(r'#define P4_APP_SIZE_(\w+)\s+(\d+)', f.read())}
     if size['TOR'] < 1024 * 1024:       # an image without Tor
         size['TOR'] = old.get('TOR', 0)
-    for app in ('SOS_LIGHT', 'TRADECRAFT'):
+    for app in ('SOS_LIGHT', 'TRADECRAFT', 'MONEYPENNY'):
         if size[app] < 64 * 1024:       # an image without this App (its icons may be there)
             size[app] = old.get(app, 0)
     if a.write:

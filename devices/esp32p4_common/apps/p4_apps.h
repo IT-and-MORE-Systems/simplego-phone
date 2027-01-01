@@ -45,8 +45,9 @@ extern const sg_app_desc_t p4_app_incognito;
 #define P4_APP_INCOGNITO_ID "simplego.incognito"
 #define P4_APP_SOS_ID       "simplego.sos_light"
 #define P4_APP_TRADECRAFT_ID "simplego.tradecraft"
+#define P4_APP_MONEYPENNY_ID "simplego.moneypenny"
 /** All Apps a build can carry (ui_app_t; some may be left out of it) */
-#define P4_APPS_ALL         5
+#define P4_APPS_ALL         6
 
 /** Once, before the first profile opens: the port, the Apps, the host's
  *  quick functions and its side of every hook type */
@@ -57,6 +58,12 @@ void p4_apps_init(void);
 void p4_apps_open(void);
 /** Before a profile closes (main task, the lock's teardown) */
 void p4_apps_close(sg_lock_state_t why);
+/** The first moment of such a lock (LVGL task): the Apps that asked for it
+ *  (sg_app_more_t.closing) take note, nothing waits */
+void p4_apps_closing(void);
+/** After p4_apps_close: no App is in a call into the core any more; false: one
+ *  did not come out within ms (then the core may not be taken down) */
+bool p4_apps_quiet(uint32_t ms);
 /** Standby (LVGL task) */
 void p4_apps_lock_state(sg_lock_state_t s);
 

@@ -90,6 +90,14 @@ set(DEVICE_REQUIRES
     simplego-app-sos-light
     simplego-app-tradecraft
 )
+# Apps 19: Moneypenny, only where the build was given its folder (the root
+# CMakeLists.txt)
+idf_build_get_property(_sg_mp SIMPLEGO_MONEYPENNY)
+if(_sg_mp)
+    list(APPEND DEVICE_REQUIRES simplego-app-moneypenny)
+elseif(CONFIG_SIMPLEGO_APP_MONEYPENNY AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    message(FATAL_ERROR "CONFIG_SIMPLEGO_APP_MONEYPENNY needs the App's folder: -DSIMPLEGO_MONEYPENNY_DIR=...")
+endif()
 # Phone 38, test builds: a write to the flash can be the moment of a power cut
 # (platform/p4_sdtest.c)
 if(CONFIG_SIMPLEGO_TEST_SERIAL_BY_DEVICE AND NOT CMAKE_BUILD_EARLY_EXPANSION)
