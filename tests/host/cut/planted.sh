@@ -136,6 +136,22 @@ planted "a part of a description is not kept" 6 parts -g1 state/sg_filewait \
     's/^    if (len > PART_MAX/    if (true || len > PART_MAX/' &
 wait
 
+# an App's records (Apps 19)
+planted "an App's record is written over the one that counts" 6 rec -g1 state/sg_app_store \
+    's/^    if ((next.no & 1) == (r->no & 1)) next.no++;.*/    next.no = r->no ? r->no + 2 : 1;/' &
+planted "the list of them is not stored before the file counts" 6 rec -g1 state/sg_app_store \
+    's/^        ok = sg_cardfile_put(path, ct, size);/        list_t *z = (list_t *)l; row_t w = *r; *r = next; list_save(z); *r = w; ok = sg_cardfile_put(path, ct, size);/' &
+planted "after a cut the old record can still be read" 6 rec -g1 state/sg_app_store \
+    's/^        if (rc == SG_APP_STORE_OK .* look(l, r);//' &
+planted "without a card an App's record was never there" read "" "" state/sg_app_store \
+    's/^    if (got != 1) return rc;/    if (got != 1) return SG_APP_STORE_NONE;/' &
+wait
+planted "a file of an older card is taken for the record" read "" "" state/sg_app_store \
+    's/^    if (size > SG_SEAL_OVERHEAD + HEAD) {/    if (size <= SG_SEAL_OVERHEAD + HEAD) { *len = 1; rc = 0; } else {/; s/if (got != 1) return rc;/if (got == 0) { *len = 1; return 0; }/' &
+planted "a small record that is gone was never there" read "" "" state/sg_app_store \
+    's/!= ESP_OK) return SG_APP_STORE_NOT_NOW;/!= ESP_OK) return SG_APP_STORE_NONE;/' &
+wait
+
 # Phone 38b: the storing task beside the App Task, and the clock that is set
 # late. -p0/2: every second point, that is enough to find these
 planted "the outbox has no lock" typed "two go out" -p0/2 state/smp_outbox \

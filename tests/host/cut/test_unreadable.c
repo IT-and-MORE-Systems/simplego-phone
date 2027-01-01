@@ -25,6 +25,8 @@
 #include "smp_servers.h"
 #include "smp_storage.h"
 #include "smp_timed.h"
+#include "sg_app_store.h"
+#include "sodium.h"
 #include "sg_transport_mode.h"
 #include "nvs.h"
 
@@ -589,6 +591,94 @@ static void refused(void)
           "in %d places: it comes, once", runs);
 }
 
+/* ---- an App's records (Apps 19): three answers, and never the wrong one ---- */
+
+#define AP "lab.app"
+static int app_is(const char *name)
+{
+    char b[64] = "";
+    size_t n = 0;
+    int rc = sg_app_store_load(AP, name, (uint8_t *)b, sizeof(b), &n);
+    return rc == SG_APP_STORE_OK ? b[0] : rc;
+}
+static int app_put(const char *name, const char *v, sg_app_store_kind_t k)
+{
+    return sg_app_store_save(AP, name, (const uint8_t *)v, strlen(v) + 1, k);
+}
+
+static void app_records(void)
+{
+    enum { NOT = SG_APP_STORE_NOT_NOW, NONE = SG_APP_STORE_NONE };
+    const sg_app_store_kind_t L = SG_APP_STORE_LARGE, S = SG_APP_STORE_SMALL;
+    world_new();
+    CHECK(app_is("big") == NONE && app_is("keys") == NONE, "App records: nothing stored, never there");
+    bool ok = app_put("big", "1 first", L) == 0 && app_put("keys", "1 first", S) == 0 && app_put("big", "2 second", L) == 0;
+    CHECK(ok && app_is("big") == '2' && app_is("keys") == '1', "App records: a large and a small one");
+    uint8_t b[4];
+    size_t n = 0;
+    CHECK(sg_app_store_load(AP, "big", b, 3, &n) == SG_APP_STORE_LONG && n == 3 && memcmp(b, "2 s", 3) == 0, "App records: longer than the room, its first bytes");
+    n = 0;
+    CHECK(sg_app_store_load("lab.ap", "pbig", b, 3, &n) == NONE && sg_app_store_load("lab.other", "big", b, 3, &n) == NONE, "App records: another App has none of them");
+    CHECK(app_put("big", "x", S) == SG_APP_STORE_ARG && app_is("big") == '2', "App records: a large one does not become a small one");
+    start();
+    CHECK(app_is("big") == '2' && app_is("keys") == '1', "App records: after a restart");
+
+    HE->no_card = true;
+    start();
+    CHECK(app_is("big") == NOT && app_is("new") == NONE && app_is("keys") == '1', "no card: not readable now, and what never was is still never");
+    CHECK(app_put("big", "3 third", L) == NOT && sg_app_store_wipe(AP) == NOT, "no card: nothing is stored, and no wipe is called done");
+    HE->no_card = false;
+    start();
+    CHECK(app_is("big") == '2' && app_is("keys") == '1', "the card is back: as it was");
+    env_other_card();
+    start();
+    CHECK(app_is("big") == NOT, "another card: not readable now");
+    env_other_card();
+    start();
+    CHECK(app_is("big") == '2', "the first card again: as it was");
+
+    for (int f = 0; f < F_GONE; f++) {
+        fault((fault_t)f, "app_recs");
+        start();
+        int is = app_is("big"), none = app_is("new"), put = f == F_ONCE ? NOT : app_put("big", "3 third", L);
+        /* only the first of its two copies does not read: the second one tells,
+         * and nothing is written over the first */
+        bool fine = f == F_ALL ? is == NOT && none == NOT && put == NOT : is == '2' && none == NONE && put == NOT;
+        good();
+        start();
+        CHECK(fine && app_is("big") == '2' && app_is("keys") == '1', "the list of them, %s: nothing is taken for none", FAULT[f]);
+    }
+    fault(F_GONE, "app_recs");
+    start();
+    CHECK(app_is("big") == '2', "the list of them, NVS dropped it: its second copy");
+    char key[13][16];
+    int keys = 0;
+    for (int i = 0; i < KV_MAX && keys < 13; i++) if (HE->kv[i].v && strncmp(HE->kv[i].k, "as_", 3) == 0) snprintf(key[keys++], 16, "%s", HE->kv[i].k);
+    CHECK(keys == 2, "a small one is stored twice");
+    fault(F_GONE, key[0]);
+    start();
+    CHECK(app_is("keys") == '1', "a small one, NVS dropped it: its second copy");
+    fault(F_GONE, key[0]);
+    fault(F_GONE, key[1]);
+    start();
+    CHECK(app_is("keys") == NOT, "a small one, both dropped: not readable, never \"never there\"");
+    CHECK(app_put("keys", "4 anew", S) == 0 && app_is("keys") == '4', "and the App may store it anew");
+    CHECK(sg_app_store_wipe(AP) == 0 && app_is("big") == NONE && app_is("keys") == NONE, "removed: never there");
+
+    uint8_t pk[32], pk2[32], sig[64];
+    ok = sg_app_identity(pk) == 0 && sg_app_identity_sign((const uint8_t *)"list", 4, sig) == 0;
+    CHECK(ok && crypto_sign_verify_detached(sig, (const uint8_t *)"list", 4, pk) == 0, "the identity signs");
+    start();
+    CHECK(sg_app_identity(pk2) == 0 && memcmp(pk, pk2, 32) == 0, "the identity is the same after a restart");
+    fault(F_ALWAYS, "id_seed");
+    start();
+    env_unread(RD_ALWAYS, "", true);
+    CHECK(sg_app_identity(pk2) != 0, "the identity does not read: no new one is made");
+    good();
+    start();
+    CHECK(sg_app_identity(pk2) == 0 && memcmp(pk, pk2, 32) == 0, "and it is there again");
+}
+
 int main(int argc, char **argv)
 {
     env_init();
@@ -602,6 +692,7 @@ int main(int argc, char **argv)
     chat_key();
     journal();
     refused();
+    app_records();
     printf("%d ok, %d failed\n%s\n", T->ok, T->failed, T->failed ? "FAIL" : "PASS");
     return T->failed != 0;
 }

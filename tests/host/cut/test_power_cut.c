@@ -46,6 +46,8 @@
 #include "smp_chat_local.h"
 #include "sg_files.h"
 #include "sg_vault.h"
+#include "sg_app_store.h"
+#include "sg_cardfile.h"
 #include "sg_xftp.h"
 #include "sg_crypto.h"
 #include "smp_storage.h"
@@ -293,6 +295,74 @@ static void op_note_new(void) { uint32_t id = 0; sg_vault_write(&id, "New note",
 static void op_note_change(void) { uint32_t id = T->note; sg_vault_write(&id, "Another title", NOTE_NEW); }
 static void op_note_delete(void) { sg_vault_delete(T->note); }
 
+/* ---- an App's records (Apps 19) ---- */
+
+#define AP "lab.app"
+#define A_LONG 9000
+static void rec_bytes(uint8_t *b, uint8_t v) { for (int i = 0; i < A_LONG; i++) b[i] = (uint8_t)(v * 31 + i * 7 + i / 251); }
+static void rec_save(const char *name, uint8_t v, size_t n, sg_app_store_kind_t k)
+{
+    static uint8_t b[A_LONG];
+    rec_bytes(b, v);
+    sg_app_store_save(AP, name, b, n, k);
+}
+/* 0: none, 1 or 2: this version, -1: not now, -2: something else */
+static int rec_is(const char *name, size_t n1, size_t n2)
+{
+    static uint8_t b[A_LONG + 1], w[A_LONG];
+    size_t n = 0;
+    int rc = sg_app_store_load(AP, name, b, sizeof(b), &n);
+    if (rc == SG_APP_STORE_NONE) return 0;
+    if (rc != SG_APP_STORE_OK) return -1;
+    for (int v = 1; v <= 2; v++) {
+        rec_bytes(w, (uint8_t)v);
+        if (n == (v == 1 ? n1 : n2) && memcmp(b, w, n) == 0) return v;
+    }
+    return -2;
+}
+static void p_rec_none(int m) { (void)m; rec_save("other", 1, 700, SG_APP_STORE_LARGE); }
+static void p_rec(int m) { p_rec_none(m); rec_save("it", 1, 5000, SG_APP_STORE_LARGE); }
+static void p_rec_small(int m) { p_rec_none(m); rec_save("it", 1, 1143, SG_APP_STORE_SMALL); }
+static void op_rec(void) { rec_save("it", 2, A_LONG, SG_APP_STORE_LARGE); }
+static void op_rec_small(void) { rec_save("it", 2, 300, SG_APP_STORE_SMALL); }
+static void op_rec_wipe(void) { sg_app_store_wipe(AP); }
+static int rec_check(char *why, size_t cap, size_t n1, size_t n2, bool none)
+{
+    int it = rec_is("it", n1, n2), other = rec_is("other", 700, 700);
+    if (it == -2 || it < 0 || (it == 0 && !none)) snprintf(why, cap, "the App's record %s", it == 0 ? "was never there" : it == -1 ? "does not read" : "is neither the old nor the new one");
+    else if (other != 1) snprintf(why, cap, "another record of the App is gone (%d)", other);
+    else return 0;
+    return 1;
+}
+/* what does not count any more is not readable, either */
+static int rec_old(char *why, size_t cap)
+{
+    extern int sg_app_store_own_files(char (*out)[13], int cap);
+    char n[8][13], path[64];
+    int k = sg_app_store_own_files(n, 8), whole = 0;
+    for (int i = 0; i < k; i++) {
+        uint8_t *b = NULL;
+        size_t l = 0;
+        snprintf(path, sizeof(path), "/sdcard/simplego/data/%s", n[i]);
+        if (sg_cardfile_get(path, 20000, &b, &l) == 1) whole += memcmp(b, SG_CARDFILE_GONE, SG_CARDFILE_GONE_LEN) != 0;
+        cut_free(b);
+    }
+    if (whole <= k / 2) return 0;
+    snprintf(why, cap, "%d files for %d records can be read", whole, k / 2);
+    return 1;
+}
+static int v_rec_new(char *w, size_t c, bool last) { return rec_check(w, c, 0, A_LONG, true) || (last && rec_old(w, c)); }
+static int v_rec(char *w, size_t c, bool last) { return rec_check(w, c, 5000, A_LONG, false) || (last && rec_old(w, c)); }
+static int v_rec_small(char *w, size_t c, bool last) { (void)last; return rec_check(w, c, 1143, 300, false); }
+static int v_rec_wipe(char *why, size_t cap, bool last)
+{
+    /* cut off, it is done again until it says that it is done */
+    if (last && sg_app_store_wipe(AP) != SG_APP_STORE_OK) { snprintf(why, cap, "the wipe does not end"); return 1; }
+    int it = rec_is("it", 5000, 0), other = rec_is("other", 700, 700);
+    if (it == -2 || other == -2 || (last && (it || other))) { snprintf(why, cap, "after the wipe: %d, %d", it, other); return 1; }
+    return last && rec_old(why, cap);
+}
+
 /* the notes and the Vault's list agree, each opens, with its old or its new text */
 static int notes_check(char *why, size_t cap, bool must, bool may_go)
 {
@@ -462,6 +532,10 @@ static const case_t CASES[] = {
     { "noten",   "a new note",                     p_note_new,   op_note_new,    OWN, NULL, v_note_new, NULL, { 1 } },
     { "notec",   "a note changed",                 p_note,       op_note_change, OWN, NULL, v_note, SECRET, { 1 } },
     { "noted",   "a note deleted",                 p_note,       op_note_delete, OWN, NULL, v_note_del, SECRET, { 1 } },
+    { "recnew",  "an App's first record",          p_rec_none,   op_rec,         OWN, NULL, v_rec_new, NULL, { 1 } },
+    { "rec",     "an App's record replaced",       p_rec,        op_rec,         OWN, NULL, v_rec, NULL, { 1 } },
+    { "recsml",  "an App's keys replaced",         p_rec_small,  op_rec_small,   OWN, NULL, v_rec_small, NULL, { 1 } },
+    { "recwipe", "an App is removed",              p_rec,        op_rec_wipe,    OWN, NULL, v_rec_wipe, NULL, { 1 } },
     { "offer",   "a file is offered",              p_offer,      op_rx,          RX,  NULL, v_offer, NULL, { 1 } },
     { "parts",   "its description in two parts",   p_offer_parts, op_rx,         RX,  NULL, v_offer, NULL, { 1 } },
     { "filein",  "a file into the Vault",          p_file,       op_file_in,     OWN, NULL, v_file, NULL, { 1 } },

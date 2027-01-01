@@ -11,6 +11,8 @@
 #include "sg_filewait.h"
 #include "sg_files.h"
 #include "sg_profile_keys.h"
+#include "sg_app_store.h"
+#include "sg_app_store_int.h"
 #include "sg_rec_form.h"
 #include "sg_pin_wait.h"
 #include "nvs.h"
@@ -1589,7 +1591,8 @@ static clean_t cleanup_files(void)
     /* ours: the history files of every contact slot, the vault's notes,
      * the file index and every stored file */
     enum { EXTS = 5, MAX_OWN = 128 * EXTS + 256 + 1 + 10 + SG_FILES_BLOBS_MAX +
-           2048 };    /* the notes and their helper; the index's three files with theirs; parts of descriptions */
+           2048 + 2 * SG_APP_STORE_RECORDS };   /* the notes and their helper; the index's three files with
+                                                 * theirs; parts of descriptions; the Apps' records */
     char (*own)[13] = heap_caps_calloc(MAX_OWN, 13, MALLOC_CAP_SPIRAM);
     int n_own = 0;
     static const char *const ext[EXTS] = { "bin", "old", "tmp", "jnl", "spr" };    /* smp_history.c */
@@ -1610,6 +1613,8 @@ static clean_t cleanup_files(void)
     if (k >= 0) k = sg_filewait_own_files(own + n_own, MAX_OWN - n_own);
     n_own += k > 0 ? k : 0;
 #endif
+    if (k >= 0) k = sg_app_store_own_files(own + n_own, MAX_OWN - n_own);
+    n_own += k > 0 ? k : 0;
     if (k < 0) {
         if (own) heap_caps_free(own);
         heap_caps_free(files);

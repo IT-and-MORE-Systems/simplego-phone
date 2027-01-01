@@ -726,7 +726,7 @@ esp_err_t smp_storage_load_blob(const char *key, void *buf, size_t buf_len, size
     return ret;
 }
 
-#define PAIR_MAX 1100      /* the vault's list of notes */
+#define PAIR_MAX 1200      /* the vault's list of notes; an App's small record */
 static bool second_name(const char *key, char out[SMP_STORAGE_MAX_KEY_LEN + 1])
 {
     return key && snprintf(out, SMP_STORAGE_MAX_KEY_LEN + 1, "%s2", key) <= SMP_STORAGE_MAX_KEY_LEN;

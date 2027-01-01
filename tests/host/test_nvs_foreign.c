@@ -56,6 +56,7 @@ bool sg_platform_storage_lock(uint32_t t) { (void)t; return false; }
 void sg_platform_storage_unlock(void) {}
 int sg_vault_own_files(char (*o)[13], int c) { (void)o; (void)c; return 0; }
 int sg_filewait_own_files(char (*o)[13], int c) { (void)o; (void)c; return 0; }
+int sg_app_store_own_files(char (*o)[13], int c) { (void)o; (void)c; return 0; }
 bool sg_cardfile_destroy(const char *path) { return remove(path) == 0; }
 void esp_fill_random(void *b, size_t n) { randombytes_buf(b, n); }
 
