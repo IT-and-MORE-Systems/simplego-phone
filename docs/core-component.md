@@ -86,6 +86,24 @@ dependencies:
 - **Configuration**: the core's Kconfig menu "SimpleGo core". Test options
   (`SIMPLEGO_TEST_*`) stay off in an App's release build.
 
+## What an App of the Phone gets (SDK 4)
+
+These calls are for Apps that are compiled into the Phone. They work only
+while a profile is open, block the caller, and never log an address, a path,
+a name or a text. All of them are finished or given up before a lock takes
+the profile's memory down.
+
+| Header | What | Limits |
+|---|---|---|
+| `sg_app_http.h` | One HTTP/1.1 request to a v3 onion service, sent once and never repeated | Only while the Phone is in Tor mode, only an onion key and never a name; five minutes; bodies of a known length up to 1 MiB and a header; answers only with `Content-Length`; no redirects, no chunked answers; `stop` is asked every 20 ms |
+| `sg_app_store.h` | Sealed records by name, each written whole or not at all | 32 records for all Apps of a profile together; small ones up to 1,200 bytes in the NVS twice, large ones up to 16 KiB on the card in two files that take turns; "not readable now" and "there is none" are different answers, and nothing unreadable is written over |
+| `sg_app_files.h` | The Vault's files: a list, a length, pieces | Names, sizes and whether a photo or video has a place and a time; with `strip` the piece comes from a copy without them; a file that cannot be cleaned is refused; a file that changed between two pieces is "gone" |
+| `sg_app_store.h` | The profile's signing identity (`sg_app_identity()`, `sg_app_identity_sign()`) | Ed25519, made once for each profile, the secret key never leaves the core |
+
+Every App has its own Tor circuits: the isolation identity of a request is a
+hash of the App's ID and the server's key, so an App never shares a circuit
+with a relay, a contact or another App.
+
 ## What the App must not do
 
 - Use anything from `private_include/` or call into the core's tasks: the

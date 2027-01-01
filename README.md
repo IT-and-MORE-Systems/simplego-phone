@@ -71,9 +71,11 @@ The Phone has its own touch interface in English and German, with an on-screen k
 - Spaces group chats and files (up to 12, each with a name, colour and icon)
 - A Dock with a central GO button; accent colours and backgrounds (starry sky, aurora, gold dust; off until switched on)
 - An **App host**: optional parts of the firmware are Apps that can be activated, deactivated and removed. Apps are compiled into the firmware; nothing is downloaded at run time. **A fresh device has none installed.** The Store on the Phone lists the Apps of this version (Vault, the calculator "Incognito", Tor in builds that contain it, and SOS Light and Tradecraft where the build carries them; see below); "Get" installs an App and switches it on in one step; the calculator asks for your own calculation first. Each App has a page that says what it does, what it stores, what leaves the device and what its limits are, with its switch, its settings and Remove. New Apps come with a firmware update.
-- Apps can have a page of their own (SDK 2): 480 x 708 above the Dock, with GO, the keyboard and settings from the Phone, closed at once by a lock
+- Apps can have a page of their own (since SDK 2): 480 x 708 above the Dock, with GO, the keyboard and settings from the Phone, closed at once by a lock
 - **SOS Light** and **Tradecraft** come from their own repositories (below) and are pinned in `main/idf_component.yml`. The Waveshare board carries them; the JC4880 development board has no room for them in its 5.25 MB slot and takes them only with the overlay `devices/esp32p4_jc4880/sdkconfig.defaults.apps`
-- Apps can exchange their own data with a contact through App payloads (no built-in App uses this yet)
+- Apps can exchange their own data with a contact through App payloads (no built-in App uses this yet); a payload can carry a readable text for somebody without the App
+- Since SDK 4 an App can need another one, talk to a server of the user's own over Tor, keep sealed records, read Vault files the user chose, and remind without a tone: a card while the profile is open, only the word "Reminder" in Standby
+- **Moneypenny**, a check-in App with a server of your own, runs on the Phone **as a lab state only** and is not in normal images: the Phone's Tor cannot hand on the key yet that keeps strangers away from that server ([why](docs/ARCHITECTURE.md#simplego-phone-app-host-and-app-payloads))
 
 **Lock and profiles**
 - A fresh Phone simply opens; the setup asks nothing about a lock
