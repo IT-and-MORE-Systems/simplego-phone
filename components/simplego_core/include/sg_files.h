@@ -253,6 +253,8 @@ int sg_files_count_in(uint32_t folder);
 int sg_files_item_preview(uint32_t id, uint8_t **buf, size_t *len);
 /** The newest items of all areas, newest first. */
 int sg_files_recent(sg_files_node_t *out, int cap);
+/** The same without the notes (Apps 19). */
+int sg_files_recent_files(sg_files_node_t *out, int cap);
 /** "Folder / Sub" of a node's folder ("" at the top). */
 int sg_files_folder_path(uint32_t id, char *out, size_t cap);
 /** The levels above a folder plus one (a top folder: 1). */

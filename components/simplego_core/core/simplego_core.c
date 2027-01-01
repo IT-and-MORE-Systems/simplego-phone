@@ -46,6 +46,7 @@
 #include "sg_transport_core.h" // transport mode, slot generations
 #include "sg_xftp.h"
 #include "sg_app_http_int.h" // Apps 19: an App's requests over Tor
+#include "sg_app_files.h"    // Apps 19: the Vault's files for an App
 #include "xftp_client.h"
 #include "sg_transport_test.h" // test builds: the test transport
 #include "sntrup761_test.h"  // pq_crypto_selftest_run (test builds)
@@ -275,6 +276,7 @@ int simplego_core_reset(void)
         return -1;
     }
 #if CONFIG_SIMPLEGO_FILES
+    sg_app_file_close();            /* Apps 19: the Vault file an App was reading */
     /* the file index (wiped; its blocks go with the rest below) */
     sg_files_close();
 #endif

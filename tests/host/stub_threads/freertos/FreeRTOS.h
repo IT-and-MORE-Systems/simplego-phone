@@ -1,5 +1,5 @@
 #pragma once
-/* FreeRTOS's semaphores and tasks on threads, for test_app_http */
+/* FreeRTOS's semaphores and tasks on threads */
 #include <stdint.h>
 #include <pthread.h>
 typedef int BaseType_t;
@@ -11,3 +11,4 @@ typedef pthread_mutex_t portMUX_TYPE;
 #define portMAX_DELAY 0xffffffffu
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 #define pdPASS 1
+#define pdTRUE 1

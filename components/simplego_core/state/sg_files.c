@@ -2259,7 +2259,7 @@ int sg_files_count_in(uint32_t folder)
     return c;
 }
 
-int sg_files_recent(sg_files_node_t *out, int cap)
+static int recent(sg_files_node_t *out, int cap, bool notes)
 {
     if (cap > 0 && !out) return SG_FILES_ERR_ARG;
     if (!enter()) return SG_FILES_ERR_CLOSED;
@@ -2268,7 +2268,7 @@ int sg_files_recent(sg_files_node_t *out, int cap)
         const node_t *best = NULL;
         for (uint32_t i = 0; i < s_x->nnodes; i++) {
             const node_t *nd = &s_x->nodes[i];
-            if (nd->folder) continue;
+            if (nd->folder || (!notes && nd->area == SG_AREA_NOTES)) continue;
             bool taken = false;
             for (int j = 0; j < n && !taken; j++) taken = out[j].id == nd->id;
             if (taken) continue;
@@ -2280,6 +2280,9 @@ int sg_files_recent(sg_files_node_t *out, int cap)
     mx_give();
     return n;
 }
+
+int sg_files_recent(sg_files_node_t *out, int cap) { return recent(out, cap, true); }
+int sg_files_recent_files(sg_files_node_t *out, int cap) { return recent(out, cap, false); }
 
 int sg_files_folder_path(uint32_t id, char *out, size_t cap)
 {

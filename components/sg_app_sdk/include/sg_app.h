@@ -363,6 +363,13 @@ typedef struct {
     /* A job for the pixel engine; NULL: wait for those put off. False: it was
      * not done, the App does it itself. */
     bool (*pixels)(void *ctx, const sg_app_pixels_t *job);
+
+    /* ---- SDK 4 ---- */
+
+    /* The Phone's clipboard: what was copied last, or NULL. Valid during the
+     * App's call only. It is wiped two minutes after the copy and by a lock. */
+    const char *(*clipboard)(void *ctx);
+    bool (*copy)(void *ctx, const char *text);
 } sg_app_page_host_t;
 
 /** page: the App's page. open returns the page's state (NULL: it cannot be

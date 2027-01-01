@@ -61,9 +61,11 @@
 #                 App IDs, the decoder, the routes (one App per ID)
 # test_http1      Apps 19: the answer to an App's HTTP request: broken, cut,
 #                 oversized, doubled, damaged and random ones (also built
-#                 with the sanitizers on Linux: sh test_http1.sh)
+#                 with the sanitizers on Linux: sh test_threads.sh)
 # test_app_http   Apps 19: an App's request over Tor on real threads: a stop at
 #                 any moment, nothing touched afterwards, isolation, direct mode
+# test_app_files  Apps 19: the Vault's files for an App: a photo without its place
+#                 from any offset, what is gone and what is not now, stops
 # test_smp_chat   chat message bodies: JSON, JSON batch, compressed batch
 #                 ('X', zstd), the events the device handles, limits
 # test_ratchet_sync  ratchet resync: AgentRatchetKey and EREADY encoding,
@@ -215,7 +217,7 @@ gcc -O1 -Wall -Wextra -idirafter "$HERE/stub" -I "$R/components/simplego_core/in
 # Apps 19: an App's HTTP request (util/sg_http1.c, net/sg_app_http.c)
 gcc -O1 -Wall -Wextra -I "$R/components/simplego_core/private_include" "$R/components/simplego_core/util/sg_http1.c" \
     "$HERE/test_http1.c" -o "$OUT/test_http1"
-gcc -O1 -Wall -Wextra -pthread -I "$HERE/stub_apphttp" -I "$HERE/stub" -I "$R/components/simplego_core/include" \
+gcc -O1 -Wall -Wextra -pthread -I "$HERE/stub_threads" -I "$HERE/stub" -I "$R/components/simplego_core/include" \
     -I "$R/components/simplego_core/private_include" "$R/components/simplego_core/net/sg_app_http.c" \
     "$R/components/simplego_core/util/sg_http1.c" "$R/components/simplego_core/util/sg_onion.c" "$HERE/test_app_http.c" \
     -o "$OUT/test_app_http"
@@ -443,6 +445,10 @@ gcc -O1 -Wall -Wextra -DSODIUM_STATIC $SI -I "$SC/include" -I "$SC/private_inclu
 # test_sg_meta    a file's details read, cleaned, read again (addendum 4)
 M="$SC/util"
 gcc -O1 -Wall -Wextra -DSODIUM_STATIC $SI -I "$SC/include" -I "$SC/private_include" -idirafter "$HERE/stub" "$M/sg_meta.c" "$M/sg_meta_mp4.c" "$M/sg_meta_zip.c" "$M/sg_inflate.c" "$M/sg_ftype.c" "$HERE/test_sg_meta.c" "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" -o "$OUT/test_sg_meta" -ladvapi32
+# test_app_files  Apps 19: the Vault's files for an App, on threads
+gcc -O1 -Wall -Wextra -DSODIUM_STATIC -pthread -I "$HERE/stub_threads" $SI -I "$SC/include" -I "$SC/private_include" -idirafter "$HERE/stub" \
+    "$SC/state/sg_app_files.c" "$M/sg_meta.c" "$M/sg_meta_mp4.c" "$M/sg_meta_zip.c" "$M/sg_inflate.c" "$M/sg_ftype.c" "$M/sg_name.c" \
+    "$HERE/test_app_files.c" "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" -o "$OUT/test_app_files" -ladvapi32
 # test_sg_info    Phone 24d: a file's info record (older records, a sent
 #                 file's send record) and its name (kept whole up to the
 #                 limit, else its middle goes, never its extension)
@@ -522,4 +528,4 @@ gcc -O1 -Wall -Wextra $XFTP_INC $XFTP_SRC "$HERE/xftp_lab.c" $XFTP_TLS "$OUT/zst
     "$HERE/sodium_host_stub.c" "$OUT/libsodium_host.a" "$OUT/libwolf_host.a" -DXFTP_LAB_IMAGE -I "$IMG/include" $IMG_OBJ \
     -D__USE_MINGW_ANSI_STDIO=1 -o "$OUT/xftp_lab" -lws2_32 -lcrypt32 -ladvapi32 -pthread
 
-echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_typed $OUT/test_nvs_foreign $OUT/test_nvs_cut $OUT/test_rec_form $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_connect $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_http1 $OUT/test_app_http $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
+echo "built: $OUT/test_power_cut $OUT/test_unreadable $OUT/test_typed $OUT/test_nvs_foreign $OUT/test_nvs_cut $OUT/test_rec_form $OUT/test_efuse_guard $OUT/test_keepalive $OUT/test_relay_host $OUT/test_connect $OUT/test_relay_addr $OUT/test_app_host $OUT/test_app_record $OUT/test_sub_batch $OUT/test_timed $OUT/test_outbox $OUT/test_rx_watch $OUT/test_sg_files $OUT/test_sg_ftype $OUT/test_sg_meta $OUT/test_sg_image $OUT/xftp_lab $OUT/test_xftp $OUT/test_calc $OUT/test_transport_direct $OUT/test_entropy_sources $OUT/test_pq_commit $OUT/test_ratchet_slots $OUT/test_ratchet_sync $OUT/tls_client $OUT/test_smp_cmd $OUT/test_smp_chat $OUT/test_app_payload $OUT/test_http1 $OUT/test_app_http $OUT/test_app_files $OUT/test_short_link $OUT/test_sg_crypto $OUT/test_seccode $OUT/test_sg_info $OUT/test_ui_prefs"
