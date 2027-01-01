@@ -45,6 +45,7 @@
 #include "smp_entropy.h"     // libsodium RNG backend
 #include "sg_transport_core.h" // transport mode, slot generations
 #include "sg_xftp.h"
+#include "sg_app_http_int.h" // Apps 19: an App's requests over Tor
 #include "xftp_client.h"
 #include "sg_transport_test.h" // test builds: the test transport
 #include "sntrup761_test.h"  // pq_crypto_selftest_run (test builds)
@@ -264,6 +265,8 @@ int simplego_core_reset(void)
         ESP_LOGE(TAG, "reset: a relay connection is still open");
         return -1;
     }
+    /* Apps 19: an App's request; its stream is down, its buffers are wiped */
+    if (!sg_app_http_end(3000)) return -1;
     /* a file download ends within one stream wait once its stream is
      * shut down; its keys and buffers are freed when it returns */
     for (int i = 0; i < 60 && xftp_client_busy(); i++) vTaskDelay(pdMS_TO_TICKS(50));
