@@ -26,11 +26,13 @@
 #include "mp_phone_test.h"
 #include "p4_app_aes.h"
 #include "p4_apps.h"
+#include "../app/p4_tor.h"
 #include "../ui/ui_apps.h"
 #include "../ui/ui_main.h"
 #include "../ui/ui_strings.h"
 #include "../ui/screens/ui_app_page.h"
 #include "../ui/screens/ui_msg_menu.h"
+#include "../ui/screens/ui_screens.h"
 #include "../ui/theme/ui_theme.h"
 #include "../ui/widgets/ui_clip.h"
 #include "../ui/widgets/ui_note.h"
@@ -324,14 +326,20 @@ static bool h_tor_ready(void *user)
     return st.state == SG_TRANSPORT_STATE_READY;
 }
 
-/* not "starting": the Phone is direct, and stays so until the user changes it */
+/* not "starting": the Phone is direct, or its start was cancelled, and stays so until the user changes it */
 static bool h_tor_off(void *user)
 {
     (void)user;
-    return simplego_core_transport_mode() != SG_TRANSPORT_TOR_STRICT;
+    return simplego_core_transport_mode() != SG_TRANSPORT_TOR_STRICT || p4_tor_offline();
 }
 
-static void tor_app_async(void *arg) { (void)arg; ui_apps_show(UI_APP_TOR); }
+/* a start that was cancelled goes on here; the Tor App has no button for it */
+static void tor_app_async(void *arg)
+{
+    (void)arg;
+    if (p4_tor_offline()) ui_torstart_restart();
+    else ui_apps_show(UI_APP_TOR);
+}
 static void h_open_tor_app(void *user) { (void)user; lv_async_call(tor_app_async, NULL); }
 
 /* "2 hours", "30 minutes" */
